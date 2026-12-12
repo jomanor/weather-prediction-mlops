@@ -17,6 +17,13 @@ The document shape below is deliberately identical to
 ``scripts/backfill_historical_data.py`` so the live and historical writers stay
 interchangeable.
 
+Each station's GET is retried once after a short backoff, but only for
+transport stalls (``requests.Timeout`` / ``requests.ConnectionError``, so
+``ReadTimeout`` and ``ConnectTimeout`` included). A provider that stalls for
+one call no longer costs the whole run; a second stall, an HTTP error status or
+an unparseable payload still surfaces as a per-station failure exactly as
+before. Retrying never changes the exit-code contract.
+
 Exit codes: ``0`` when at least one observation was stored (a partial outage is
 reported, not fatal), ``1`` when nothing could be stored or the registry is
 empty.
@@ -30,6 +37,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any
@@ -42,6 +50,18 @@ DB_NAME = "weather_db"
 RAW_COLLECTION = "raw_weather"
 CITIES_COLLECTION = "cities"
 MAX_WORKERS = 5
+#: A stalled provider cost whole data cycles (14/14 stations timed out at 30 s),
+#: so one extra attempt absorbs a single transient stall. Two attempts total
+#: means a dead API costs at most twice the 30 s timeout per station.
+MAX_ATTEMPTS = 2
+REQUEST_TIMEOUT_S = 30
+RETRY_BACKOFF_S = 2.0
+
+#: Only transport-level stalls are worth retrying; HTTP status errors and bad
+#: payloads are deterministic failures and must surface on the first attempt.
+RETRYABLE_ERRORS = (requests.Timeout, requests.ConnectionError)
+#: Indirection so tests can record backoffs instead of sleeping.
+_sleep = time.sleep
 
 #: Current-conditions variables: what the API maps for the UI plus the fields
 #: the Spark batch job reads.
@@ -88,11 +108,40 @@ def load_cities(db) -> list[tuple[str, float, float]]:
     return sorted(cities)
 
 
+def _get_with_retry(
+    session: requests.Session,
+    url: str,
+    params: dict[str, Any],
+    *,
+    attempts: int = MAX_ATTEMPTS,
+    backoff: float = RETRY_BACKOFF_S,
+) -> requests.Response:
+    """``session.get`` with a bounded retry for transport stalls.
+
+    Retries only ``RETRYABLE_ERRORS``; the last attempt re-raises the original
+    exception, so callers keep seeing the standard per-station failure line.
+    Any other exception propagates immediately, unretried. Tests patch
+    ``_sleep`` to record the backoff without sleeping.
+    """
+    if attempts < 1:
+        raise ValueError("attempts must be >= 1")
+    remaining = attempts
+    while True:
+        try:
+            return session.get(url, params=params, timeout=REQUEST_TIMEOUT_S)
+        except RETRYABLE_ERRORS:
+            remaining -= 1
+            if remaining <= 0:
+                raise
+            _sleep(backoff)
+
+
 def fetch_current(session: requests.Session, city: str, latitude: float, longitude: float) -> dict:
     """One Open-Meteo call, tagged with the city name."""
-    response = session.get(
+    response = _get_with_retry(
+        session,
         OPEN_METEO_URL,
-        params={
+        {
             "wind_speed_unit": "ms",
             "timeformat": "unixtime",
             "latitude": latitude,
@@ -100,7 +149,6 @@ def fetch_current(session: requests.Session, city: str, latitude: float, longitu
             "current": CURRENT_VARIABLES,
             "timezone": "auto",
         },
-        timeout=30,
     )
     response.raise_for_status()
     payload: dict[str, Any] = response.json()
