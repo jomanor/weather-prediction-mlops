@@ -1,9 +1,9 @@
-"""Prune old Spark model artifacts from Atlas.
+"""Prune old model artifacts from Atlas.
 
-`ml_training.save_model` pushes a zipped PipelineModel to GridFS on every run
-and inserts a matching `model_registry` document. Nothing ever removes them, so
+`pipeline.train.save_model` pushes a joblib payload to GridFS on every run and
+inserts a matching `model_registry` document. Nothing ever removes them, so
 a daily retrain adds roughly 1-2 MB per day against the 512 MB MongoDB Atlas
-free tier. `inference.py` only ever loads the newest model for each prefix, so
+free tier. `pipeline/inference.py` only ever loads the newest model for each prefix, so
 everything older is dead weight.
 
 Retention is **stage-aware** (Batch 5 lifecycle fix): within each family every
@@ -39,9 +39,12 @@ from datetime import datetime, timedelta, timezone
 import gridfs
 from pymongo import MongoClient
 
-# GridFS filenames look like "temp_prediction_1h_GBTRegressor_20260924_024501.zip".
+# GridFS filenames look like
+# "temp_prediction_1h_GradientBoosting_20260924_024501.joblib".
 # Group by everything except the trailing timestamp.
-MODEL_FILENAME = re.compile(r"^(?P<family>(?:temp|rain)_prediction_\d+h_.+)_\d{8}_\d{6}\.zip$")
+MODEL_FILENAME = re.compile(
+    r"^(?P<family>(?:temp|rain)_prediction_\d+h_.+)_\d{8}_\d{6}\.(?:joblib|zip)$"
+)
 FILENAME_FILTER = {"$regex": "^(temp|rain)_prediction_"}
 
 KEEP = int(os.getenv("KEEP_MODELS", "2"))

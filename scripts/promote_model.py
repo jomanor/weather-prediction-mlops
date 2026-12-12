@@ -35,7 +35,7 @@ Semantics (frozen in Batch 5):
   two writes leaves zero production (inference falls back to staging) rather
   than two production documents.
 
-The selector prefix comes from :mod:`model_selection` — the same module
+The selector prefix comes from :mod:`pipeline.model_selection` — the same module
 ``inference.py`` uses — so "what production means" has exactly one definition.
 """
 
@@ -48,15 +48,13 @@ import re
 import sys
 from datetime import datetime, timezone
 
-# ``model_selection`` lives with the Spark jobs; it is pure stdlib, so importing
-# it here cannot drag pyspark/pymongo into the script.
-SPARK_JOBS_DIR = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), os.pardir, "spark", "spark-jobs"
-)
-if SPARK_JOBS_DIR not in sys.path:
-    sys.path.insert(0, SPARK_JOBS_DIR)
+# ``model_selection`` lives in the ``pipeline`` package at the repo root; it is
+# pure stdlib, so importing it here cannot drag pymongo into the script.
+REPO_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir)
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
 
-import model_selection as ms  # noqa: E402
+from pipeline import model_selection as ms  # noqa: E402
 from gridfs import GridFS  # noqa: E402
 from pymongo import MongoClient  # noqa: E402
 

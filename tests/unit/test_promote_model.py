@@ -17,9 +17,9 @@ from tests.conftest import REPO_ROOT
 from tests.unit.fake_registry import FakeDb, FakeRegistryCollection, dt, make_entry
 
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
-sys.path.insert(0, str(REPO_ROOT / "spark" / "spark-jobs"))
+sys.path.insert(0, str(REPO_ROOT))
 
-import model_selection as ms  # noqa: E402
+from pipeline import model_selection as ms  # noqa: E402
 import promote_model as pm  # noqa: E402
 
 NOW = datetime(2026, 10, 1, 9, 30, tzinfo=timezone.utc)

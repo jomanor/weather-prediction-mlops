@@ -1,14 +1,12 @@
-"""Transient-Mongo retry helper for the Spark jobs.
+"""Transient-Mongo retry helper for the pipeline stages.
 
-Atlas M0 (shared tier) intermittently fails with transient errors that kill the
-Spark jobs because they run in local mode (``spark/config/spark_config.py``) and
-abort the whole stage on the first task failure.  Those failures reach Python as
-``pyspark.errors.Py4JJavaError`` whose message embeds the Java exception class
-name + text (e.g. ``com.mongodb.MongoSocketReadException: Prematurely reached
-end of stream``), so classification must fall back to matching names/messages
-inside ``str(exc)`` — ``isinstance`` checks on pymongo classes are not enough.
+Atlas M0 (shared tier) intermittently fails with transient errors that abort a
+whole stage. Classification must fall back to matching names/messages inside
+``str(exc)`` (e.g. ``MongoSocketReadException: Prematurely reached end of
+stream``), because some failures arrive wrapped by another exception — an
+``isinstance`` check on pymongo classes alone is not enough.
 
-Pure stdlib + typing only: no pyspark, no pymongo, no gridfs, no network.
+Pure stdlib + typing only: no pymongo, no gridfs, no network.
 """
 
 import logging

@@ -1,9 +1,9 @@
 """Stage-aware selection over the ``model_registry`` collection (Batch 5 / M5).
 
-Every training run lands in ``staging`` (``ml_training.save_model``); only a
+Every training run lands in ``staging`` (``pipeline.train``); only a
 human promote (``scripts/promote_model.py``) moves a document to
 ``production``.  This module is the single place that answers "which registry
-document does scoring use", shared by ``inference.py`` and the promote script so
+document does scoring use", shared by ``pipeline/inference.py`` and the promote script so
 the two can never disagree about what production means.
 
 Rules

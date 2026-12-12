@@ -1,4 +1,4 @@
-"""Stage-aware registry selection (``spark/spark-jobs/model_selection.py``).
+"""Stage-aware registry selection (``pipeline/model_selection.py``).
 
 The whole M5 lifecycle hangs off these three functions: inference scores
 *production*, the promote script moves staging -> production, and the shadow A/B
@@ -8,16 +8,9 @@ the fake collection only implements the queries the module issues.
 
 from __future__ import annotations
 
-import os
-import sys
-
 from tests.unit.fake_registry import FakeDb, FakeRegistryCollection, dt, make_entry
 
-SPARK_JOBS_DIR = os.path.join(os.path.dirname(__file__), "../../spark/spark-jobs")
-if SPARK_JOBS_DIR not in sys.path:
-    sys.path.insert(0, SPARK_JOBS_DIR)
-
-import model_selection as ms  # noqa: E402
+from pipeline import model_selection as ms
 
 
 def _db(*docs) -> FakeDb:

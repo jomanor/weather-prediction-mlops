@@ -1,0 +1,9 @@
+# Runtime dependencies of the pandas pipeline stages (pipeline/features.py,
+# pipeline/train.py, pipeline/inference.py). Installed by
+# .github/workflows/ml-pipeline.yml and the local test environment.
+# Replaces spark/requirements.txt (Batch E dropped Spark).
+numpy>=2.0
+pandas>=2.2
+scikit-learn>=1.5
+joblib>=1.4
+pymongo>=4.6
