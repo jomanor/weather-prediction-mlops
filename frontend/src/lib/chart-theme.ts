@@ -158,7 +158,7 @@ export function chartBarCursor(palette: ChartPalette) {
 
 export const SERIES_LABELS = {
   observed: 'Observado',
-  model: 'Spark GBT',
+  model: 'GBT',
   aemet: 'AEMET',
 } as const
 
