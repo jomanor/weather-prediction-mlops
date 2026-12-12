@@ -1,4 +1,4 @@
-"""MongoDB access for ``weather_predictions`` (written by the Spark inference job)."""
+"""MongoDB access for ``weather_predictions`` (written by ``pipeline/inference.py``)."""
 
 from datetime import datetime
 from typing import Any

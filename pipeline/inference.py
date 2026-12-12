@@ -363,21 +363,34 @@ def _predict(payload: dict, frame: pd.DataFrame) -> pd.Series:
     dropped here.
     """
     features = list(payload.get("features") or [])
-    matrix = pd.DataFrame(index=frame.index)
-    missing = []
-    for column in features:
-        if column in frame.columns:
-            matrix[column] = pd.to_numeric(frame[column], errors="coerce")
-        else:
-            missing.append(column)
-            matrix[column] = float("nan")
+    missing = [column for column in features if column not in frame.columns]
+    # Built in one go: assigning column-by-column fragments the block manager
+    # and pandas warns for every fit on a ~60-column matrix.
+    matrix = pd.DataFrame(
+        {
+            column: (
+                pd.to_numeric(frame[column], errors="coerce")
+                if column in frame.columns
+                else float("nan")
+            )
+            for column in features
+        },
+        index=frame.index,
+    )
     if missing:
         logger.warning(
             "Artifact needs feature column(s) absent from %s: %s; feeding NaN to the imputer.",
             FEATURES_COLLECTION,
             ", ".join(missing),
         )
-    predictions = payload["pipeline"].predict(matrix)
+    pipeline = payload["pipeline"]
+    if payload.get("kind") == "rain" and hasattr(pipeline, "predict_proba"):
+        # ``predicted_rain`` is served and plotted as a probability (two
+        # decimals in the UI; brier/auc in the registry are probabilities too).
+        # A classifier's ``predict`` would write a bare 0/1 label instead.
+        predictions = pipeline.predict_proba(matrix)[:, 1]
+    else:
+        predictions = pipeline.predict(matrix)
     return pd.Series(predictions, index=frame.index, dtype=float)
 
 

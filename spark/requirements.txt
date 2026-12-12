@@ -1,6 +1,0 @@
-pymongo
-numpy
-pyarrow
-# ``pyspark.ml.functions`` imports pandas; mlflow used to bring it transitively.
-# The spark image's python is 3.8; 2.0.3 is the newest wheel it accepts.
-pandas==2.0.3

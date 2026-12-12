@@ -871,9 +871,15 @@ def _json_safe(value):
     return value
 
 
-def model_name(kind: str, horizon: int, algorithm: str, version: str) -> str:
-    """Registry/GridFS name: ``{kind}_prediction_{h}h_{Algorithm}_{version}``."""
-    return f"{kind}_prediction_{horizon}h_{algorithm}_{version}"
+def model_name(kind: str, horizon: int, algorithm: str) -> str:
+    """Registry name: ``{kind}_prediction_{h}h_{Algorithm}``.
+
+    The timestamp is the separate ``version`` field and, in GridFS, the filename
+    suffix (``pipeline.artifacts.artifact_filename``); prefix lookups
+    (``model_selection``, ``promote_model.py``, ``/api/models``) rely on the
+    name having no trailing identifier.
+    """
+    return f"{kind}_prediction_{horizon}h_{algorithm}"
 
 
 def save_model(
@@ -912,6 +918,8 @@ def save_model(
         db = client[db_name]
         fs = GridFS(db)
 
+        moment = datetime.now()
+        version = version or moment.strftime("%Y%m%d_%H%M%S")
         file_id = ObjectId()
         payload = {
             "format": ARTIFACT_FORMAT,
@@ -921,13 +929,11 @@ def save_model(
             "pipeline": model,
         }
         run_with_mongo_retries(
-            lambda: artifacts.put_artifact(fs, file_id, model_name, payload),
+            lambda: artifacts.put_artifact(fs, file_id, model_name, version, payload),
             label="upload model to GridFS",
         )
         print(f"Successfully uploaded model artifact to GridFS with file_id: {file_id}")
 
-        moment = datetime.now()
-        version = version or moment.strftime("%Y%m%d_%H%M%S")
         metadata = {
             "model_name": model_name,
             "model_type": model_type,
@@ -1131,7 +1137,7 @@ def main(client=None):
             # --- persist to GridFS (used by pipeline/inference.py) ---
             save_model(
                 temp_model,
-                model_name("temp", horizon, temp_model_name, version),
+                model_name("temp", horizon, temp_model_name),
                 model_type=temp_model_name,
                 target="temperature",
                 horizon=horizon,
@@ -1148,7 +1154,7 @@ def main(client=None):
             )
             save_model(
                 rain_model,
-                model_name("rain", horizon, rain_model_name, version),
+                model_name("rain", horizon, rain_model_name),
                 model_type=rain_model_name,
                 target="rain",
                 horizon=horizon,

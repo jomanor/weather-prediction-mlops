@@ -7,10 +7,10 @@ Goal: a **free**, highly customizable, comprehensive weather + ML platform.
 Environment, hard rules and deploy-verification steps live in `docs/handoff.md` —
 read that first.
 Stack stays as-is (FastAPI/Mongo Atlas M0 on Render free, Vite/React on Netlify,
-PySpark batch jobs on GitHub Actions) — **except** the PySpark decision, which
-`docs/audit-2026-10-31.md` §8 recommends reversing; that is an open owner call. Public repo => standard Actions minutes are
-unlimited, so cron density is free; the binding constraints are Atlas M0 512 MB,
-the Render 750 h/month free pool and its ~15 min idle spin-down.
+pandas + scikit-learn batch stages on GitHub Actions). **PySpark was dropped in Batch E**
+(owner decision, 2026-12-13): the three stages live in `pipeline/` and run on Python 3.13.
+Public repo => standard Actions minutes are unlimited, so cron density is free; the binding
+constraints are Atlas M0 512 MB, the Render 750 h/month free pool and its ~15 min idle spin-down.
 
 Effort: S < 1 day, M 1-3 days, L > 3 days.
 
@@ -124,6 +124,7 @@ that invalidates model lineage and forces a re-backfill.
 - [x] Batch D2 (2026-11-11): user-composable `/panel` dashboard, browser-local (`meteoml.dashboard.v1`); see the follow-up entry above.
 - [x] Batch F (2026-11-11): Netlify deploys reopened on the owner's go-ahead — `ignore = "exit 0"` removed, the push at `be59f76` published Batch D + `/panel`, and the served `assets/index-*.js` hash matched the local build (`index-CEeMaJ7v.js`), with `GET /panel` 200 and the `/api` edge proxy returning 14 stations. Render was still one commit behind at verification time because two CI runs sat queued with zero jobs; re-check with the hash recipe in `docs/handoff.md`.
 - [x] Batch D (2026-11-11, commit `f6fa89f`; audit findings 15, 16 + S3, S10): the four "Actualizar" buttons are deleted and `main.tsx` sets `refetchOnWindowFocus: true` (`staleTime` 60 s / `retry` 1 unchanged); every freshness `StatusDot` and the LatestPrediction "Antigua" badge are gone (`StatusDot` deleted from `Badge.tsx`) and freshness is the Resumen one-liner plus the per-row age; `MapLayers` is `{hillshade, radar}` — `terrain3d`/`buildings3d`, the building layers/sources, the pitch animation and the mutual-exclusion rule are gone, and the phone layers sheet no longer closes on a toggle; the station empty state offers `Ampliar a 7 días` (168 h) instead of refetching the same empty window; the Analítica tab is deleted (`SystemPage` = calidad/modelos/benchmark, `?tab=analitica` → Calidad, `/analytics` → `/stations`) and the diurnal heatmap + wind rose now live in `ClimateViewsDialog` on the station page; `GET /analytics/{daily,climatology,correlation,error-by-hour}` and their schemas/repo methods are deleted (only `/analytics/diurnal` and `/analytics/wind-rose` remain, and `scripts/load/cold-burst.js` probes wind-rose/diurnal/health); **Pasadena was removed from the registry** (14 Spanish stations; 6 929 Pasadena rows deleted across `raw_weather`/`weather_features`/`weather_predictions`/`cities`) and `test_default_cities_are_the_fourteen_spanish_stations` pins it. Gates: backend `309 passed`, pipeline `468 passed, 7 skipped`, frontend 48 files / `368 passed` (50 / `412` after Batch D2 below), typecheck/lint/build and `ruff`/`black` (72 files) clean. No `gh workflow run`, frontend **committed, not deployed**. Details in `docs/handoff.md`.
+- [x] Batch E (2026-12-13; audit finding 8, open question 1 answered by the owner: **drop Spark**): `spark/` is deleted and the pipeline is three pandas/scikit-learn stages — `pipeline/features.py` (same `_id`, columns and formulas; local hour from longitude only), `pipeline/train.py` (median-impute → scale → estimator, 2-fold CV, per-horizon candidates, same metrics/diagnostics/registry shape plus `artifact_format: "joblib-v1"`), `pipeline/inference.py` (joblib payloads, per-document `ReplaceOne` upsert on the same `_id`, coverage tripwires, shadow A/B); the artifact is a joblib payload in GridFS (`pipeline/artifacts.py`), so the Spark-era production models must be retrained and promoted before inference writes again. CI is 3.13 everywhere, `pandas==2.0.3`/`pyspark` are gone, `ml-pipeline.yml` runs `python -m pipeline.{features,train,inference}`, docker-compose loses the four Spark services, the benchmark label is "GBT" (was "Spark GBT"), and the P0 ingest retry ships with it (`scripts/ingest_weather.py`: one retry on `Timeout`/`ConnectionError`, exit contract untouched).
 
 ## Accepted follow-ups
 

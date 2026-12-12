@@ -16,7 +16,7 @@
 # once the tests are green (idempotent — Render ignores a request for an
 # already-deployed commit). `autoDeploy` is deprecated in the Blueprint
 # spec and is no longer the supported field.
-# buildFilter keeps docs/frontend/spark-only commits from rebuilding the API.
+# buildFilter keeps docs/frontend/pipeline-only commits from rebuilding the API.
 
 services:
   - type: web

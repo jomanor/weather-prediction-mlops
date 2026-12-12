@@ -1,6 +1,6 @@
 """``app.core.thresholds``: one authority, plain constants, no imports.
 
-The module is imported by the API, ``scripts/`` and the Spark jobs, so its
+The module is imported by the API, ``scripts/`` and the pipeline stages, so its
 surface is frozen by name and it must stay import-free: a settings object or a
 web framework in here would drag its dependencies into every consumer.
 """
@@ -33,7 +33,7 @@ def test_the_frozen_constants_and_values():
 
 
 def test_the_module_imports_nothing_and_defines_only_constants():
-    """It is imported by scripts and Spark: no ``app.*``, no third-party, no code."""
+    """It is imported by scripts and the pipeline: no ``app.*``, no third-party, no code."""
     source = Path(thresholds.__file__).read_text()
     tree = ast.parse(source)
 

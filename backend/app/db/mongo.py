@@ -37,7 +37,7 @@ UNIQUE_INDEXES: dict[str, list[list[tuple[str, int]]]] = {
 # policy. ``weather_features`` is the training input and deliberately has none.
 # ``timestamp`` is a BSON date for ``raw_weather`` (ingest/backfill) and
 # ``weather_data`` (legacy current-conditions snapshot, no live writer since the
-# ingest path replaced it); ``prediction_timestamp`` is a Spark timestamp.
+# ingest path replaced it); ``prediction_timestamp`` is written by the inference stage.
 TTL_INDEXES: dict[str, list[tuple[str, int]]] = {
     "raw_weather": [("timestamp", 180 * 86400)],
     "weather_predictions": [("prediction_timestamp", 90 * 86400)],

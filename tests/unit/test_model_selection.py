@@ -8,9 +8,8 @@ the fake collection only implements the queries the module issues.
 
 from __future__ import annotations
 
-from tests.unit.fake_registry import FakeDb, FakeRegistryCollection, dt, make_entry
-
 from pipeline import model_selection as ms
+from tests.unit.fake_registry import FakeDb, FakeRegistryCollection, dt, make_entry
 
 
 def _db(*docs) -> FakeDb:
@@ -68,9 +67,7 @@ def test_production_entry_none_when_only_staging():
 
 
 def test_production_entry_ignores_superseded():
-    db = _db(
-        make_entry("temp_prediction_1h_Old", doc_id="01", stage="superseded", timestamp=dt(5))
-    )
+    db = _db(make_entry("temp_prediction_1h_Old", doc_id="01", stage="superseded", timestamp=dt(5)))
     assert ms.production_entry(db, "temp_prediction_1h_") is None
 
 

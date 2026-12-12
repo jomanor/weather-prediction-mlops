@@ -43,11 +43,17 @@ def load_payload(data: bytes) -> dict:
     return payload
 
 
-def artifact_filename(model_name: str) -> str:
-    return f"{model_name}{ARTIFACT_SUFFIX}"
+def artifact_filename(model_name: str, version: str) -> str:
+    """GridFS filename: ``{model_name}_{version}.joblib``.
+
+    ``scripts/prune_models.py`` groups files into families by stripping the
+    trailing ``_YYYYmmdd_HHMMSS``, so the version must stay a filename suffix —
+    it is deliberately not part of the registry ``model_name``.
+    """
+    return f"{model_name}_{version}{ARTIFACT_SUFFIX}"
 
 
-def put_artifact(fs, file_id, model_name: str, payload: dict) -> None:
+def put_artifact(fs, file_id, model_name: str, version: str, payload: dict) -> None:
     """Upload one payload under a pre-generated ``file_id``.
 
     Retry-safe by construction: a duplicate ``_id`` whose file already exists is
@@ -57,7 +63,7 @@ def put_artifact(fs, file_id, model_name: str, payload: dict) -> None:
     """
     data = dump_payload(payload)
     try:
-        fs.put(io.BytesIO(data), _id=file_id, filename=artifact_filename(model_name))
+        fs.put(io.BytesIO(data), _id=file_id, filename=artifact_filename(model_name, version))
     except Exception as error:  # noqa: BLE001 - re-raised after cleanup
         try:
             if fs.exists(file_id):

@@ -150,7 +150,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title="MLOps Weather API",
         version=settings.app_version,
-        description="Observations, Spark model predictions, and an AEMET benchmark.",
+        description="Observations, model predictions, and an AEMET benchmark.",
         lifespan=lifespan,
     )
 

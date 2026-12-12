@@ -2,8 +2,8 @@
 # run (ingest_weather.py, backfill_historical_data.py, pipeline_summary.py,
 # promote_model.py, prune_models.py, sync_to_atlas.py,
 # watchdog.py -- the last one is stdlib-only and needs nothing here).
-# Not the backend (backend/requirements.txt) and not the Spark jobs
-# (spark/requirements.txt): those have their own files.
+# Not the backend (backend/requirements.txt) and not the pipeline stages
+# (pipeline/requirements.txt): those have their own files.
 # Installed by .github/workflows/ingest.yml, backfill.yml and ml-pipeline.yml.
 # gridfs/bson are imported too but ship inside pymongo.
 requests>=2.32

@@ -1,67 +1,56 @@
 # Handoff — operational notes for the next session
 
-**Start here.** Batches A, B, C, D and D2 (the user-composable `/panel` dashboard) are on `main`; Batch F
-reopened Netlify deploys and was verified. Finding 7 (`POST /refresh`) is resolved by deletion
-(`decaba5`). `docs/audit-2026-10-31.md` is the queued work list (20 findings + 12 smaller items, batches
-A–F, and the answered owner decisions); `docs/roadmap.md` holds the plan and the status checklist. What
-is left is **Batch E (drop Spark)**, which is blocked on the owner's answer to audit open question 1,
-and the P0 below (the ingest job fails when the weather provider stalls). Do not start E before that
-answer, and do not reopen a batch that the audit marks done.
+**Start here.** Batches A, B, C, D, D2, F and **E** are on `main` (E locally, see *Current state*);
+finding 7 (`POST /refresh`) is resolved by deletion (`decaba5`). `docs/audit-2026-10-31.md` is the audit
+(20 findings + 12 smaller items, batches A–F, answered owner decisions); `docs/roadmap.md` holds the plan
+and the status checklist. **Batch E dropped Spark**: the three stages are now plain pandas/scikit-learn
+programs in `pipeline/` (`python -m pipeline.features|train|inference`), the `spark/` tree is gone, and
+every CI job runs Python 3.13. The P0 below is fixed (ingest retries a transport stall once). What
+remains is deployment-side: run the new stack once in Actions on Atlas, record the wall time, and
+retrain + promote, because **the 10 live production models are still Spark artifacts the new inference
+cannot load**.
 
-## Current state (measured 2026-11-13, after Batch F)
+## Current state (measured 2026-12-13, Batch E on `main` locally)
 
 | Surface | State | How it was proved |
 | --- | --- | --- |
-| `main` | `4314300` (Batch D + D2 + F) | `git log --oneline -5` |
-| CI on that commit | **green** (run `43103645030`); two earlier runs sat queued for an hour with zero jobs, which was GitHub's runner queue, not the repo | `gh run list --workflow=ci.yml --branch main` |
-| Netlify | **live and publishing.** Serves `assets/index-CEeMaJ7v.js`, byte-identical to a local `npm run build` of the same commit; `GET /panel` → 200; `/api/*` edge proxy answered `count: 14` | served hash vs `ls frontend/dist/assets` |
-| Render | **live on the Batch-D API**: `/openapi.json` has 38 paths and only `/analytics/diurnal` + `/analytics/wind-rose` (the other four are 404) | `curl -s https://weather-prediction-mlops.onrender.com/openapi.json` |
-| Atlas `weather_db` | 14 cities; `raw_weather` 58 959 docs (newest `2026-11-13T11:30Z`), `weather_features` 58 945 (newest `07:00Z`), `weather_predictions` 8 533, `model_registry` 35 | read-only `count_documents` / newest-doc query |
+| `main` | Batch E merge commit (pandas pipeline; `spark/` deleted) | `git log --oneline -12` |
+| Pipeline unit tests | `453 passed` in ~3 s | `.venv/bin/python -m pytest tests/unit -q` |
+| Integration tests | `15 passed` against a local `mongo:6` | `MONGO_URI=mongodb://127.0.0.1:27018 .venv/bin/python -m pytest tests/integration -q` |
+| Backend tests | `309 passed` | `cd backend && ../.venv/bin/python -m pytest tests -q` |
+| Frontend | `412 passed` / typecheck clean (labels now "GBT", not "Spark GBT") | `cd frontend && npm test && npm run typecheck` |
+| End-to-end smoke (local `mongo:6`, 2 synthetic cities × 30 days) | `features` 1 440 rows → `train` 31 s / 10 models → `inference` 10 rows; all 10 promoted; `prune_models` kept them; `/api/models` served the new registry docs and `/api/predictions/latest` served the new rows | `python -m pipeline.{features,train,inference}` + `curl` on a local uvicorn |
+| Atlas `weather_db` | **unchanged by Batch E so far**: 14 cities, `model_registry` still holds the Spark-era production models | read-only counts |
 
-Scheduled `ml-pipeline.yml` runs failed at 09:54 and 14:03 on 2026-11-13 and succeeded at 06:57: that is
-the P0 below, not a regression from Batches C–F.
+The live production models are **zipped Spark `PipelineModel`s**: the new inference detects
+`artifact_format != "joblib-v1"`, logs a warning naming the model, and skips it. Until the first
+`job=train` + promote under the new stack, the hourly inference run therefore writes **no predictions**
+and says so. That window is the cutover cost, not a bug — plan the train + promote as one operator step.
 
-## P0 for the next session — the ingest step fails when the provider stalls
+## P0 — FIXED: ingest retries a transient provider stall once
 
-**Evidence.** Runs `43404992991` and `43439171188` died in `Run Spark jobs` → `Ingest current
-observations`: all 14 stations logged `HTTPSConnectionPool(host='api.open-meteo.com', port=443): Read
-timed out. (read timeout=30)`, then `Stored 0/14 observation(s) in raw_weather`, then exit 1. The 06:57
-run was green, so the provider recovered without any code change. `scripts/ingest_weather.py:103` makes
-one attempt per station with `timeout=30`, and `sys.exit(ingest())` turns any failure count into a red
-job.
+**As found.** Runs `43404992991` and `43439171188` died because all 14 stations hit
+`Read timed out. (read timeout=30)` against `api.open-meteo.com`, `Stored 0/14`, exit 1, and the
+feature/train/inference stages never ran.
 
-**Why it matters.** A red ingest run also skips the feature/train/inference stages that follow it, so a
-provider stall costs a whole cycle: `raw_weather` stops growing and the freshness line and the watchdog
-then report a data gap that the code did not cause. Two failed cycles in a day is already visible.
-
-**Options, smallest first** (pick with the owner; do not silently swallow real write failures — the
-Batch-A rule is that a writer must tell the truth):
-1. Retry only on `requests.Timeout`/connection errors, 2 attempts with a short backoff, keeping a hard
-   failure when every attempt fails. Smallest diff, no new flag.
-2. Give `ingest_weather.py` a `--best-effort` mode like `backfill_historical_data.py` already has
-   (`ml-pipeline.yml` uses it with `continue-on-error: true` for the backfill step), and make the
-   workflow's ingest step report a `::warning` + a `$GITHUB_STEP_SUMMARY` line instead of failing. Then
-   the downstream stages run on the data that does exist.
-3. Leave it; accept that a provider stall reddens the pipeline and rely on `watchdog.yml` for the
-   staleness signal.
-
-Add a test either way: the retry/flag decision must be pinned by a fake transport that times out once
-and then succeeds, and by a case where every attempt times out and the exit code is still non-zero.
+**Fix (owner decision: retry only, no best-effort flag).** `scripts/ingest_weather.py` retries at most
+twice, only on `requests.Timeout` / `requests.ConnectionError`, with a 2 s backoff; a second stall, an
+HTTP error status, or a bad payload still surfaces as a per-station failure and the exit-code contract
+(0 iff ≥1 observation stored) is unchanged. Pinned by `tests/unit/test_ingest.py` (10 tests): timeout
+once then success stores exactly one document; two stalls raise after exactly two attempts; total
+failure still exits 1; `HTTPError`/parse errors are not retried.
 
 ## Next session work list, in order
 
-1. **P0 above** — decide the retry/best-effort shape, implement, gate with the pipeline suite, and
-   re-dispatch `gh workflow run ml-pipeline.yml --ref main -f job=all` once to prove the full path
-   (this also refreshes `weather_features`, which is 6 h old by design).
-2. **Batch E (drop Spark)** — blocked on the owner's Spark answer (audit open question 1). Gate from the
-   audit: one full `features → train → inference` run under the new stack, `/api/models` payload
-   unchanged, `job=all` wall time recorded, retrain + promote. Deleting Spark also lets the three
-   Python-3.11 CI jobs move to 3.13 and the `pandas==2.0.3` pin go.
-3. **Netlify credential cleanup** — the `NETLIFY_AUTH_TOKEN` kept in `.env.dropped-keys` returns
-   `401 Access Denied` (checked against `/api/v1/sites`), so it is useless and should not be carried
-   forward: deploys now run through the git integration and need no token. Delete the file, or replace
-   the token only if a human still wants CLI deploys.
-4. **Nothing else is queued.** `docs/roadmap.md` *Accepted follow-ups* still carries L1 (15-min ingest,
+1. **Cut over on Atlas (required).** Dispatch `gh workflow run ml-pipeline.yml --ref <branch> -f job=all`
+   on the Batch-E branch, read the wall time from the job summary and record it here, confirm
+   `/api/models` shape is unchanged apart from the extra `artifact_format` field, then promote the 10
+   new models (`scripts/promote_model.py --model-name {temp,rain}_prediction_{h}h --horizon h` for
+   h ∈ 1,3,6,12,24) and re-run `job=inference` once. Only then is the deployed pipeline back to writing
+   predictions.
+2. **Batch F follow-through** — Netlify/Render are live on the pre-Batch-E code; the push that carries
+   Batch E republishes both. Verify with the hash recipe and `/openapi.json`, not the dashboards.
+3. **Nothing else is queued.** `docs/roadmap.md` *Accepted follow-ups* still carries L1 (15-min ingest,
    deferred: ~637 MiB projected against the 512 MB M0 cap — re-measure before starting) and the
    deliberately-deferred MVP cuts of the dashboard (drag-and-drop, per-tile span, URL deep links,
    cross-tab sync, export/import).
@@ -71,8 +60,12 @@ and then succeeds, and by a case where every attempt times out and the exit code
 - **Bare `pytest` at the repo root does not work** and `testpaths` does not fix it: both suites are
   packages named `tests`, so collection raises `ImportPathMismatchError`; `--import-mode=importlib`
   fails too (duplicate conftest plugin name). Use the two per-directory commands in *Commands* below.
-- **Spark 3.5.5 imports `distutils`**, removed in Python 3.12. `pipeline-test`, `integration-tests` and
-  `ml-pipeline.yml` must stay on 3.11; the local 3.13 venv only works because setuptools ships a shim.
+- **A model artifact is a joblib payload (`artifact_format: "joblib-v1"`), not a zip.** Artifacts and
+  registry rows are not interchangeable across the Batch-E cutover: old zipped `PipelineModel`s are
+  skipped with a warning, and `weather_predictions` stops growing until the new models are trained and
+  **promoted**. `docs/model-lifecycle.md` is the contract.
+- **Train is no longer a 90-minute Spark job, but do not assume a duration**: the timeout budget in
+  `ml-pipeline.yml` is inherited from the Spark era until the first `job=all` run is measured.
 - **`Stored 0/14` in an ingest log means the provider timed out, not bad credentials**; DB auth failures
   surface differently and mention TLS/authentication.
 - **Prove a Render deploy with `/openapi.json`**, not `/api/health/ready` (the latter predates Batch 3
@@ -112,7 +105,12 @@ jobs) and the `torchcast/` notes folder — `scripts/ingest_weather.py` is the l
 # Repo root. Python is the local venv; do not use system python.
 .venv/bin/python ...                    # pymongo, requests, black, ruff, pytest
 cd backend && ../.venv/bin/python -m pytest tests -q
-.venv/bin/python -m pytest tests -q     # pipeline tests (spark/scripts)
+.venv/bin/python -m pytest tests -q     # pipeline tests (pipeline/ + scripts/)
+
+# Pipeline stages, from the repo root (needs MONGO_URI in the environment):
+.venv/bin/python -m pipeline.features   # rebuild weather_features (~pandas, seconds-minutes)
+.venv/bin/python -m pipeline.train      # 10 models -> GridFS + model_registry (staging)
+.venv/bin/python -m pipeline.inference  # score newest row per city -> weather_predictions
 cd frontend && npm run test && npm run typecheck && npm run lint && npm run build
 
 # Backend against production data for a local check (kill it afterwards). The
@@ -124,7 +122,7 @@ cd backend && ../.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --por
 
 # Workflows
 gh workflow run ml-pipeline.yml --ref main -f job=all        # features + train + prune + inference
-gh workflow run ml-pipeline.yml --ref main -f job=train      # ~9 min
+gh workflow run ml-pipeline.yml --ref main -f job=train      # duration unmeasured since Batch E
 gh run watch <id> --exit-status
 gh api repos/jomanor/weather-prediction-mlops/actions/jobs/<job_id> -q '.steps[]|.name+" "+.conclusion'
 ```
@@ -154,7 +152,7 @@ for onboarding is `.env.example`. Local Mongo container `weather-mongodb` runs o
    `allowDiskUse` alone — Atlas M0 rejects external sorting.
 3. **Do not rename collections**, do not split `weather_data`/`raw_weather`, and do not
    change the prediction key `(city, source_timestamp, horizon_hours)` — model lineage and
-   the backfill depend on them. (`weather_data` is now vestigial: `batch_processing.py`
+   the backfill depend on them. (`weather_data` is now vestigial: `pipeline/features.py`
    reads `raw_weather` and it currently holds 0 rows. Leave the collection and its TTL in
    place; do not "fix" it by writing to it.)
 4. Charts read **oldest → newest**; the API reverses descending queries before returning.

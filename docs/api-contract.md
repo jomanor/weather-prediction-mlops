@@ -169,7 +169,7 @@ Stations without coordinates are omitted; every other city always appears.
 fields of `CurrentWeather`. The humidity property is named `relative_humidity`
 here, not `humidity`.
 
-## Predictions (real Spark GBT output)
+## Predictions (real GBT output)
 
 ### `GET /api/predictions/latest?horizon=`
 
@@ -508,13 +508,12 @@ type Metrics = { mae: number | null; rmse: number | null; bias: number | null; n
 - **Residual convention**: `residual_model` and `residual_aemet` are
   `prediction − observed`. Positive means the model ran warm, negative means it
   ran cold. `bias` follows the same sign.
-- **Contract gates** (measured 2026-11-01, Batch C): `cd backend &&
-  ../.venv/bin/python -m pytest tests -q` → `325 passed`; root
-  `.venv/bin/python -m pytest tests -q` with
-  `PYSPARK_PYTHON=$PWD/.venv/bin/python` → `468 passed, 7 skipped`;
-  `cd frontend && npm run test` → 50 files, `412 passed`. Both sides change in
-  the same PR: a payload shape that moves without this file is a bug, a test
-  count that moves without one is not.
+- **Contract gates** (measured 2026-12-13, after Batch E): `cd backend &&
+  ../.venv/bin/python -m pytest tests -q` → `309 passed`; root
+  `.venv/bin/python -m pytest tests -q` → `453 passed`; `cd frontend && npm run
+  test` → 50 files, `412 passed`. Both sides change in the same PR: a payload
+  shape that moves without this file is a bug, a test count that moves without
+  one is not.
 
 ## Station registry (v2.2)
 

@@ -164,7 +164,7 @@ def _save_and_capture(monkeypatch, client, fs, model=None, commit="abc123", **sa
     kwargs.update(save_kwargs)
     train.save_model(
         model if model is not None else _tiny_model(),
-        "temp_prediction_1h_GradientBoostingRegressor_20261212_020000",
+        "temp_prediction_1h_GradientBoostingRegressor",
         client=client,
         **kwargs,
     )
@@ -677,9 +677,7 @@ class TestSaveModel:
             diagnostics={"drift_psi": {"temperature": 0.08}},
         )
 
-        assert inserted["model_name"] == (
-            "temp_prediction_1h_GradientBoostingRegressor_20261212_020000"
-        )
+        assert inserted["model_name"] == "temp_prediction_1h_GradientBoostingRegressor"
         assert inserted["model_type"] == "GradientBoostingRegressor"
         assert inserted["target"] == "temperature"
         assert inserted["horizon_hours"] == 1
@@ -703,7 +701,9 @@ class TestSaveModel:
         # One artifact, uploaded under the registry's id and the model's name.
         assert len(fs.puts) == 1
         assert fs.puts[0]["id"] == inserted["gridfs_file_id"]
-        assert fs.puts[0]["filename"] == artifacts.artifact_filename(inserted["model_name"])
+        assert fs.puts[0]["filename"] == artifacts.artifact_filename(
+            inserted["model_name"], inserted["version"]
+        )
 
         payload = artifacts.load_payload(fs.puts[0]["data"])
         assert payload["format"] == ARTIFACT_FORMAT
@@ -757,11 +757,18 @@ class TestSaveModel:
 
 class TestModelName:
     def test_name_format(self):
-        name = train.model_name("temp", 1, "ElasticNet", "20261212_020000")
-        assert name == "temp_prediction_1h_ElasticNet_20261212_020000"
+        # No trailing identifier: the version lives in ``version`` and in the
+        # GridFS filename suffix that prune_models strips.
+        assert train.model_name("temp", 1, "ElasticNet") == "temp_prediction_1h_ElasticNet"
+        assert (
+            train.model_name("rain", 24, "RandomForestClassifier")
+            == "rain_prediction_24h_RandomForestClassifier"
+        )
         assert re.fullmatch(
-            r"rain_prediction_24h_RandomForestClassifier_\d{8}_\d{6}",
-            train.model_name("rain", 24, "RandomForestClassifier", "20261212_020000"),
+            r"temp_prediction_1h_ElasticNet_\d{8}_\d{6}\.joblib",
+            artifacts.artifact_filename(
+                train.model_name("temp", 1, "ElasticNet"), "20261212_020000"
+            ),
         )
 
 
@@ -923,8 +930,7 @@ class TestMainPerHorizonIsolation:
 
         assert sorted(horizon for _, horizon in saved) == [1, 1, 3, 3]
         assert all(
-            re.fullmatch(r"(?:temp|rain)_prediction_[13]h_[A-Za-z]+_\d{8}_\d{6}", name)
-            for name, _ in saved
+            re.fullmatch(r"(?:temp|rain)_prediction_[13]h_[A-Za-z]+", name) for name, _ in saved
         )
 
     def test_feature_load_transient_error_retries_and_trains(self, monkeypatch):

@@ -1,5 +1,5 @@
 .PHONY: help install build up down restart clean logs test test-api test-web lint format \
-        backfill ingest sync-atlas coverage dev-api dev-web
+        backfill ingest sync-atlas coverage dev-api dev-web features train inference
 
 help:
 	@echo "install      install backend and frontend dependencies"
@@ -71,6 +71,17 @@ backfill:
 
 ingest:
 	.venv/bin/python scripts/ingest_weather.py
+
+# --- pipeline stages (Batch E: pandas, no Spark) ----------------------------
+
+features:
+	.venv/bin/python -m pipeline.features
+
+train:
+	.venv/bin/python -m pipeline.train
+
+inference:
+	.venv/bin/python -m pipeline.inference
 
 sync-atlas:
 	.venv/bin/python scripts/sync_to_atlas.py

@@ -1,6 +1,6 @@
 """Registry/prediction document mapping for the Batch 3 additive fields.
 
-These fields are written by the Spark jobs; the API only passes them through.
+These fields are written by the pipeline stages; the API only passes them through.
 The tests pin the two failure modes: inventing a value for a key the document
 does not carry, and dropping the value when it is a stringly-typed number.
 """

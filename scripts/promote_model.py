@@ -54,9 +54,10 @@ REPO_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir)
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from pipeline import model_selection as ms  # noqa: E402
 from gridfs import GridFS  # noqa: E402
 from pymongo import MongoClient  # noqa: E402
+
+from pipeline import model_selection as ms  # noqa: E402
 
 DEFAULT_DB = "weather_db"
 

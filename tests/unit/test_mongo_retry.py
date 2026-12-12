@@ -1,14 +1,12 @@
 """
 tests/unit/test_mongo_retry.py
 ===============================
-Unit tests for spark/spark-jobs/mongo_retry.py
+Unit tests for pipeline/mongo_retry.py
 
-Pure classification + retry-loop logic only: no live Mongo, no Spark session.
+Pure classification + retry-loop logic only: no live Mongo.
 """
 
 import logging
-import os
-import sys
 
 import pytest
 from pymongo.errors import (
@@ -18,13 +16,7 @@ from pymongo.errors import (
     OperationFailure,
 )
 
-# ---------------------------------------------------------------------------
-# Path setup — mongo_retry.py is stdlib-only, so no spark_config stub is needed.
-# ---------------------------------------------------------------------------
-SPARK_JOBS_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "spark", "spark-jobs")
-sys.path.insert(0, SPARK_JOBS_DIR)
-
-import mongo_retry as mr  # noqa: E402
+from pipeline import mongo_retry as mr
 
 # ---------------------------------------------------------------------------
 # _error_code

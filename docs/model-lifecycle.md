@@ -7,11 +7,11 @@ Nothing here duplicates the roadmap; the roadmap holds the plan and status.
 ## The canonical store
 
 Two collections in `weather_db` are the system of record. Everything else —
-MLflow, a local zip, a `$GITHUB_STEP_SUMMARY` line — is derived or ephemeral.
+MLflow, a local file, a `$GITHUB_STEP_SUMMARY` line — is derived or ephemeral.
 
 | Piece | Where | Written by | Read by | Notes |
 | --- | --- | --- | --- | --- |
-| Artifact (zipped Spark `PipelineModel`) | GridFS: `fs.files` / `fs.chunks`, addressed by `gridfs_file_id` | `spark/spark-jobs/ml_training.py:save_model` | `spark/spark-jobs/inference.py:load_latest_model` | Filename `{temp,rain}_prediction_{h}h_{Algorithm}_{YYYYmmdd_HHMMSS}.zip`. The `_id` is pre-generated so an upload retry cannot duplicate it. |
+| Artifact (joblib payload) | GridFS: `fs.files` / `fs.chunks`, addressed by `gridfs_file_id` | `pipeline/train.py` | `pipeline/inference.py` | Filename `{temp,rain}_prediction_{h}h_{Algorithm}_{YYYYmmdd_HHMMSS}.joblib`. The payload is `{format: "joblib-v1", kind, horizon, features, pipeline}` (contract in `pipeline/artifacts.py`); the `_id` is pre-generated so an upload retry cannot duplicate it. |
 | Metadata (lineage + metrics) | `model_registry` (one doc per trained model) | `ml_training.save_model` | `inference.py`, `scripts/pipeline_summary.py`, backend `/api/models` | `{model_name: 1, timestamp: -1}` index. **The only** source of interval and lineage. |
 
 `model_registry` fields a consumer may rely on:
@@ -49,13 +49,13 @@ Consequences in this repo:
 
 - `ml-pipeline.yml` **no longer sets `MLFLOW_TRACKING_URI`** and **no longer
   installs `mlflow`**. GridFS + `model_registry` are the only store CI uses.
-- `ml_training._log_to_mlflow` is **opt-in and lazy**: it returns immediately
+- `pipeline/train.py`'s MLflow logging is **opt-in and lazy**: it returns immediately
   (logging at info) when `MLFLOW_TRACKING_URI` is unset, imports `mlflow` inside
   the function (the module imports and trains with `mlflow` uninstalled), and
   turns any MLflow failure into a **warning** — the GridFS upload and registry
   insert have already succeeded at that point, so MLflow can never fail a run.
 - `docker-compose.yml` still runs a local `mlflow` service for experimentation
-  and still sets `MLFLOW_TRACKING_URI=http://mlflow:5000` on the scheduler. That
+  for local experimentation; CI never sets `MLFLOW_TRACKING_URI`. That
   is a *local* opt-in; it is not part of the deployed pipeline.
 - With the variable unset, `inference.py` always loads the artifact from GridFS.
   If someone sets it, MLflow may serve the *artifact*, but metadata still comes
@@ -162,7 +162,7 @@ Semantics:
 
 ## Hourly fallback rule
 
-`inference.py` runs hourly (`5 * * * *`) and needs a model for every horizon.
+`pipeline/inference.py` runs hourly (`5 * * * *`) and needs a model for every horizon.
 Resolution order per model family:
 
 1. the `stage="production"` document, if one exists;
@@ -178,7 +178,8 @@ promotes implicitly and why the warning matters.
 
 ## Storage and retention
 
-- Each model is one zipped `PipelineModel`: **~0.5–2 MB**. The nightly retrain
+- Each model is one joblib payload (imputer → scaler → estimator): **~0.1–1 MB**
+  depending on the forest size. The nightly retrain
   writes 10 models (5 horizons × 2 targets), i.e. roughly **1–2 MB/day**.
 - `scripts/prune_models.py` is **stage-aware**: per algorithm-agnostic family it
   always keeps every artifact referenced by a `production` or `superseded`
@@ -203,11 +204,11 @@ promotes implicitly and why the warning matters.
 
 | Variable | Required by | Default | Meaning |
 | --- | --- | --- | --- |
-| `MONGO_URI` | training, inference, feature job, `promote_model.py`, `prune_models.py` | — (**required**) | Atlas connection string. Never commit or print it. `MONGO_URL` is accepted as a fallback by the Spark jobs only. |
-| `MONGO_DB` | backend only | `weather_db` | Database name the API reads. The Spark jobs hard-code `weather_db`. |
+| `MONGO_URI` | training, inference, feature job, `promote_model.py`, `prune_models.py` | — (**required**) | Atlas connection string. Never commit or print it. `MONGO_URL` is accepted as a fallback by `pipeline.settings.mongo_uri()`. |
+| `MONGO_DB` | backend only | `weather_db` | Database name the API reads. The pipeline hard-codes `weather_db` (`pipeline/settings.py`). |
 | `MLFLOW_TRACKING_URI` | nothing (optional) | unset = MLflow off | Opt-in MLflow logging. `file://…` is ephemeral and is **not** a registry. Unset in CI on purpose. |
 | `KEEP_MODELS` | `scripts/prune_models.py` | `2` | Newest staging/unstaged artifacts kept per family; production and superseded artifacts are always kept. |
 | `KEEP_SHADOW_DAYS` | `scripts/prune_models.py` | `30` | Age after which an unrefreshed `model_shadow` pair doc is deleted (orphaned pairs are deleted sooner). |
-| `SPARK_TMP_DIR` | training, inference | `/opt/spark-tmp` | Scratch dir for the zipped/unzipped model; CI points it at the workspace. |
-| `WEATHER_FEATURES_RETENTION_DAYS` | `batch_processing.py` | `180` | `weather_features` prune window, aligned with `raw_weather`'s TTL. |
-| `GITHUB_SHA` | `ml_training.save_model` | `unknown` | Recorded as `model_registry.commit`. |
+| `PIPELINE_MAX_ROWS` | `pipeline/train.py` | unset = all rows | Optional cap for local experiments; CI leaves it unset so nothing is sampled silently. |
+| `WEATHER_FEATURES_RETENTION_DAYS` | — (removed) | `180` fixed | The prune window now lives in `pipeline/settings.py:RETENTION_DAYS`; the env override was dropped so the two writers cannot disagree. |
+| `GITHUB_SHA` | `pipeline/train.py` | `unknown` | Recorded as `model_registry.commit`. |

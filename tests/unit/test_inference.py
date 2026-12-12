@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 from unittest.mock import MagicMock
 
+import numpy as np
 import pandas as pd
 import pytest
 from pymongo.errors import AutoReconnect
@@ -491,6 +492,48 @@ class TestRunInference:
         by_city = out.set_index("city")["predicted_temperature"]
         assert by_city["Madrid"] == pytest.approx(6.0)  # imputed mean 5 + 1
         assert by_city["Valencia"] == pytest.approx(11.0)
+
+    def test_rain_artifact_writes_the_probability_not_the_label(self):
+        """``predicted_rain`` is served as a probability (2 decimals in the UI).
+
+        A classifier's ``predict`` would write a bare 0/1 label; the rain
+        artifact must be scored with ``predict_proba`` when it offers one, while
+        a temperature regressor keeps using ``predict``.
+        """
+
+        class Classifier:
+            def predict(self, X):
+                return (X["temperature"].to_numpy(dtype=float) > 22.0).astype(float)
+
+            def predict_proba(self, X):
+                probability = (X["temperature"].to_numpy(dtype=float) - 10.0) / 20.0
+                return np.column_stack([1.0 - probability, probability])
+
+        rain = dict(_payload(0.0, kind="rain"), pipeline=Classifier())
+
+        out = inference.run_inference(None, rain, _features(), {}, {}, horizon=1)
+
+        rain_by_city = out.set_index("city")["predicted_rain"]
+        assert rain_by_city["Madrid"] == pytest.approx(0.5)
+        assert rain_by_city["Valencia"] == pytest.approx(0.75)
+        assert not out["predicted_rain"].isin([0.0, 1.0]).all()
+
+    def test_regressor_payload_never_calls_predict_proba(self):
+        class Regressor:
+            def predict(self, X):
+                return X["temperature"].to_numpy(dtype=float) + 1.0
+
+            def predict_proba(self, X):  # pragma: no cover - must not be reached
+                raise AssertionError("temperature regression must use predict()")
+
+        payload = dict(_payload(0.0), pipeline=Regressor())
+
+        out = inference.run_inference(payload, None, _features(), {}, {}, horizon=1)
+
+        assert out.set_index("city")["predicted_temperature"].to_dict() == {
+            "Madrid": 21.0,
+            "Valencia": 26.0,
+        }
 
 
 # ---------------------------------------------------------------------------

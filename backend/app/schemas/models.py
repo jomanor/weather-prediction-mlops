@@ -1,6 +1,6 @@
 """Model registry schemas (``docs/api-contract.md`` → GET /api/models).
 
-``model_registry`` documents are written by ``spark/spark-jobs/ml_training.py``
+``model_registry`` documents are written by ``pipeline/train.py``
 with ``model_name``, ``model_type``, ``gridfs_file_id``, ``timestamp`` and
 ``version``. ``target`` and ``horizon_hours`` are derived from ``model_name``;
 ``metrics`` and ``stage`` are passed through when the registry document has

@@ -3,8 +3,8 @@ conftest.py
 ===========
 Shared fixtures for the weather-prediction-mlops test suite.
 
-All Spark tests use master("local[1]") — no cluster needed in CI.
-Mongo tests use mongomock to avoid a real connection.
+Mongo tests use mongomock to avoid a real connection; the pipeline stages are
+plain pandas/scikit-learn and need no cluster.
 """
 
 import ast
@@ -14,7 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 
 #: Repository root, for guardrail tests that read the declared schema/constants
-#: from source instead of importing modules that need FastAPI/Motor/Spark.
+#: from source instead of importing modules that need FastAPI/Motor.
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -61,28 +61,6 @@ def eval_python_constant(source_path, name: str):
             if isinstance(target, ast.Name) and target.id == name:
                 return _eval_constant(node.value)
     raise KeyError(f"{name} not found in {source_path}")
-
-
-# ---------------------------------------------------------------------------
-# Spark
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture(scope="session")
-def spark():
-    """Local SparkSession for unit tests (no cluster, no MongoDB connector)."""
-    from pyspark.sql import SparkSession
-
-    session = (
-        SparkSession.builder.master("local[1]")
-        .appName("weather-unit-tests")
-        .config("spark.sql.shuffle.partitions", "2")
-        .config("spark.ui.enabled", "false")
-        .getOrCreate()
-    )
-    session.sparkContext.setLogLevel("ERROR")
-    yield session
-    session.stop()
 
 
 # ---------------------------------------------------------------------------

@@ -102,7 +102,7 @@ DEFAULT_API_BASE = "https://weather-prediction-mlops.onrender.com"
 DEFAULT_GITHUB_API = "https://api.github.com"
 
 #: Retry each read-API call 3 times with 5 s / 10 s backoff (intent of
-#: spark/spark-jobs/mongo_retry.py): retry the fault, then give up loudly.
+#: pipeline/mongo_retry.py): retry the fault, then give up loudly.
 API_ATTEMPTS = 3
 API_BACKOFF_SECONDS: tuple[float, ...] = (5.0, 10.0)
 

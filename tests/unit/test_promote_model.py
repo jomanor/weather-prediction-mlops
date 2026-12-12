@@ -8,19 +8,20 @@ in-memory registry fake: no Mongo, no Spark.
 
 from __future__ import annotations
 
-import os
 import sys
 from datetime import datetime, timezone
 
 import pytest
+
 from tests.conftest import REPO_ROOT
 from tests.unit.fake_registry import FakeDb, FakeRegistryCollection, dt, make_entry
 
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 sys.path.insert(0, str(REPO_ROOT))
 
-from pipeline import model_selection as ms  # noqa: E402
 import promote_model as pm  # noqa: E402
+
+from pipeline import model_selection as ms  # noqa: E402
 
 NOW = datetime(2026, 10, 1, 9, 30, tzinfo=timezone.utc)
 
@@ -48,7 +49,11 @@ def _stages(db: FakeDb) -> dict[str, str]:
         ("temp_prediction_", 1, "temp_prediction_1h_"),
         ("temp_prediction", 12, "temp_prediction_12h_"),
         ("temp_prediction_1h_", 3, "temp_prediction_1h_"),  # name wins over the flag
-        ("temp_prediction_1h_GradientBoostedTrees", None, "temp_prediction_1h_GradientBoostedTrees"),
+        (
+            "temp_prediction_1h_GradientBoostedTrees",
+            None,
+            "temp_prediction_1h_GradientBoostedTrees",
+        ),
         ("temp_prediction_", None, "temp_prediction_"),
         ("rain_prediction_1h_G", 24, "rain_prediction_1h_G"),  # horizon already in name
     ],
@@ -193,9 +198,7 @@ def test_prefix_rerun_with_older_staging_left_is_a_noop():
 
 
 def test_prefix_with_only_production_is_a_clean_noop():
-    db = _db(
-        make_entry("temp_prediction_1h_V3", doc_id="03", stage="production", timestamp=dt(3))
-    )
+    db = _db(make_entry("temp_prediction_1h_V3", doc_id="03", stage="production", timestamp=dt(3)))
     result = pm.promote(db, prefix="temp_prediction_1h_", actor="alice", now=NOW)
     assert result["changed"] is False
     assert result["target"]["_id"] == "03"
@@ -235,9 +238,7 @@ def test_promote_refuses_a_missing_gridfs_artifact():
         def exists(self, file_id):
             return file_id in self.ids
 
-    db = _db(
-        make_entry("temp_prediction_1h_New", doc_id="02", stage="staging", timestamp=dt(3))
-    )
+    db = _db(make_entry("temp_prediction_1h_New", doc_id="02", stage="staging", timestamp=dt(3)))
     with pytest.raises(pm.PromotionError, match="does not exist"):
         pm.promote(db, prefix="temp_prediction_1h_", actor="alice", now=NOW, fs=_FakeFS())
     assert _stages(db) == {"02": "staging"}
@@ -272,9 +273,7 @@ def test_promote_without_match_raises():
 
 def test_promote_refuses_target_without_gridfs_file_id():
     db = _db(
-        make_entry(
-            "temp_prediction_1h_New", doc_id="02", stage="staging", gridfs_file_id=None
-        )
+        make_entry("temp_prediction_1h_New", doc_id="02", stage="staging", gridfs_file_id=None)
     )
     with pytest.raises(pm.PromotionError, match="gridfs_file_id"):
         pm.promote(db, prefix="temp_prediction_1h_", actor="alice", now=NOW)
@@ -418,10 +417,18 @@ def test_rollback_dry_run_writes_nothing():
 def test_format_table_has_a_row_per_model_with_before_and_after():
     table = pm.format_table(
         [
-            {"model_name": "temp_prediction_1h_New", "version": "v2",
-             "stage_before": "staging", "stage_after": "production"},
-            {"model_name": "temp_prediction_1h_Old", "version": "v1",
-             "stage_before": "production", "stage_after": "superseded"},
+            {
+                "model_name": "temp_prediction_1h_New",
+                "version": "v2",
+                "stage_before": "staging",
+                "stage_after": "production",
+            },
+            {
+                "model_name": "temp_prediction_1h_Old",
+                "version": "v1",
+                "stage_before": "production",
+                "stage_after": "superseded",
+            },
         ]
     )
     lines = table.splitlines()
@@ -492,9 +499,7 @@ def test_cli_prefix_rerun_exits_zero_with_explicit_message(monkeypatch, capsys):
 
 
 def test_cli_only_production_exits_zero(monkeypatch, capsys):
-    db = _db(
-        make_entry("temp_prediction_1h_V3", doc_id="03", stage="production", timestamp=dt(3))
-    )
+    db = _db(make_entry("temp_prediction_1h_V3", doc_id="03", stage="production", timestamp=dt(3)))
     code = _run_cli(monkeypatch, db, ["--model-name", "temp_prediction_1h_"])
     assert code == 0
     assert "already production, nothing to do" in capsys.readouterr().out
@@ -540,7 +545,7 @@ def test_script_never_mentions_deletes():
 def test_script_does_not_print_the_uri():
     source = (REPO_ROOT / "scripts" / "promote_model.py").read_text()
     assert "print(uri" not in source
-    assert "print(f\"{uri" not in source
+    assert 'print(f"{uri' not in source
 
 
 # ---------------------------------------------------------------------------
@@ -573,9 +578,7 @@ def test_promote_by_full_name_supersedes_a_different_algorithm_in_the_slot():
         ),
     )
 
-    pm.promote(
-        db, prefix="temp_prediction_1h_RandomForest", actor="alice", now=NOW
-    )
+    pm.promote(db, prefix="temp_prediction_1h_RandomForest", actor="alice", now=NOW)
 
     assert _stages(db) == {"01": "superseded", "02": "production", "03": "production"}
 

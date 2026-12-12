@@ -64,7 +64,9 @@ class FakeRegistryCollection:
         ordered = list(matches)
         # Apply keys from last to first so multi-key sorts behave like Mongo.
         for key, direction in reversed(list(sort)):
-            ordered.sort(key=lambda doc: (doc.get(key) is None, doc.get(key)), reverse=direction < 0)
+            ordered.sort(
+                key=lambda doc: (doc.get(key) is None, doc.get(key)), reverse=direction < 0
+            )
         return ordered
 
     def find_one(self, query: dict, sort=None, **kwargs):
@@ -72,9 +74,7 @@ class FakeRegistryCollection:
         return copy.deepcopy(matches[0]) if matches else None
 
     def find(self, query: dict | None = None, sort=None, **kwargs):
-        matches = self._sorted(
-            [doc for doc in self.docs if _matches(doc, query or {})], sort
-        )
+        matches = self._sorted([doc for doc in self.docs if _matches(doc, query or {})], sort)
         return [copy.deepcopy(doc) for doc in matches]
 
     # -- writes --------------------------------------------------------

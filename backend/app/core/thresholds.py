@@ -1,7 +1,7 @@
 """One authority for every freshness/quality age threshold in the repo.
 
 Plain constants and nothing else: no imports from ``app.*``, no third-party
-imports, so the API, the scripts and the Spark jobs can all import this exact
+imports, so the API, the scripts and the pipeline stages can all import this exact
 file without dragging in a web framework or a settings object. There is no env
 override — a single number that four surfaces read is the whole point (audit
 finding 5: "fresh" was 24 h in the API, 12 h in the watchdog and warned about at

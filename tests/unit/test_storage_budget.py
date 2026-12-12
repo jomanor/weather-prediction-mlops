@@ -6,7 +6,7 @@ steady-state model from *derived* inputs and measured document sizes:
 * Retention windows are parsed from ``backend/app/db/mongo.py:TTL_INDEXES``
   (seconds → days). Nothing here restates them, so a TTL change flows straight
   into the arithmetic and can fail the budget.
-* Horizons are parsed from ``spark/config/spark_config.py:FEATURES_CONFIG``
+* Horizons are parsed from ``pipeline/settings.py:FEATURES_CONFIG``
   (M2 ``target_horizons``; ``int | list`` is accepted). If the key is not there
   yet the frozen M2 set is used, so the model never silently reverts to the
   1-horizon volume.
@@ -71,7 +71,6 @@ or the live data move.
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 from tests.conftest import REPO_ROOT, eval_python_constant
 
@@ -81,10 +80,8 @@ from tests.conftest import REPO_ROOT, eval_python_constant
 
 MONGO_SOURCE = REPO_ROOT / "backend" / "app" / "db" / "mongo.py"
 CITIES_SOURCE = REPO_ROOT / "backend" / "app" / "core" / "cities.py"
-SPARK_CONFIG_SOURCE = REPO_ROOT / "spark" / "config" / "spark_config.py"
-BATCH_PROCESSING_SOURCE = (
-    Path(__file__).resolve().parents[2] / "spark" / "spark-jobs" / "batch_processing.py"
-)
+PIPELINE_SETTINGS_SOURCE = REPO_ROOT / "pipeline" / "settings.py"
+FEATURES_SOURCE = REPO_ROOT / "pipeline" / "features.py"
 
 #: Derived from the installed TTL indexes: ``{collection: days}``.
 RETENTION_DAYS: dict[str, int] = {
@@ -124,7 +121,7 @@ WEATHER_DATA_BYTES_PER_ROW_ESTIMATE = 600
 #: below moves from 10 to ~18 rebuilds/day.
 LIVE_CITY_COUNT = 15
 
-#: M2 ``target_horizons`` if ``spark_config`` predates the WS-A change.
+#: M2 ``target_horizons`` if ``pipeline/settings.py`` predates the WS-A change.
 FROZEN_M2_HORIZONS: tuple[int, ...] = (1, 3, 6, 12, 24)
 #: Feature-rebuild cadence: 2× the declared ``20 */6`` = 4/day, for jitter.
 FEATURE_REBUILDS_PER_DAY = 8
@@ -147,7 +144,7 @@ def _normalize_horizons(value) -> tuple[int, ...]:
 
 def configured_horizons() -> tuple[int, ...]:
     """``FEATURES_CONFIG`` horizons; frozen M2 set until WS-A lands the key."""
-    config = eval_python_constant(SPARK_CONFIG_SOURCE, "FEATURES_CONFIG")
+    config = eval_python_constant(PIPELINE_SETTINGS_SOURCE, "FEATURES_CONFIG")
     if "target_horizons" in config:
         return _normalize_horizons(config["target_horizons"])
     return FROZEN_M2_HORIZONS
@@ -252,9 +249,9 @@ def test_live_city_count_matches_the_station_registry():
     assert all(isinstance(name, str) and name for name in names)
 
 
-def test_horizons_come_from_spark_config():
+def test_horizons_come_from_pipeline_settings():
     """M2 ``target_horizons`` is the source of truth (frozen until WS-A lands)."""
-    config = eval_python_constant(SPARK_CONFIG_SOURCE, "FEATURES_CONFIG")
+    config = eval_python_constant(PIPELINE_SETTINGS_SOURCE, "FEATURES_CONFIG")
     if "target_horizons" in config:
         assert HORIZONS == _normalize_horizons(config["target_horizons"])
     assert HORIZONS == (1, 3, 6, 12, 24)
@@ -345,27 +342,27 @@ def _function_body(source: str, name: str) -> str:
 def test_weather_features_write_is_an_idempotent_upsert():
     """Upsert invariant: replace each doc by ``_id``, never drop the collection.
 
-    Guards the destructive ``mode("overwrite")`` snapshot: overwrite dropped and
-    refilled ``weather_features`` over several minutes, so live readers saw an
-    empty/partial collection, hourly inference scored only the cities written so
-    far, and the ``{city:1,timestamp:-1}`` index was lost on every run. The
-    write must stay a 10.5.0 connector upsert (``operationType=replace`` +
-    ``upsertDocument=true``) on an append, and the default target must stay
-    ``FEATURES_COLLECTION``.
+    Guards the destructive snapshot that used to drop and refill
+    ``weather_features`` over several minutes: live readers saw an empty/partial
+    collection, hourly inference scored only the cities written so far, and the
+    ``{city:1,timestamp:-1}`` index was lost on every run. Every write must stay
+    a per-document ``ReplaceOne`` on the deterministic ``_id`` with ``upsert``,
+    and deleting the collection must never appear in the write path.
     """
-    source = BATCH_PROCESSING_SOURCE.read_text()
-    options = re.sub(r"\s+", "", _function_body(source, "feature_write_options"))
-    save = re.sub(r"\s+", "", _function_body(source, "save_features_to_mongodb"))
+    source = FEATURES_SOURCE.read_text()
+    plan = re.sub(r"\s+", "", _function_body(source, "feature_write_operations"))
+    write = re.sub(r"\s+", "", _function_body(source, "write_features"))
 
-    # Per-document replace on the deterministic ``_id`` (connector 10.5.0 form).
-    assert '"operationType":"replace"' in options
-    assert '"upsertDocument":"true"' in options
-    assert '"collection":collection_name' in options
+    # Per-document replace keyed on the deterministic ``_id``, inserting if absent.
+    assert 'ReplaceOne({"_id":document["_id"]},document,upsert=True)' in plan
+    assert "bulk_write" in write
 
-    # The save appends — a dropped collection (overwrite) must never come back.
-    assert '.mode("append")' in save
-    assert '.mode("overwrite")' not in save
+    # A dropped collection must never come back: the only delete is the bounded
+    # retention prune, which always carries a timestamp predicate.
+    assert "drop(" not in source
+    assert "delete_many({})" not in source
 
-    # The default target is the weather_features collection, defined once.
-    assert re.search(r'^FEATURES_COLLECTION = "weather_features"$', source, re.MULTILINE)
-    assert "collection_name=FEATURES_COLLECTION" in save
+    # The target collection is named once, in settings.
+    settings_source = PIPELINE_SETTINGS_SOURCE.read_text()
+    assert re.search(r'^FEATURES_COLLECTION = "weather_features"$', settings_source, re.MULTILINE)
+    assert "settings.FEATURES_COLLECTION" in source

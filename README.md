@@ -1,7 +1,7 @@
 # MeteoML — Weather Prediction & MLOps Platform
 
 An end-to-end weather forecasting stack: real-time ingestion, atmospheric
-feature engineering, distributed model training, and an honest benchmark of the
+feature engineering, per-horizon model training, and an honest benchmark of the
 resulting model against the official AEMET forecast.
 
 The platform is built around one rule: **the UI never invents data.** Every
@@ -25,18 +25,18 @@ interface says so.
         [ MongoDB: raw_weather ]   [ Historical backfill ]
                   │
                   ▼
-        [ Spark feature pipeline ]
+        [ pandas feature stage: pipeline/features.py ]
         · Bolton specific humidity (q)
         · Cartesian wind vectors (u, v)
         · CAPE and pressure levels (200–1000 hPa)
-        · Cyclical time, rolling precipitation
+        · Cyclical time, rolling/lag windows, per-horizon targets
                   │
                   ▼
-        [ Spark ML — Gradient Boosted Trees ]
+        [ scikit-learn train stage: pipeline/train.py ]
                   │
-                  ├──────────────► [ MLflow tracking + registry ]
+                  ├──────────────► [ GridFS artifacts + model_registry ]
                   ▼
-        [ Batch inference job ]
+        [ Inference stage: pipeline/inference.py ]
                   │
                   ▼
         [ MongoDB: weather_predictions ]
@@ -77,7 +77,7 @@ weather-prediction-mlops/
 │   │   └── lib/                # formatting, weather helpers, ramps, theme
 │   ├── nginx.conf              # SPA fallback + /api reverse proxy
 │   └── Dockerfile
-├── spark/                      # feature engineering, training, inference, scheduler
+├── pipeline/                   # pandas stages: features, train, inference
 ├── scripts/                    # ingest, backfill, Atlas sync, model promotion/pruning
 ├── tests/                      # pipeline unit + integration tests
 ├── docs/api-contract.md        # single source of truth for backend ⇄ frontend
@@ -95,7 +95,7 @@ The headline feature is a like-for-like comparison on the same hours:
 | Series    | Source                                                    |
 | --------- | --------------------------------------------------------- |
 | Observado | Open-Meteo observations stored in MongoDB                  |
-| Spark GBT | The platform's own model, served from `weather_predictions` |
+| GBT       | The platform's own model, served from `weather_predictions` |
 | AEMET     | AEMET OpenData hourly municipal forecast                   |
 
 `GET /api/benchmark/{city}` joins the three on timestamp and returns the series
@@ -129,7 +129,6 @@ placeholder. See [Configuration](#configuration) and the env-file note in
 | API            | http://localhost:8000   |
 | API docs       | http://localhost:8000/docs |
 | MLflow         | http://localhost:5000   |
-| Spark master   | http://localhost:8080   |
 
 ### Local development
 
@@ -149,7 +148,7 @@ always uses the same relative base URL it uses in production.
 
 | Variable          | Used by  | Default                 | Notes                                        |
 | ----------------- | -------- | ----------------------- | -------------------------------------------- |
-| `MONGO_URI`       | backend, ingest, spark | `mongodb://localhost:27017` | `MONGO_URL` accepted for compatibility |
+| `MONGO_URI`       | backend, ingest, pipeline | `mongodb://localhost:27017` | `MONGO_URL` accepted for compatibility |
 | `MONGO_DB`        | backend  | `weather_db`            |                                              |
 | `CORS_ORIGINS`    | backend  | `http://localhost:5173` | comma separated                              |
 | `AEMET_API_KEY`   | backend  | —                       | required for the benchmark                   |
@@ -164,8 +163,8 @@ make test          # backend (309) + frontend (412)
 make lint          # ruff + black + oxlint + tsc
 make coverage      # backend coverage report
 
-# pipeline (spark + scripts), from the repo root:
-PYSPARK_PYTHON=$PWD/.venv/bin/python .venv/bin/python -m pytest tests -q
+# pipeline stages + scripts, from the repo root:
+.venv/bin/python -m pytest tests -q
 ```
 
 Backend tests are fully offline: routers run against dependency-overridden

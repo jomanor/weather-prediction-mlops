@@ -117,7 +117,7 @@ class TestIngestionPipelineIntegration:
         assert document["city"] == "Madrid"
         assert document["timestamp"].utcoffset().total_seconds() == 0
         assert int(document["timestamp"].timestamp()) == 1_750_000_000
-        # The payload is stored untouched, so the Spark job's field paths hold.
+        # The payload is stored untouched, so the feature stage's field paths hold.
         assert document["payload"]["current"]["temperature_2m"] == 22.5
         assert document["payload"]["latitude"] == 40.4168
 
