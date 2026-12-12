@@ -1,33 +1,20 @@
 """Contract test for the ``weather_predictions`` write schema.
 
-``inference.run_inference`` builds the exact column list it writes to
+``inference.build_output_df`` builds the exact column list it writes to
 ``weather_predictions`` via the pure helper ``inference.output_schema_columns()``.
 This test locks that contract down: the columns, their order relative to the
 frozen legacy set, and the stable ``_id`` composition
 ``"<city>_<unix_seconds>_<horizon>h"``.
 
-No SparkSession is started — the helper is pure Python and the module is only
-imported for its constants/helpers. Import is made to work outside the image by
-putting ``spark/spark-jobs`` and ``spark/config`` on ``sys.path`` (see
-``tests/unit/test_inference.py``).
+No database or model artifact is touched — the helper is pure Python and the
+module is only imported for its constants/helpers.
 """
 
 from __future__ import annotations
 
-import os
-import sys
-
 import pytest
 
-# Ensure spark jobs and config are importable outside the runtime image, where
-# they live at /opt/jobs and /opt/config respectively.
-SPARK_JOBS_DIR = os.path.join(os.path.dirname(__file__), "../../spark/spark-jobs")
-SPARK_CONFIG_DIR = os.path.join(os.path.dirname(__file__), "../../spark/config")
-for directory in (SPARK_JOBS_DIR, SPARK_CONFIG_DIR):
-    if directory not in sys.path:
-        sys.path.insert(0, directory)
-
-import inference  # noqa: E402
+from pipeline import inference
 
 # ---------------------------------------------------------------------------
 # Frozen write-column contract (docs/batch3-contract.md §R4 / §Contract 2).
@@ -77,7 +64,7 @@ def _prediction_id(city: str, epoch_seconds: int, horizon_hours: int) -> str:
         helper = getattr(inference, name, None)
         if callable(helper):
             return helper(city, epoch_seconds, horizon_hours)
-    # Frozen format: F.concat_ws("_", city, unix_timestamp(timestamp), f"{h}h").
+    # Frozen format: concat(city, unix_timestamp(timestamp), f"{h}h").
     return f"{city}_{int(epoch_seconds)}_{horizon_hours}h"
 
 
