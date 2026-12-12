@@ -19,7 +19,7 @@ export function MetricsCompare({ model, aemet }: { model: Metrics; aemet: Metric
       <thead>
         <tr className="border-b border-line">
           <th className="label px-4 py-2 text-left font-normal">Métrica</th>
-          <th className="label px-4 py-2 text-right font-normal text-model">Spark GBT</th>
+          <th className="label px-4 py-2 text-right font-normal text-model">GBT</th>
           <th className="label px-4 py-2 text-right font-normal text-aemet">AEMET</th>
         </tr>
       </thead>

@@ -34,7 +34,7 @@ export function AemetNotice({
     ? 'AEMET no cubre estaciones de EE. UU.'
     : 'Benchmark AEMET no disponible'
   const description = outsideCoverage
-    ? 'Esta estación está fuera de la red de AEMET OpenData (España). Solo se compara la observación con el modelo Spark GBT; no se inventan datos de AEMET.'
+    ? 'Esta estación está fuera de la red de AEMET OpenData (España). Solo se compara la observación con el modelo GBT; no se inventan datos de AEMET.'
     : (error ?? 'La API de AEMET OpenData no ha devuelto datos para esta estación.')
 
   if (variant === 'inline') {

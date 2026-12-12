@@ -39,7 +39,7 @@ interface BenchmarkChartProps {
   palette: ChartPalette
 }
 
-/** Observed vs Spark GBT vs AEMET, on one temperature axis. */
+/** Observed vs GBT vs AEMET, on one temperature axis. */
 export function BenchmarkChart({ points, height = 280, palette }: BenchmarkChartProps) {
   const { units } = usePreferences()
   const { domain } = useChartSync()
@@ -129,7 +129,7 @@ export function BenchmarkChart({ points, height = 280, palette }: BenchmarkChart
         <Line
           type="linear"
           dataKey="model"
-          name="Spark GBT"
+          name="GBT"
           {...seriesStyle('model', palette)}
           dot={false}
           connectNulls={false}

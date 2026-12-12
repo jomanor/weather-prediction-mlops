@@ -117,7 +117,7 @@ describe('BenchmarkPanel city coverage', () => {
     expect(screen.getByLabelText('Estación')).toHaveValue('Sevilla')
     expect(mocks.requested).toContain('Sevilla')
     /* The summary endpoint still lists the US station; Sistema hides it. */
-    const table = screen.getByText('Spark GBT MAE').closest('table') as HTMLElement
+    const table = screen.getByText('GBT MAE').closest('table') as HTMLElement
     expect(within(table).getByText('Madrid')).toBeInTheDocument()
     expect(within(table).queryByText('Pasadena')).not.toBeInTheDocument()
   })
@@ -209,7 +209,7 @@ describe('BenchmarkPanel national table selection', () => {
     /* Model 1,10 vs AEMET 1,40: the gap is 0,3 and it is printed as 0,30, the
        same PRECISION.error the two MAE columns use. */
     expect(
-      screen.getByText('El modelo Spark GBT reduce el MAE en 0,30 °C frente a AEMET.'),
+      screen.getByText('El modelo GBT reduce el MAE en 0,30 °C frente a AEMET.'),
     ).toBeInTheDocument()
   })
 })
