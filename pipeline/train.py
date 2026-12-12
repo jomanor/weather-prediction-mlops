@@ -439,15 +439,23 @@ def compute_drift_psi(train_df, test_df, features=None):
 
 
 def _rain_bucket_column(df):
-    """Add ``_rain_bucket`` from observed ``precipitation`` (null-safe)."""
+    """Add ``_rain_bucket`` from observed ``precipitation`` (null-safe).
+
+    ``np.digitize`` rather than ``pd.cut``: a categorical's iteration yields the
+    float ``NaN`` in some pandas majors and ``None`` in others, and the bucket
+    list is written to Mongo, where the two are different values.
+    """
     frame = df.copy()
-    buckets = pd.cut(
-        frame["precipitation"],
-        bins=[-np.inf, *RAIN_BUCKET_EDGES, np.inf],
-        labels=RAIN_BUCKET_LABELS,
-        right=False,
+    precipitation = pd.to_numeric(frame["precipitation"], errors="coerce").to_numpy(dtype=float)
+    codes = np.digitize(precipitation, RAIN_BUCKET_EDGES, right=False)
+    frame["_rain_bucket"] = pd.Series(
+        [
+            None if math.isnan(value) else RAIN_BUCKET_LABELS[code]
+            for value, code in zip(precipitation, codes)
+        ],
+        index=frame.index,
+        dtype=object,
     )
-    frame["_rain_bucket"] = [None if pd.isna(v) else v for v in buckets]
     return frame
 
 

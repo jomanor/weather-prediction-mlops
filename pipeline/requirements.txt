@@ -2,8 +2,10 @@
 # pipeline/train.py, pipeline/inference.py). Installed by
 # .github/workflows/ml-pipeline.yml and the local test environment.
 # Replaces spark/requirements.txt (Batch E dropped Spark).
-numpy>=2.0
-pandas>=2.2
-scikit-learn>=1.5
+# Upper bounds are the majors this pipeline is tested against: pandas 3 changes
+# null/default dtypes and silently turns a None written to Mongo into NaN.
+numpy>=2.0,<3
+pandas>=2.2,<3
+scikit-learn>=1.5,<2
 joblib>=1.4
 pymongo>=4.6
