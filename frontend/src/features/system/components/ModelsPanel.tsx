@@ -93,7 +93,7 @@ function DriftBadge({ diagnostics }: { diagnostics: ModelDiagnostics }) {
       title={
         `PSI máx. ${formatNumber(psi, PRECISION.skill)} — mide cuánto cambió la distribución de una ` +
         'entrada entre entrenamiento y test, no la calidad del modelo. La señal accionable es ' +
-        'Skill ≤ 0 (el modelo no supera a persistencia).'
+        'Skill ≤ 0 (el modelo no supera a su referencia).'
       }
     >
       {label}
@@ -163,7 +163,10 @@ export function ModelsPanel() {
                     <th className="label hidden px-4 py-2 text-right font-normal sm:table-cell">RMSE</th>
                     <th className="label hidden px-4 py-2 text-right font-normal sm:table-cell">MAE</th>
                     <th className="label hidden px-4 py-2 text-right font-normal sm:table-cell">R²</th>
-                    <th className="label px-2 py-2 text-right font-normal sm:px-4" title="1 − rmse / persistencia; en lluvia 1 − brier / persistencia">
+                    <th
+                      className="label px-2 py-2 text-right font-normal sm:px-4"
+                      title="1 − error del modelo / error de referencia: persistencia en temperatura y humedad, climatología (Brier) en lluvia"
+                    >
                       Skill
                     </th>
                     <th
