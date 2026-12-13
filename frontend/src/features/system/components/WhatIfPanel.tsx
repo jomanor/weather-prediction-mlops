@@ -356,7 +356,7 @@ export function WhatIfPanel() {
   const [state, setState] = useUrlState(WHAT_IF_SCHEMA)
   const { selectedCity, selectCity } = useStationSelection()
   const registry = useModelsFull()
-  const { data: cityList } = useCities()
+  const { data: cityList, isError: citiesFailed } = useCities()
 
   const models = useMemo(() => registry.data?.models ?? [], [registry.data?.models])
   const horizons = useMemo(() => horizonsFor(models, state.target), [models, state.target])
@@ -475,6 +475,7 @@ export function WhatIfPanel() {
               value={city}
               onChange={(event) => selectCity(event.target.value)}
               disabled={!cities.length}
+              aria-describedby={citiesFailed ? 'whatif-city-error' : undefined}
               className="h-9 max-w-full rounded-[3px] border border-line bg-panel px-2.5 text-xs text-fg focus:border-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:opacity-50"
             >
               {cities.map((name) => (
@@ -483,6 +484,11 @@ export function WhatIfPanel() {
                 </option>
               ))}
             </select>
+            {citiesFailed ? (
+              <p id="whatif-city-error" className="mt-1 text-[11px] text-warning">
+                No se pudieron cargar las ciudades.
+              </p>
+            ) : null}
           </div>
 
           <p className="mb-1 flex items-center gap-1.5 text-label text-fg-3 sm:ml-auto">

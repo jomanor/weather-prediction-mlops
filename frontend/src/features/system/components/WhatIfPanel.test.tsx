@@ -10,14 +10,17 @@ import { WhatIfPanel } from '@/features/system/components/WhatIfPanel'
 import { StationSelectionProvider } from '@/hooks/useStationSelection'
 
 vi.mock('@/features/system/queries', () => ({ useModelsFull: vi.fn() }))
-vi.mock('@/api/queries', () => ({
-  useCities: () => ({
+const citiesQuery = vi.hoisted(() => ({
+  value: {
     data: [
-      { name: 'Madrid', latitude: 40.4, longitude: -3.7 },
-      { name: 'Alicante', latitude: 38.3, longitude: -0.5 },
+      { name: 'Madrid', latitude: 40.4, longitude: -3.7, country: 'ES' },
+      { name: 'Alicante', latitude: 38.3, longitude: -0.5, country: 'ES' },
     ],
-  }),
+    isError: false,
+  },
 }))
+
+vi.mock('@/api/queries', () => ({ useCities: () => citiesQuery.value }))
 
 const mocked = vi.mocked(useModelsFull)
 
@@ -196,6 +199,14 @@ describe('WhatIfPanel slot selection', () => {
       within(table.getByText('Alicante').closest('tr')!).getByText('selección'),
     ).toBeInTheDocument()
     expect(within(table.getByText('Madrid').closest('tr')!).queryByText('selección')).toBeNull()
+  })
+
+  it('says the city list failed instead of showing an empty select', () => {
+    citiesQuery.value = { data: undefined, isError: true } as never
+    renderPanel()
+
+    expect(screen.getByText('No se pudieron cargar las ciudades.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Ciudad')).toBeDisabled()
   })
 
   it('shows a dash instead of inventing a missing AUC', async () => {
