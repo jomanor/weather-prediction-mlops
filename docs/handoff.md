@@ -104,6 +104,17 @@ The step timestamps are the canonical recipe:
 (−1.5 % RMSE), temperature 3h (−1.2 %). The three temperature slots the block marked *worse*
 (6h, 12h, 24h) keep their incumbents — the gate is evidence, not "newest wins".
 
+## 2026-12-13 (night) — second optimizations tranche: charts that had no scale, cached queries, one deploy per tranche
+
+| Area | What was wrong | Fix |
+| --- | --- | --- |
+| Charts | The temperature view drew **no y axis at all** (deployed site too: 0 `.recharts-yAxis` nodes): Recharts 2 walks its children without descending into a Fragment, and both `YAxis` sat inside `<>{...}</>`. It also drew `-5, 1, 7, 17` once visible | Axes are a flat array; the domain rounds out to 5s with a tick every 5 (`-5, 0, 5, 10, 15, 20`); rain axis 48 px so its rotated `mm` clears the ticks; `interval="preserveStartEnd"` + `minTickGap 96` so a phone keeps a label at each end instead of two mid-plot labels overlapping. `HistoryChart.axes.test.tsx` fails on the fragment version |
+| Navigation | No `staleTime` anywhere: every mount refetched (`staleTime` 0 default) | `src/api/cache.ts` names the real cadence per endpoint (ingest 15 min, series/quality 5 min, pipeline 1 h), applied per query; live polls only on Resumen (`current`, `stations`, 15 min) and the station hero (`series`, 5 min); Resumen→Estación→Resumen now costs **1 request per endpoint** (test) |
+| Structure | Analytics visuals, benchmark and model-diagnostic modules lived under `features/*` and were imported across features | Moved to `components/charts`, `components/benchmark`, `lib/models` and `api/`; `src/test/architecture.test.ts` fails on any `components → features`, `lib → components/features`, `hooks → features` or feature→feature import |
+| API | Conditional GETs were implemented twice and the 200 path serialised a 348 kB payload twice | `core/http_cache.py` is the only implementation; the route builds the 200 from the same bytes it hashes (304 path unchanged, tests 309 → 319) |
+| Train | 36 combinations fitted strictly one after another | GridSearchCV over the joblib thread pool, `refit=False` (the winner is refitted once), each worker pinned with `threadpool_limits`; **1.30–1.46×** on the search with identical params/scores/predictions |
+| Deploy | Every push to main rebuilt the site, whatever changed | `netlify.toml` `ignore` compares `CACHED_COMMIT_REF..COMMIT_REF` for `frontend/` and `netlify.toml`; proven from the repo root, from `frontend/` and from outside the repo. `vite preview` now proxies `/api` so the production bundle is checked locally |
+
 ## 2026-12-13 (later) — UI tranche: first-load bytes, phone layout, accessibility
 
 Measured on the live site with a headless Chromium (viewport 390 × 844 and 1440 × 900) and the built
