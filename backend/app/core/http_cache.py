@@ -118,9 +118,6 @@ class HeadToGet:
             await self.app(scope, receive, send)
             return
 
-        head_scope = dict(scope)
-        head_scope["method"] = "GET"
-
         async def send_without_body(message: Message) -> None:
             if message.get("type") == "http.response.body":
                 if message.get("more_body"):
@@ -128,4 +125,12 @@ class HeadToGet:
                 message = {**message, "body": b""}
             await send(message)
 
-        await self.app(head_scope, receive, send_without_body)
+        # Mutate the one scope instead of copying it: the router records its
+        # route template on the scope, and an outer middleware reads it to label
+        # the request in the metrics ("HEAD /api/models", not "<unmatched>").
+        original = scope["method"]
+        scope["method"] = "GET"
+        try:
+            await self.app(scope, receive, send_without_body)
+        finally:
+            scope["method"] = original

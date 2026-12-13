@@ -509,10 +509,14 @@ async def test_cors_preflight_is_counted_as_unmatched(client):
 
 
 async def test_get_head_and_post_stay_distinct(client):
-    assert (await client.get("/api/v1/health")).status_code == 200
-    # Neither HEAD nor POST is served on this route (405), but both are known
-    # methods, so each keeps its own row instead of folding into <other>.
-    assert (await client.head("/api/v1/health")).status_code == 405
+    get = await client.get("/api/v1/health")
+    assert get.status_code == 200
+    # HEAD is served from the GET handler (RFC 9110) with no body; POST is not
+    # served at all (405). All three are known methods, so each keeps its own
+    # row instead of folding into <other>.
+    head = await client.head("/api/v1/health")
+    assert head.status_code == 200
+    assert head.content == b""
     assert (await client.post("/api/v1/health")).status_code == 405
 
     body = await _metrics_body(client)
