@@ -109,7 +109,7 @@ export function StationTable({ rows }: StationTableProps) {
               aria-sort={
                 sort.key === 'name' ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'
               }
-              className="label px-3 py-2 text-left font-normal"
+              className="label px-2 py-2 text-left font-normal sm:px-3"
             >
               {sortLabel('name', 'Estación')}
             </th>
@@ -121,12 +121,12 @@ export function StationTable({ rows }: StationTableProps) {
                     : 'descending'
                   : 'none'
               }
-              className="label px-3 py-2 text-right font-normal"
+              className="label px-2 py-2 text-right font-normal sm:px-3"
             >
               {sortLabel('temperature', 'Temp')}
             </th>
-            <th className="label hidden px-3 py-2 text-right font-normal sm:table-cell">Viento</th>
-            <th className="label px-3 py-2 text-right font-normal">Datos</th>
+            <th className="label hidden px-2 py-2 text-right font-normal sm:table-cell sm:px-3">Viento</th>
+            <th className="label px-2 py-2 text-right font-normal sm:px-3">Datos</th>
           </tr>
         </thead>
         <tbody>
@@ -143,7 +143,7 @@ export function StationTable({ rows }: StationTableProps) {
                 key={row.name}
                 className="relative border-b border-line/60 transition-colors last:border-0 hover:bg-panel-2"
               >
-                <td className="px-3 py-2">
+                <td className="px-2 py-2 sm:px-3">
                   <div className="flex items-center gap-2.5">
                     {Icon ? (
                       <Icon className={cn('h-4 w-4 shrink-0', toneClass[weather!.tone])} />
@@ -166,18 +166,20 @@ export function StationTable({ rows }: StationTableProps) {
                     </span>
                   </div>
                 </td>
-                <td className="nums whitespace-nowrap px-3 py-2 text-right text-fg">
+                <td className="nums whitespace-nowrap px-2 py-2 text-right text-fg sm:px-3">
                   {formatTemperature(station?.temperature ?? null, units)}
                 </td>
-                <td className="nums hidden whitespace-nowrap px-3 py-2 text-right text-fg-2 sm:table-cell">
+                <td className="nums hidden whitespace-nowrap px-2 py-2 text-right text-fg-2 sm:table-cell sm:px-3">
                   {formatWind(station?.wind_speed ?? null, units)}
                   <span className="ml-1 text-fg-3">
                     {isNum(station?.wind_direction) ? compassPoint(station!.wind_direction as number) : ''}
                   </span>
                 </td>
-                <td className="whitespace-nowrap px-3 py-2 text-right">
+                <td className="whitespace-nowrap px-2 py-2 text-right sm:px-3">
                   {station ? (
-                    <span className="nums text-[11px] text-fg-3">{formatRelative(station.observed_at)}</span>
+                    <span className="nums text-[11px] text-fg-3">
+                      {formatRelative(station.observed_at, 'es-ES', 'short')}
+                    </span>
                   ) : (
                     <span className="text-[11px] text-fg-3">—</span>
                   )}

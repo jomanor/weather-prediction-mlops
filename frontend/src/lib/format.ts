@@ -126,12 +126,18 @@ export function formatDateTimeMs(ms: number, locale = 'es-ES'): string {
   return formatDateTime(new Date(ms).toISOString(), locale)
 }
 
-export function formatRelative(iso: string | null | undefined, locale = 'es-ES'): string {
+export function formatRelative(
+  iso: string | null | undefined,
+  locale = 'es-ES',
+  style: 'long' | 'short' = 'long',
+): string {
   if (!iso) return EMPTY
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return EMPTY
   const diffMinutes = Math.round((date.getTime() - Date.now()) / 60_000)
-  const formatter = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' })
+  // `short` is for dense tables on a phone: "hace 18 min" instead of
+  // "hace 18 minutos", which is what pushed the station row past 360 px.
+  const formatter = new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style })
   const abs = Math.abs(diffMinutes)
   if (abs < 60) return formatter.format(diffMinutes, 'minute')
   if (abs < 60 * 24) return formatter.format(Math.round(diffMinutes / 60), 'hour')

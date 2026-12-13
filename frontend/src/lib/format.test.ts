@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   ageInHours,
@@ -6,6 +6,7 @@ import {
   convertTemperature,
   formatAgeHours,
   formatNumber,
+  formatRelative,
   formatSigned,
   formatTemperature,
   isNum,
@@ -92,5 +93,20 @@ describe('formatted ages', () => {
     expect(formatAgeHours('2026-09-25T09:00:00Z', now)).toBe('hace 3 h')
     expect(formatAgeHours('2026-09-25T11:30:00Z', now)).toBe('hace 30 min')
     expect(formatAgeHours('nope', now)).toBe('—')
+  })
+})
+
+describe('formatRelative', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('offers a compact style for dense tables on a phone', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-09-25T12:00:00Z'))
+
+    /* The station row used the long form and overflowed a 360 px screen. */
+    expect(formatRelative('2026-09-25T11:42:00Z')).toBe('hace 18 minutos')
+    expect(formatRelative('2026-09-25T11:42:00Z', 'es-ES', 'short')).toBe('hace 18 min')
+    expect(formatRelative('2026-09-25T09:00:00Z', 'es-ES', 'short')).toBe('hace 3 h')
+    expect(formatRelative(null)).toBe('—')
   })
 })
