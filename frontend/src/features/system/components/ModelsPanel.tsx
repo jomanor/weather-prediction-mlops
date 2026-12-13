@@ -35,6 +35,16 @@ export function stageLabel(stage: string): string {
   return STAGE_LABELS[stage] ?? stage
 }
 
+/**
+ * Algorithm part of a registry name (``temp_prediction_1h_ElasticNet`` ->
+ * ``ElasticNet``). The phone row shows this instead of the truncated full name:
+ * target and horizon are already on their own line, and the prefix is the part
+ * that carries no information.
+ */
+export function modelAlgorithm(name: string): string {
+  return name.replace(/^(?:temp|rain)_prediction_\d+h_/, '')
+}
+
 /** Production first, then staging, then history; unknown stages sink last. */
 const STAGE_ORDER: Record<string, number> = { production: 0, staging: 1, superseded: 2 }
 
@@ -179,7 +189,13 @@ export function ModelsPanel() {
                           <>
                             <td className="px-4 py-2.5">
                               <div
-                                className="max-w-[7rem] truncate font-medium text-fg sm:max-w-none"
+                                className="max-w-[7rem] truncate font-medium text-fg sm:hidden"
+                                title={model.name}
+                              >
+                                {modelAlgorithm(model.name)}
+                              </div>
+                              <div
+                                className="hidden font-medium text-fg sm:block"
                                 title={model.name}
                               >
                                 {model.name}

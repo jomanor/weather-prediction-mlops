@@ -3,7 +3,12 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useModels } from '@/features/models/queries'
-import { ModelsPanel, sortModels, stageLabel } from '@/features/system/components/ModelsPanel'
+import {
+  ModelsPanel,
+  modelAlgorithm,
+  sortModels,
+  stageLabel,
+} from '@/features/system/components/ModelsPanel'
 
 /**
  * Finding 17: one precision authority. The row and the expander printed the same
@@ -192,5 +197,16 @@ describe('ModelsPanel ordering', () => {
     ]
     sortModels(input)
     expect(input.map((model) => model.name)).toEqual(['b', 'a'])
+  })
+})
+
+describe('modelAlgorithm', () => {
+  it('strips the target/horizon prefix the phone row already shows', () => {
+    expect(modelAlgorithm('temp_prediction_1h_ElasticNet')).toBe('ElasticNet')
+    expect(modelAlgorithm('rain_prediction_24h_HistGradientBoostingClassifier')).toBe(
+      'HistGradientBoostingClassifier',
+    )
+    /* A name the registry adds later is shown as-is, not blanked. */
+    expect(modelAlgorithm('custom_model')).toBe('custom_model')
   })
 })
