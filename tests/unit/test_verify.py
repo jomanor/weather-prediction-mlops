@@ -215,9 +215,7 @@ class TestStage:
         predictions = [
             _prediction(city="Madrid", source=source, horizon=1, predicted=11.0),
             _prediction(city="Valencia", source=source, horizon=1, predicted=8.0),
-            _prediction(
-                city="Valencia", source=NOW - timedelta(hours=4), horizon=3, predicted=9.0
-            ),
+            _prediction(city="Valencia", source=NOW - timedelta(hours=4), horizon=3, predicted=9.0),
         ]
         observations = [
             _observation(city="Madrid", timestamp=source, temperature=9.0),
