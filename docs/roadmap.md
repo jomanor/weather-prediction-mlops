@@ -126,6 +126,40 @@ that invalidates model lineage and forces a re-backfill.
 - [x] Batch D (2026-11-11, commit `f6fa89f`; audit findings 15, 16 + S3, S10): the four "Actualizar" buttons are deleted and `main.tsx` sets `refetchOnWindowFocus: true` (`staleTime` 60 s / `retry` 1 unchanged); every freshness `StatusDot` and the LatestPrediction "Antigua" badge are gone (`StatusDot` deleted from `Badge.tsx`) and freshness is the Resumen one-liner plus the per-row age; `MapLayers` is `{hillshade, radar}` — `terrain3d`/`buildings3d`, the building layers/sources, the pitch animation and the mutual-exclusion rule are gone, and the phone layers sheet no longer closes on a toggle; the station empty state offers `Ampliar a 7 días` (168 h) instead of refetching the same empty window; the Analítica tab is deleted (`SystemPage` = calidad/modelos/benchmark, `?tab=analitica` → Calidad, `/analytics` → `/stations`) and the diurnal heatmap + wind rose now live in `ClimateViewsDialog` on the station page; `GET /analytics/{daily,climatology,correlation,error-by-hour}` and their schemas/repo methods are deleted (only `/analytics/diurnal` and `/analytics/wind-rose` remain, and `scripts/load/cold-burst.js` probes wind-rose/diurnal/health); **Pasadena was removed from the registry** (14 Spanish stations; 6 929 Pasadena rows deleted across `raw_weather`/`weather_features`/`weather_predictions`/`cities`) and `test_default_cities_are_the_fourteen_spanish_stations` pins it. Gates: backend `309 passed`, pipeline `468 passed, 7 skipped`, frontend 48 files / `368 passed` (50 / `412` after Batch D2 below), typecheck/lint/build and `ruff`/`black` (72 files) clean. No `gh workflow run`, frontend **committed, not deployed**. Details in `docs/handoff.md`.
 - [x] Batch E (2026-12-13; audit finding 8, open question 1 answered by the owner: **drop Spark**): `spark/` is deleted and the pipeline is three pandas/scikit-learn stages — `pipeline/features.py` (same `_id`, columns and formulas; local hour from longitude only), `pipeline/train.py` (median-impute → scale → estimator, per-horizon candidates, same metrics/diagnostics/registry shape plus `artifact_format: "joblib-v1"`), `pipeline/inference.py` (joblib payloads, per-document `ReplaceOne` upsert on the same `_id`, coverage tripwires, shadow A/B); the artifact is a joblib payload in GridFS (`pipeline/artifacts.py`), so the Spark-era production models must be retrained and promoted before inference writes again. CI is 3.13 everywhere, `pandas==2.0.3`/`pyspark` are gone, `ml-pipeline.yml` runs `python -m pipeline.{features,train,inference}`, docker-compose loses the four Spark services, the benchmark label is "GBT" (was "Spark GBT"), and the P0 ingest retry ships with it (`scripts/ingest_weather.py`: one retry on `Timeout`/`ConnectionError`, exit contract untouched). Deployed 2026-12-13: CI green, `job=all` 52m32s (train ≈45 min), 10 models promoted, inference wrote 70 fresh predictions (14 cities × 5 horizons).
 
+## Promoted from `notes.md` (2026-12-13, owner go-ahead)
+
+The owner asked for the backlog in `notes.md` to be built, not just recorded. These entries are
+now scope; the rest of `notes.md` stays `IDEA`. Owner decisions taken in the same conversation:
+**UI-03 typeface = IBM Plex Sans + IBM Plex Mono**, **UI-04 = interactivity before layout**,
+**next big item after the map/chart batch = UI-11**.
+
+| ID | Item | Status |
+|----|------|--------|
+| UI-01 | Map station pop-up (state, temp, wind, precip; Esc/outside closes; keeps zoom/layers/filters) | in flight |
+| UI-02 | Station charts: zoom, tooltip, range selection, series toggles; visual quality | in flight |
+| UI-03 | Typography → IBM Plex Sans/Mono, self-hosted | in flight |
+| UI-05 | Layer bugs: no blocking "zoom not supported" overlay; legend never overlaps the dropdown chevron (320–2560 px) | in flight |
+| UI-06 | Tables: column show/hide, order, width, per-value filters, persisted in localStorage | in flight |
+| UI-07 | Benchmark uses the same chart base as Station, interpolated lines, interactive legend/zoom | in flight |
+| UI-09 | Phone: collapsible map legend, no horizontal scroll, tables usable at 360–390 px | in flight |
+| UI-10 | Map wind layer visible (root cause first: data vs palette vs stacking) | in flight |
+| UI-11 | Declarative layer catalogue: order, visibility, opacity, non-blocking failure | next |
+
+Not approved, needs an owner call before building: **UI-03 font choice is settled, UI-04 scope is
+not** (station layout restructure); **UI-08** (custom model builder) needs its own contract;
+**PLAT-01/02/04** change the data or auth surface; **PLAT-03** is already answered in practice
+(Spark dropped, Batch E); **PLAT-05/07** are research items with external cost or rate limits.
+
+Known issue, not a bug with a code fix: `cities` is keyed on `name_key(name)` with no country
+field, so two same-named cities in different countries cannot coexist (adding the second is
+rejected with 409, it is not "both added"). Supporting them is a schema decision (country in the
+key + a migration), not a silent change.
+
+**Deploy constraint while this ships:** Netlify build minutes are exhausted for the cycle, so the
+frontend changes above accumulate as local commits and land in ONE deploy when the quota resets;
+backend and pipeline changes still cost nothing because `netlify.toml`'s `ignore` command skips
+builds that touch no frontend path.
+
 ## Accepted follow-ups
 
 Found in review, deliberately deferred (none blocking):
