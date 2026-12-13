@@ -392,6 +392,34 @@ async def test_models(client):
     assert body["models"][1]["commit"] is None
     # A legacy registry doc has no diagnostics; it must stay None, not {}.
     assert body["models"][1]["diagnostics"] is None
+    # The badge's single input is precomputed on every response.
+    assert first["drift_psi_max"] == 0.31
+    assert body["models"][1]["drift_psi_max"] is None
+
+
+async def test_models_slim_omits_slices_but_keeps_their_max(client):
+    full = await client.get("/api/models")
+    slim = await client.get("/api/models?slim=1")
+
+    assert slim.status_code == 200
+    body = slim.json()
+    assert body["count"] == 2
+    first = body["models"][0]
+    assert first["diagnostics"] is None
+    assert first["drift_psi_max"] == 0.31
+    assert body["models"][1]["diagnostics"] is None
+    assert len(slim.content) < len(full.content)
+
+
+async def test_models_slim_does_not_share_the_full_payload_cache(client):
+    slim = await client.get("/api/models?slim=1")
+    full = await client.get("/api/models")
+
+    # Separate cache keys: a list viewer must not poison the full document for a
+    # caller that asked for the slices.
+    assert slim.json()["models"][0]["diagnostics"] is None
+    assert full.json()["models"][0]["diagnostics"] is not None
+    assert full.json()["models"][0]["diagnostics"]["drift_psi"]["humidity"] == 0.31
 
 
 async def test_models_conditional_get_is_byte_stable_and_revalidates(client):

@@ -74,6 +74,12 @@ class ModelInfo(BaseModel):
     interval: dict | None = None
     commit: str | None = None
     diagnostics: ModelDiagnostics | None = None
+    #: Largest non-null ``drift_psi`` across features — the only diagnostic the
+    #: registry table renders. Present on every response; with ``?slim=1`` it
+    #: *replaces* the slice block (303 of the 362 kB the full listing weighs
+    #: for 75 artefacts), so a list-only consumer never pays for slices it does
+    #: not draw.
+    drift_psi_max: float | None = None
 
     model_config = ConfigDict(
         protected_namespaces=(),

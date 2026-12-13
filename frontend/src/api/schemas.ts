@@ -234,6 +234,10 @@ export const registryModelSchema = z.object({
     .transform((value) => value ?? null),
   /* Contract 3: additive slice diagnostics + train→test drift PSI. */
   diagnostics: modelDiagnosticsSchema,
+  /* The list endpoint's `?slim=1` replaces the slice block with its one
+     rendered fact: the largest drift PSI across features (null when the
+     registry carries no PSI). */
+  drift_psi_max: nullableNumber,
   commit: nullableString,
   stage: z
     .string()

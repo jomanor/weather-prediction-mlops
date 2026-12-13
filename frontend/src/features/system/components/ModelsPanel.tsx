@@ -1,7 +1,7 @@
 import { Boxes, ChevronDown, ChevronRight } from 'lucide-react'
 import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
 
-import type { ModelDiagnostics, RegistryModel } from '@/api/schemas'
+import type { RegistryModel } from '@/api/schemas'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { EmptyState, ErrorState, TableSkeleton } from '@/components/ui/Feedback'
@@ -10,7 +10,7 @@ import { TableColumnsMenu, TableFilterRow } from '@/components/ui/TableControls'
 import { useModels } from '@/features/system/queries'
 import { useTableColumns } from '@/hooks/useTableColumns'
 import { cn } from '@/lib/cn'
-import { driftLabel, driftTone, maxDriftPsi } from '@/lib/models'
+import { driftLabel, driftTone, modelDriftPsi } from '@/lib/models'
 import {
   formatDateTime,
   formatNumber,
@@ -81,8 +81,8 @@ export function skillTone(skill: number | null | undefined): SkillTone {
 }
 
 /** Contract 3 drift badge: an absent state (`—`) when the registry has no PSI. */
-function DriftBadge({ diagnostics }: { diagnostics: ModelDiagnostics }) {
-  const psi = maxDriftPsi(diagnostics)
+function DriftBadge({ model }: { model: RegistryModel }) {
+  const psi = modelDriftPsi(model)
   const label = driftLabel(psi)
   if (psi === null || label === null) {
     return (
@@ -226,7 +226,7 @@ const MODEL_COLUMNS: readonly ColumnSpec<RegistryModel>[] = [
     width: 80,
     wideOnly: true,
     hint: 'PSI de deriva train→test por feature (máximo); <0,1 estable, ≤0,25 aviso, >0,25 deriva',
-    value: (model) => driftLabel(maxDriftPsi(model.diagnostics)) ?? '—',
+    value: (model) => driftLabel(modelDriftPsi(model)) ?? '—',
   },
   {
     id: 'trained',
@@ -536,7 +536,7 @@ function modelCell(
         </span>
       )
     case 'drift':
-      return <DriftBadge diagnostics={model.diagnostics} />
+      return <DriftBadge model={model} />
     case 'trained':
       return <span className="block truncate text-fg-3">{formatDateTime(model.created_at)}</span>
     case 'stage':

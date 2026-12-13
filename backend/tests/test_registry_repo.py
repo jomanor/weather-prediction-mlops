@@ -7,7 +7,7 @@ does not carry, and dropping the value when it is a stringly-typed number.
 
 from datetime import datetime, timedelta, timezone
 
-from app.repositories.model_repo import ModelRepository, model_from_doc
+from app.repositories.model_repo import SLIM_PROJECTION, ModelRepository, model_from_doc
 from app.repositories.prediction_repo import PredictionRepository, prediction_from_doc
 from tests.fakes import FakeMongoCollection, FakeMongoDb
 
@@ -126,6 +126,74 @@ def test_model_non_dict_blocks_and_non_string_commit_are_dropped():
     assert model.split is None
     assert model.interval is None
     assert model.commit is None
+
+
+async def test_list_models_slim_drops_slice_arrays_and_keeps_their_max():
+    registry = FakeMongoCollection(
+        [
+            {
+                "model_name": "temp_prediction_1h_GradientBoostedTrees",
+                "timestamp": SEEN_AT,
+                "diagnostics": {
+                    "by_city": [{"label": "Madrid", "n": 24, "rmse": 1.2}],
+                    "by_hour_of_day": [{"label": "0", "n": 10, "rmse": 1.3}],
+                    "by_rain_bucket": [{"label": "dry", "n": 40, "brier": 0.12}],
+                    "drift_psi": {"temperature": 0.08, "humidity": 0.31, "pressure": None},
+                },
+            }
+        ]
+    )
+    db = FakeMongoDb(model_registry=registry)
+
+    models = await ModelRepository(db).list_models(slim=True)
+
+    # The slice arrays never leave Atlas for a list request; ``drift_psi`` does,
+    # because the badge needs its maximum.
+    assert registry.find_calls[0][1] == SLIM_PROJECTION
+    assert [model.name for model in models] == ["temp_prediction_1h_GradientBoostedTrees"]
+    assert models[0].diagnostics is None
+    assert models[0].drift_psi_max == 0.31
+
+
+async def test_list_models_full_keeps_slices_and_also_reports_the_max():
+    registry = FakeMongoCollection(
+        [
+            {
+                "model_name": "temp_prediction_1h_GradientBoostedTrees",
+                "timestamp": SEEN_AT,
+                "diagnostics": {
+                    "by_city": [{"label": "Madrid", "n": 24, "rmse": 1.2}],
+                    "drift_psi": {"temperature": None},
+                },
+            }
+        ]
+    )
+    db = FakeMongoDb(model_registry=registry)
+
+    models = await ModelRepository(db).list_models()
+
+    assert registry.find_calls[0][1] is None
+    assert models[0].diagnostics is not None
+    assert models[0].diagnostics.drift_psi == {"temperature": None}
+    # All-null PSI is an absent state, not a zero.
+    assert models[0].drift_psi_max is None
+
+
+def test_model_from_doc_slim_keeps_the_max_and_drops_the_block():
+    model = model_from_doc(
+        {
+            "model_name": "temp_prediction_1h_GradientBoostedTrees",
+            "diagnostics": {
+                "by_city": [{"label": "Madrid", "n": 24, "rmse": 1.2}],
+                "drift_psi": {"temperature": "0.08", "humidity": 0.31},
+            },
+        },
+        slim=True,
+    )
+
+    assert model is not None
+    assert model.diagnostics is None
+    assert model.drift_psi_max == 0.31
 
 
 async def test_list_models_sorts_by_model_name_then_timestamp():

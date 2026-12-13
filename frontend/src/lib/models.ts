@@ -13,6 +13,18 @@ export function maxDriftPsi(diagnostics: ModelDiagnostics | null | undefined): n
   return values.length ? Math.max(...values) : null
 }
 
+/**
+ * The drift input a registry row renders: the API's precomputed maximum on the
+ * slim listing, or the slice block's maximum on a full document (older payloads
+ * and test fixtures carry no `drift_psi_max`).
+ */
+export function modelDriftPsi(model: {
+  drift_psi_max?: number | null
+  diagnostics?: ModelDiagnostics | null
+}): number | null {
+  return isNum(model.drift_psi_max) ? model.drift_psi_max : maxDriftPsi(model.diagnostics)
+}
+
 export function driftTone(psi: number | null): DriftTone {
   if (!isNum(psi)) return 'neutral'
   if (psi < 0.1) return 'ok'

@@ -84,6 +84,16 @@ describe('ModelsPanel stage labels', () => {
     expect(stageLabel('quarantined')).toBe('quarantined')
   })
 
+  it('reads the drift badge from the slim payload maximum, not a slice block', () => {
+    /* `/api/models?slim=1` is the payload this panel requests: the slices are
+       gone and `drift_psi_max` is their one rendered fact. */
+    mockModels([{ ...MODEL, diagnostics: undefined, drift_psi_max: 0.31 }])
+    render(<ModelsPanel />)
+
+    /* The header cell is also called "Deriva": assert the badge, by its PSI. */
+    expect(screen.getByTitle(/PSI máx\. 0,31/)).toHaveTextContent('Deriva')
+  })
+
   it('prints the mapped stage instead of the raw registry value', () => {
     mockModels([
       { ...MODEL, name: 'produccion', stage: 'production' },

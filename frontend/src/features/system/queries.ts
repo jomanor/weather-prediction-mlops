@@ -4,9 +4,16 @@ import { benchmarkSchema, modelsResponseSchema } from '@/api/schemas'
 
 /** Sistema-scoped queries: the model registry and the AEMET benchmark. */
 
-/** Registry of trained artefacts served by `/api/models`. */
+/**
+ * Registry of trained artefacts served by `/api/models`.
+ *
+ * `?slim=1` is the list payload: the per-slice diagnostics block (84 % of the
+ * full document at 75 artefacts) is replaced by `drift_psi_max`, the only
+ * diagnostic any row draws. Nothing on this surface opens a slice view, so the
+ * full document is not requested here.
+ */
 export const useModels = () =>
-  useApiQuery(queryKeys.models, '/models', modelsResponseSchema, {
+  useApiQuery(queryKeys.models, '/models?slim=1', modelsResponseSchema, {
     staleTime: FRESHNESS.pipeline,
   })
 

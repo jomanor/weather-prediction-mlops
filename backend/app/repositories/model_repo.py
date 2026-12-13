@@ -72,8 +72,33 @@ def _diagnostics_from_doc(raw: Any) -> ModelDiagnostics | None:
     )
 
 
-def model_from_doc(doc: dict[str, Any]) -> ModelInfo | None:
-    """``model_registry`` document -> ModelInfo."""
+def max_drift_psi(diagnostics: ModelDiagnostics | None) -> float | None:
+    """Largest non-null PSI across features; ``None`` when the registry has none.
+
+    The drift badge's only input, computed once per row here instead of making
+    every consumer walk the feature map.
+    """
+    if diagnostics is None:
+        return None
+    values = [value for value in diagnostics.drift_psi.values() if value is not None]
+    return max(values) if values else None
+
+
+#: A slim listing drops the three slice arrays and keeps ``drift_psi`` (the
+#: badge's input). Exclusion-only, so every other registry field passes through.
+SLIM_PROJECTION: dict[str, int] = {
+    "diagnostics.by_city": 0,
+    "diagnostics.by_hour_of_day": 0,
+    "diagnostics.by_rain_bucket": 0,
+}
+
+
+def model_from_doc(doc: dict[str, Any], *, slim: bool = False) -> ModelInfo | None:
+    """``model_registry`` document -> ModelInfo.
+
+    ``slim`` maps the drift maximum but leaves the slice block out of the
+    response; the full document is still what ``false`` returns.
+    """
     name = doc.get("model_name") or doc.get("name")
     if not name:
         return None
@@ -102,6 +127,7 @@ def model_from_doc(doc: dict[str, Any]) -> ModelInfo | None:
     split = doc.get("split")
     interval = doc.get("interval")
     commit = doc.get("commit")
+    diagnostics = _diagnostics_from_doc(doc.get("diagnostics"))
     return ModelInfo(
         name=name,
         version=doc.get("version"),
@@ -113,7 +139,8 @@ def model_from_doc(doc: dict[str, Any]) -> ModelInfo | None:
         split=split if isinstance(split, dict) else None,
         interval=interval if isinstance(interval, dict) else None,
         commit=commit if isinstance(commit, str) else None,
-        diagnostics=_diagnostics_from_doc(doc.get("diagnostics")),
+        diagnostics=None if slim else diagnostics,
+        drift_psi_max=max_drift_psi(diagnostics),
     )
 
 
@@ -125,12 +152,20 @@ class ModelRepository:
     def _collection(self):
         return self._db["model_registry"]
 
-    async def list_models(self, limit: int = 100) -> list[ModelInfo]:
+    async def list_models(self, limit: int = 100, *, slim: bool = False) -> list[ModelInfo]:
         # ``model_registry`` has a ``{model_name: 1, timestamp: -1}`` index and no
         # city field, so this is the index-compatible sort (city-prefix rule N/A).
-        cursor = self._collection.find({}).sort([("model_name", 1), ("timestamp", -1)]).limit(limit)
+        # ``slim`` also stops the slice arrays crossing the Atlas connection: the
+        # list view only ever reads their maximum.
+        cursor = (
+            self._collection.find({}, SLIM_PROJECTION if slim else None)
+            .sort([("model_name", 1), ("timestamp", -1)])
+            .limit(limit)
+        )
         docs = [doc async for doc in cursor]
-        return [model for model in (model_from_doc(doc) for doc in docs) if model is not None]
+        return [
+            model for model in (model_from_doc(doc, slim=slim) for doc in docs) if model is not None
+        ]
 
 
 def get_model_repo(db: AsyncIOMotorDatabase = Depends(get_db)) -> ModelRepository:

@@ -261,6 +261,14 @@ forecast `skill_score` was computed against (`persistence_rmse` for
 temperature/humidity, `climatology_brier` for rain) and is `null` on rows written
 before the field existed, so a consumer must not assume a reference for those.
 
+`?slim=1` is the registry table's payload: each model drops the
+`diagnostics` block (its three slice arrays are 303 of the 362 kB a 75-artefact
+listing weighs) and carries `drift_psi_max` instead — the largest non-null
+`drift_psi`, which is the only diagnostic the table draws. The default response
+is unchanged apart from that added maximum. The two shapes are cached under
+separate keys, so a slim request can never serve a document that lost its
+slices to a caller that asked for them.
+
 ```json
 {
   "count": 2,
@@ -513,12 +521,12 @@ type Metrics = { mae: number | null; rmse: number | null; bias: number | null; n
 - **Residual convention**: `residual_model` and `residual_aemet` are
   `prediction − observed`. Positive means the model ran warm, negative means it
   ran cold. `bias` follows the same sign.
-- **Contract gates** (measured 2026-12-13, after Batch E): `cd backend &&
-  ../.venv/bin/python -m pytest tests -q` → `309 passed`; root
-  `.venv/bin/python -m pytest tests -q` → `453 passed`; `cd frontend && npm run
-  test` → 50 files, `412 passed`. Both sides change in the same PR: a payload
-  shape that moves without this file is a bug, a test count that moves without
-  one is not.
+- **Contract gates** (measured 2026-12-13, after the slim registry listing):
+  `cd backend && ../.venv/bin/python -m pytest tests -q` → `329 passed`; root
+  `.venv/bin/python -m pytest tests -q` → `494 passed, 6 skipped`; `cd frontend
+  && npm run test` → 59 files, `489 passed`. Both sides change in the same PR: a
+  payload shape that moves without this file is a bug, a test count that moves
+  without one is not.
 
 ## Station registry (v2.2)
 

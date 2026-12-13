@@ -3,8 +3,10 @@
 Used through FastAPI dependency overrides, so the whole suite runs offline.
 """
 
+import copy
 from datetime import datetime
 
+from app.repositories.model_repo import max_drift_psi
 from app.repositories.weather_repo import _downsample_by_step
 from app.schemas.city import City, GeoResult
 from app.schemas.models import ModelInfo
@@ -61,9 +63,23 @@ class FakeMongoCursor:
 
 
 def _apply_projection(document: dict, projection: dict | None) -> dict:
-    """Apply a Mongo inclusion projection, preserving nested paths."""
+    """Apply a Mongo projection: inclusion (any truthy value) or exclusion (all 0).
+
+    Mongo forbids mixing the two shapes in one projection, so "every value is
+    falsy" identifies an exclusion projection unambiguously.
+    """
     if not projection:
         return document
+    if not any(projection.values()):
+        projected = copy.deepcopy(document)
+        for path in projection:
+            *parents, leaf = path.split(".")
+            target: object = projected
+            for part in parents:
+                target = target.get(part) if isinstance(target, dict) else None
+            if isinstance(target, dict):
+                target.pop(leaf, None)
+        return projected
     projected: dict = {}
     for path, include in projection.items():
         if not include:
@@ -409,8 +425,17 @@ class FakeModelRepository:
     def __init__(self, models: list[ModelInfo] | None = None) -> None:
         self.models = list(models or [])
 
-    async def list_models(self, limit: int = 100) -> list[ModelInfo]:
-        return self.models[:limit]
+    async def list_models(self, limit: int = 100, *, slim: bool = False) -> list[ModelInfo]:
+        # Same mapping the repository applies from the document: the drift max
+        # is derived once, then the slice block is dropped when the caller asked
+        # for the list view.
+        models = [
+            model.model_copy(update={"drift_psi_max": max_drift_psi(model.diagnostics)})
+            for model in self.models[:limit]
+        ]
+        if not slim:
+            return models
+        return [model.model_copy(update={"diagnostics": None}) for model in models]
 
 
 class FakeAemetService:
