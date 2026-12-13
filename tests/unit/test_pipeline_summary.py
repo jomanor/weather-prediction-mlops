@@ -367,3 +367,71 @@ class TestPredictionCoverageSection:
         assert (
             "::warning title=Prediction coverage::prediction coverage 1/15 cities" in captured.err
         )
+
+
+class TestPromotionCandidates:
+    """The human promote gate gets its one number in the job summary."""
+
+    @staticmethod
+    def _db(*docs):
+        import mongomock
+
+        db = mongomock.MongoClient().weather_db
+        if docs:
+            db.model_registry.insert_many(list(docs))
+        return db
+
+    @staticmethod
+    def _model(target, horizon, stage, metric, value, name, timestamp):
+        return {
+            "model_name": name,
+            "model_type": "HistGradientBoostingRegressor",
+            "target": target,
+            "horizon_hours": horizon,
+            "stage": stage,
+            "metrics": {metric: value},
+            "timestamp": timestamp,
+        }
+
+    def test_better_worse_and_within_noise(self):
+        db = self._db(
+            self._model("temperature", 1, "staging", "rmse", 1.0, "new1", datetime(2026, 1, 2)),
+            self._model("temperature", 1, "production", "rmse", 1.2, "prod1", datetime(2026, 1, 1)),
+            self._model("temperature", 3, "staging", "rmse", 1.3, "new3", datetime(2026, 1, 2)),
+            self._model("temperature", 3, "production", "rmse", 1.2, "prod3", datetime(2026, 1, 1)),
+            self._model("rain", 6, "staging", "auc_pr", 0.50, "new6", datetime(2026, 1, 2)),
+            self._model("rain", 6, "production", "auc_pr", 0.50, "prod6", datetime(2026, 1, 1)),
+        )
+
+        block = "\n".join(ps.promotion_candidates(db))
+
+        assert "temperature 1h" in block and "better" in block
+        assert "temperature 3h" in block and "worse" in block
+        assert "rain 6h" in block and "within noise" in block
+
+    def test_no_incumbent_says_promote(self):
+        db = self._db(self._model("rain", 1, "staging", "auc_pr", 0.4, "new", datetime(2026, 1, 2)))
+
+        block = "\n".join(ps.promotion_candidates(db))
+
+        assert "no production incumbent, promote it" in block
+
+    def test_missing_metric_is_reported_not_invented(self):
+        db = self._db(
+            self._model("temperature", 1, "staging", "mae", 1.0, "new", datetime(2026, 1, 2)),
+            self._model("temperature", 1, "production", "rmse", 1.2, "prod", datetime(2026, 1, 1)),
+        )
+
+        block = "\n".join(ps.promotion_candidates(db))
+
+        assert "n/a — staging has no test rmse" in block
+
+    def test_superseded_documents_are_ignored(self):
+        db = self._db(
+            self._model("rain", 3, "staging", "auc_pr", 0.4, "new", datetime(2026, 1, 2)),
+            self._model("rain", 3, "superseded", "auc_pr", 0.9, "old", datetime(2025, 12, 1)),
+        )
+
+        block = "\n".join(ps.promotion_candidates(db))
+
+        assert "no production incumbent, promote it" in block

@@ -312,6 +312,73 @@ def latest_registry_models(db) -> list[dict]:
     return list(latest.values())
 
 
+#: Metric that ranks a slot's candidates: the honest test-split number the
+#: trainer selected on. Lower is better for RMSE, higher for AUC-PR.
+PROMOTION_METRICS = {
+    "temperature": ("rmse", "lower"),
+    "rain": ("auc_pr", "higher"),
+}
+#: A candidate within this relative band is "within noise" of the incumbent.
+PROMOTION_NOISE_BAND = 0.01
+
+
+def promotion_candidates(db) -> list[str]:
+    """Staging model vs the production incumbent, per ``(target, horizon)`` slot.
+
+    Training only ever writes ``staging``; promotion is a human gate
+    (``scripts/promote_model.py``). This block exists so that gate has the one
+    number it needs in the job summary instead of a trip to Atlas: the newest
+    staging candidate's test metric next to the incumbent's.
+    """
+    latest_staging: dict[tuple, dict] = {}
+    production: dict[tuple, dict] = {}
+    cursor = db["model_registry"].find(
+        {"stage": {"$in": ["staging", "production"]}},
+        projection={
+            "model_name": 1,
+            "model_type": 1,
+            "target": 1,
+            "horizon_hours": 1,
+            "stage": 1,
+            "metrics": 1,
+            "timestamp": 1,
+        },
+        sort=[("timestamp", -1)],
+    )
+    for doc in cursor:
+        key = (doc.get("target"), doc.get("horizon_hours"))
+        target = production if doc.get("stage") == "production" else latest_staging
+        target.setdefault(key, doc)
+
+    lines = ["", "- promotion candidates (newest staging vs production, test split):"]
+    for key in sorted(latest_staging, key=lambda k: (str(k[0]), k[1] or 0)):
+        metric, direction = PROMOTION_METRICS.get(key[0], ("rmse", "lower"))
+        candidate = latest_staging[key]
+        new = (candidate.get("metrics") or {}).get(metric)
+        incumbent = production.get(key)
+        old = ((incumbent or {}).get("metrics") or {}).get(metric)
+        label = f"  - {key[0]} {key[1]}h `{candidate.get('model_name')}` {metric}="
+
+        if not isinstance(new, (int, float)):
+            lines.append(f"{label}n/a — staging has no test {metric}")
+            continue
+        if not isinstance(old, (int, float)) or not incumbent:
+            lines.append(f"{label}{new:.4f} — no production incumbent, promote it")
+            continue
+
+        relative = (new - old) / abs(old) if old else 0.0
+        better = relative < 0 if direction == "lower" else relative > 0
+        verdict = (
+            "within noise"
+            if abs(relative) <= PROMOTION_NOISE_BAND
+            else ("better" if better else "worse")
+        )
+        lines.append(
+            f"{label}{new:.4f} vs production {old:.4f} ({relative:+.1%}) — {verdict}"
+        )
+    return lines
+
+
 def summary_and_warning(db) -> tuple[list[str], str | None]:
     """All summary lines, plus the skill-degradation ``::warning`` body."""
     features = db["weather_features"]
@@ -347,6 +414,7 @@ def summary_and_warning(db) -> tuple[list[str], str | None]:
 
     drift_lines, warning = drift_report(latest_registry_models(db))
     lines.extend(drift_lines)
+    lines.extend(promotion_candidates(db))
     return lines, warning
 
 
