@@ -1,5 +1,5 @@
 import { CloudOff, RefreshCw } from 'lucide-react'
-import { lazy, Suspense, useEffect, useMemo } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 
 import { useCities } from '@/api/queries'
@@ -55,19 +55,30 @@ export function OverviewPage() {
     return () => window.cancelIdleCallback(idle)
   }, [])
 
-  const cities = citiesQuery.data ?? []
+  const cities = citiesQuery.data
   const stations = stationsQuery.data?.stations ?? []
   const stationIndex = useMemo(
     () => new Map(stations.map((station) => [station.city, station])),
     [stations],
   )
 
+  /* The table is memoised and this is its only prop: a fresh array on every
+     render (the freshness tick repaints this page once a minute) re-rendered
+     all 28 rows, their sort and their formatters for nothing. */
+  const rows = useMemo(
+    () => (cities ?? []).map((city) => ({ name: city.name, station: stationIndex.get(city.name) })),
+    [cities, stationIndex],
+  )
+
   /* Open Estación for one station, keeping the params this surface carries. */
-  const openStation = (name: string) => {
-    const params = new URLSearchParams(location.search)
-    params.set('city', name)
-    navigate({ pathname: '/stations', search: params.toString() })
-  }
+  const openStation = useCallback(
+    (name: string) => {
+      const params = new URLSearchParams(location.search)
+      params.set('city', name)
+      navigate({ pathname: '/stations', search: params.toString() })
+    },
+    [location.search, navigate],
+  )
 
   /* The freshest observation on the network is what the one-liner reports; the
      age window matches the real ingest cadence (see `useFreshness`). */
@@ -176,12 +187,7 @@ export function OverviewPage() {
               <p className="mt-3 text-xs">Sin observaciones disponibles</p>
             </div>
           ) : (
-            <StationTable
-              rows={cities.map((city) => ({
-                name: city.name,
-                station: stationIndex.get(city.name),
-              }))}
-            />
+            <StationTable rows={rows} />
           )}
         </Panel>
       </div>

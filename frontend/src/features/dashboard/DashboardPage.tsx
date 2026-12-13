@@ -1,5 +1,5 @@
 import { LayoutGrid } from 'lucide-react'
-import { useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useState } from 'react'
 
 import { Button } from '@/components/ui/Button'
 import { EmptyState } from '@/components/ui/Feedback'
@@ -54,11 +54,14 @@ export function DashboardPage() {
     setChoosing(false)
   }
 
-  const removeWidget = (id: string) => {
+  /* One stable handler per operation, taking the widget id: the card is
+     memoised, and a fresh closure per card would re-render every card (and
+     every chart in it) whenever one widget changes. */
+  const removeWidget = useCallback((id: string) => {
     setWidgets((current) => current.filter((widget) => widget.id !== id))
-  }
+  }, [])
 
-  const moveWidget = (id: string, delta: -1 | 1) => {
+  const moveWidget = useCallback((id: string, delta: -1 | 1) => {
     setWidgets((current) => {
       const from = current.findIndex((widget) => widget.id === id)
       const to = from + delta
@@ -69,13 +72,13 @@ export function DashboardPage() {
       next[to] = moved
       return next
     })
-  }
+  }, [])
 
-  const configureWidget = (id: string, patch: WidgetConfig) => {
+  const configureWidget = useCallback((id: string, patch: WidgetConfig) => {
     setWidgets((current) =>
       current.map((widget) => (widget.id === id ? { ...widget, ...patch } : widget)),
     )
-  }
+  }, [])
 
   const reset = () => {
     setWidgets([])
@@ -176,9 +179,9 @@ export function DashboardPage() {
                 widget={widget}
                 index={index}
                 total={widgets.length}
-                onChange={(patch) => configureWidget(widget.id, patch)}
-                onMove={(delta) => moveWidget(widget.id, delta)}
-                onRemove={() => removeWidget(widget.id)}
+                onChange={configureWidget}
+                onMove={moveWidget}
+                onRemove={removeWidget}
               />
             ))}
           </ol>

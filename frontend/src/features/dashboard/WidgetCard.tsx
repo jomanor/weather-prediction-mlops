@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, X } from 'lucide-react'
-import { useId, useMemo } from 'react'
+import { memo, useId, useMemo } from 'react'
 
 import { useCities } from '@/api/queries'
 import { Button } from '@/components/ui/Button'
@@ -34,9 +34,12 @@ interface WidgetCardProps {
   /** Position in the layout, 0-based — the up/down buttons are disabled at the ends. */
   index: number
   total: number
-  onChange: (patch: WidgetConfig) => void
-  onMove: (delta: -1 | 1) => void
-  onRemove: () => void
+  /* The id travels with the call instead of being captured in a per-card
+     closure, so the parent's handlers keep one identity and this card can be
+     memoised. */
+  onChange: (id: string, patch: WidgetConfig) => void
+  onMove: (id: string, delta: -1 | 1) => void
+  onRemove: (id: string) => void
 }
 
 /**
@@ -48,7 +51,14 @@ interface WidgetCardProps {
  * icon button is named after the widget it acts on, so a card with two
  * neighbours of the same type still announces itself unambiguously.
  */
-export function WidgetCard({ widget, index, total, onChange, onMove, onRemove }: WidgetCardProps) {
+export const WidgetCard = memo(function WidgetCard({
+  widget,
+  index,
+  total,
+  onChange,
+  onMove,
+  onRemove,
+}: WidgetCardProps) {
   const definition = widgetDefinition(widget.type)
   const Body = WIDGET_BODIES[widget.type]
   const citySelectId = useId()
@@ -74,7 +84,7 @@ export function WidgetCard({ widget, index, total, onChange, onMove, onRemove }:
                 variant="ghost"
                 aria-label={`Subir ${definition.title}`}
                 disabled={index === 0}
-                onClick={() => onMove(-1)}
+                onClick={() => onMove(widget.id, -1)}
               >
                 <ArrowUp aria-hidden className="h-4 w-4" />
               </Button>
@@ -83,7 +93,7 @@ export function WidgetCard({ widget, index, total, onChange, onMove, onRemove }:
                 variant="ghost"
                 aria-label={`Bajar ${definition.title}`}
                 disabled={index === total - 1}
-                onClick={() => onMove(1)}
+                onClick={() => onMove(widget.id, 1)}
               >
                 <ArrowDown aria-hidden className="h-4 w-4" />
               </Button>
@@ -91,7 +101,7 @@ export function WidgetCard({ widget, index, total, onChange, onMove, onRemove }:
                 size="icon"
                 variant="ghost"
                 aria-label={`Quitar ${definition.title}`}
-                onClick={onRemove}
+                onClick={() => onRemove(widget.id)}
               >
                 <X aria-hidden className="h-4 w-4" />
               </Button>
@@ -108,7 +118,7 @@ export function WidgetCard({ widget, index, total, onChange, onMove, onRemove }:
               <select
                 id={citySelectId}
                 value={city}
-                onChange={(event) => onChange({ city: event.target.value })}
+                onChange={(event) => onChange(widget.id, { city: event.target.value })}
                 className="h-8 rounded-[3px] border border-line bg-panel px-2 text-body text-fg focus:border-accent focus:outline-none"
               >
                 {cityNames.map((name) => (
@@ -128,7 +138,7 @@ export function WidgetCard({ widget, index, total, onChange, onMove, onRemove }:
               </span>
               <Segmented
                 value={days}
-                onChange={(value) => onChange({ days: value })}
+                onChange={(value) => onChange(widget.id, { days: value })}
                 options={DAY_SEGMENTS}
                 label={`Ventana · ${definition.title}`}
               />
@@ -142,7 +152,7 @@ export function WidgetCard({ widget, index, total, onChange, onMove, onRemove }:
               </span>
               <Segmented
                 value={hours}
-                onChange={(value) => onChange({ hours: value })}
+                onChange={(value) => onChange(widget.id, { hours: value })}
                 options={HOUR_SEGMENTS}
                 label={`Rango · ${definition.title}`}
               />
@@ -156,4 +166,4 @@ export function WidgetCard({ widget, index, total, onChange, onMove, onRemove }:
       </Panel>
     </li>
   )
-}
+})

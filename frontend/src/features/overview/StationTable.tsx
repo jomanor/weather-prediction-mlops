@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 
 import type { CurrentWeather } from '@/api/schemas'
@@ -105,7 +105,7 @@ function stationColumns(units: UnitSystem): ColumnSpec<StationRow>[] {
  * and it stretches over the whole row (`after:inset-0`), so a mouse click
  * anywhere and a keyboard Enter on the link do the same thing.
  */
-export function StationTable({ rows }: StationTableProps) {
+export const StationTable = memo(function StationTable({ rows }: StationTableProps) {
   const { units } = usePreferences()
   const location = useLocation()
   const [sort, setSort] = useState<SortState>({ key: 'name', dir: 'asc' })
@@ -127,7 +127,7 @@ export function StationTable({ rows }: StationTableProps) {
     return { pathname: '/stations', search: params.toString() }
   }
 
-  const withObservations = rows.filter((row) => row.station)
+  const withObservations = useMemo(() => rows.filter((row) => row.station), [rows])
 
   if (!rows.length) {
     return (
@@ -334,4 +334,4 @@ export function StationTable({ rows }: StationTableProps) {
       </div>
     </>
   )
-}
+})

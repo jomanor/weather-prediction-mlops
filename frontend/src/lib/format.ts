@@ -7,19 +7,38 @@ export function isNum(value: number | null | undefined): value is number {
   return typeof value === 'number' && Number.isFinite(value)
 }
 
+/* One formatter per configuration, built on first use. Constructing an
+   `Intl.NumberFormat` re-parses locale data (~40 µs measured in Chrome): the
+   75-row registry table built 515 of them per render and the three-card panel
+   797, for ~20 ms of main-thread work. Formatters are stateless for `format`,
+   so caching them removes that cost and changes nothing visible. */
+const NUMBER_FORMATS = new Map<number, Intl.NumberFormat>()
+
+function numberFormat(digits: number): Intl.NumberFormat {
+  let formatter = NUMBER_FORMATS.get(digits)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat('es-ES', {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    })
+    NUMBER_FORMATS.set(digits, formatter)
+  }
+  return formatter
+}
+
 function fixed(value: number, digits: number): string {
-  return new Intl.NumberFormat('es-ES', {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  }).format(value)
+  return numberFormat(digits).format(value)
 }
 
 export function formatNumber(value: number | null | undefined, digits = 1): string {
   return isNum(value) ? fixed(value, digits) : EMPTY
 }
 
+/** Un-grouped whole number — deliberately *not* `fixed(value, 0)`, which groups. */
+const INTEGER_FORMAT = new Intl.NumberFormat('es-ES')
+
 export function formatInteger(value: number | null | undefined): string {
-  return isNum(value) ? new Intl.NumberFormat('es-ES').format(value) : EMPTY
+  return isNum(value) ? INTEGER_FORMAT.format(value) : EMPTY
 }
 
 export function convertTemperature(celsius: number, units: UnitSystem): number {
@@ -103,34 +122,47 @@ export function formatSigned(value: number | null | undefined, digits = 2): stri
   return `${sign}${fixed(Math.abs(value), digits)}`
 }
 
+/** The date/time shapes the app formats. One cached formatter per shape+locale. */
+const DATE_FORMAT_OPTIONS = {
+  date: { day: '2-digit', month: 'short', year: 'numeric' },
+  time: { hour: '2-digit', minute: '2-digit' },
+  dateTime: { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' },
+  tick: { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' },
+} as const satisfies Record<string, Intl.DateTimeFormatOptions>
+
+type DateShape = keyof typeof DATE_FORMAT_OPTIONS
+
+const DATE_FORMATS = new Map<string, Intl.DateTimeFormat>()
+
+function dateFormat(shape: DateShape, locale: string): Intl.DateTimeFormat {
+  const key = `${shape}|${locale}`
+  let formatter = DATE_FORMATS.get(key)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, DATE_FORMAT_OPTIONS[shape])
+    DATE_FORMATS.set(key, formatter)
+  }
+  return formatter
+}
+
 export function formatDate(iso: string | null | undefined, locale = 'es-ES'): string {
   if (!iso) return EMPTY
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return EMPTY
-  return new Intl.DateTimeFormat(locale, {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(date)
+  return dateFormat('date', locale).format(date)
 }
 
 export function formatTime(iso: string | null | undefined, locale = 'es-ES'): string {
   if (!iso) return EMPTY
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return EMPTY
-  return new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }).format(date)
+  return dateFormat('time', locale).format(date)
 }
 
 export function formatDateTime(iso: string | null | undefined, locale = 'es-ES'): string {
   if (!iso) return EMPTY
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return EMPTY
-  return new Intl.DateTimeFormat(locale, {
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date)
+  return dateFormat('dateTime', locale).format(date)
 }
 
 /** Chart x-axis tick: epoch milliseconds -> "dd MMM HH:mm". */
@@ -146,13 +178,7 @@ export function formatDateTimeMs(ms: number, locale = 'es-ES'): string {
  * characters and monospaced, so the ticks stay aligned and readable.
  */
 export function formatTickDateTimeMs(ms: number, locale = 'es-ES'): string {
-  const formatted = new Intl.DateTimeFormat(locale, {
-    day: '2-digit',
-    month: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(new Date(ms))
-  return formatted.replace(',', '')
+  return dateFormat('tick', locale).format(new Date(ms)).replace(',', '')
 }
 
 export function formatRelative(
@@ -166,11 +192,24 @@ export function formatRelative(
   const diffMinutes = Math.round((date.getTime() - Date.now()) / 60_000)
   // `short` is for dense tables on a phone: "hace 18 min" instead of
   // "hace 18 minutos", which is what pushed the station row past 360 px.
-  const formatter = new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style })
+  const formatter = relativeFormat(locale, style)
   const abs = Math.abs(diffMinutes)
   if (abs < 60) return formatter.format(diffMinutes, 'minute')
   if (abs < 60 * 24) return formatter.format(Math.round(diffMinutes / 60), 'hour')
   return formatter.format(Math.round(diffMinutes / (60 * 24)), 'day')
+}
+
+/* Keyed on style+locale: `formatRelative` ran per station row, per render. */
+const RELATIVE_FORMATS = new Map<string, Intl.RelativeTimeFormat>()
+
+function relativeFormat(locale: string, style: 'long' | 'short'): Intl.RelativeTimeFormat {
+  const key = `${style}|${locale}`
+  let formatter = RELATIVE_FORMATS.get(key)
+  if (!formatter) {
+    formatter = new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style })
+    RELATIVE_FORMATS.set(key, formatter)
+  }
+  return formatter
 }
 
 const COMPASS = [
