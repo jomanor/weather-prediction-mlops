@@ -128,10 +128,12 @@ export function ChartBrush({
       height={16}
       travellerWidth={8}
       traveller={traveller}
-      /* Short track from the line token; the accent fills only a real
-         selection and the 3 px grips, not the whole control. */
+      /* A full-range selection paints nothing but the hairline track, so the
+         resting chart has no slab under the plot; narrowing the window fills
+         the selection with a translucent accent. Recharts applies `fill` to
+         the selection rect, so the alpha has to live in the colour itself. */
       stroke={selectionColor}
-      fill={palette.line}
+      fill={selectionIsFull ? 'transparent' : `${palette.accent}40`}
       ariaLabel="Seleccionar la ventana temporal"
       tickFormatter={(value) => formatDateTimeMs(Number(value))}
       onChange={(range: BrushRange) => {

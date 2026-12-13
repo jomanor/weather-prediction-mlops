@@ -328,6 +328,13 @@
   }
 }
 
+/* Recharts paints the brush's unselected area with a fixed grey, which reads
+ * as a scrollbar across the bottom of a chart. The traveller grips and the
+ * selection rect carry the meaning; the slab carries none. */
+.recharts-brush > rect {
+  fill: transparent;
+}
+
 @utility motion-ui {
   transition-property:
     color, background-color, border-color, outline-color, fill, stroke, opacity, transform;
