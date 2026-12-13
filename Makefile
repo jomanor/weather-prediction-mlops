@@ -1,17 +1,24 @@
-.PHONY: help install build up down restart clean logs test test-api test-web lint format \
-        backfill ingest sync-atlas coverage dev-api dev-web features train inference
+.PHONY: help install build up down restart clean logs test test-api test-web test-pipeline \
+        lint format coverage dev-api dev-web preview features train inference backfill \
+        ingest sync-atlas
 
 help:
-	@echo "install      install backend and frontend dependencies"
+	@echo "install      install backend, pipeline and frontend dependencies"
 	@echo "dev-api      run the FastAPI service on :8000 (reload)"
 	@echo "dev-web      run the Vite dev server on :5173"
+	@echo "preview      build the site and serve it on :4319, proxying /api"
 	@echo "up / down    start / stop the full docker stack"
-	@echo "test         run backend + frontend test suites"
-	@echo "lint         ruff + black check + oxlint + tsc"
+	@echo "test         run backend + pipeline + frontend test suites"
+	@echo "test-api     FastAPI tests (offline, dependency-overridden)"
+	@echo "test-pipeline  pipeline unit tests; add MONGO_URI for the integration suite"
+	@echo "test-web     Vitest"
+	@echo "lint         ruff + black (backend scripts pipeline) + tsc + oxlint"
 	@echo "format       black + ruff --fix"
+	@echo "features / train / inference   run a pipeline stage"
+	@echo "ingest / backfill / sync-atlas data jobs (see docs/handoff.md)"
 
 install:
-	.venv/bin/python -m pip install -r backend/requirements.txt
+	.venv/bin/python -m pip install -r backend/requirements.txt -r pipeline/requirements.txt
 	cd frontend && npm ci
 
 # --- development -----------------------------------------------------------
@@ -21,6 +28,11 @@ dev-api:
 
 dev-web:
 	cd frontend && npm run dev
+
+# Production bundle with the same /api proxy the dev server uses: the only way
+# to look at a build without spending a Netlify deploy (quota is shared).
+preview:
+	cd frontend && npm run build && npx vite preview --port 4319
 
 # --- containers ------------------------------------------------------------
 
@@ -44,22 +56,25 @@ logs:
 
 # --- quality ---------------------------------------------------------------
 
-test: test-api test-web
+test: test-api test-pipeline test-web
 
 test-api:
 	.venv/bin/python -m pytest backend/tests -q
+
+test-pipeline:
+	.venv/bin/python -m pytest tests/unit -q
 
 test-web:
 	cd frontend && npm test
 
 lint:
-	.venv/bin/python -m ruff check backend scripts
-	.venv/bin/python -m black --check backend scripts
+	.venv/bin/python -m ruff check backend scripts pipeline
+	.venv/bin/python -m black --check backend scripts pipeline
 	cd frontend && npm run typecheck && npm run lint
 
 format:
-	.venv/bin/python -m black backend scripts
-	.venv/bin/python -m ruff check --fix backend scripts
+	.venv/bin/python -m black backend scripts pipeline tests
+	.venv/bin/python -m ruff check --fix backend scripts pipeline tests
 
 coverage:
 	.venv/bin/python -m pytest backend/tests --cov=backend/app --cov-report=term-missing
