@@ -124,7 +124,9 @@ has < 3 distinct `timestamp` values.
 }
 ```
 
-- For rain, `skill_score = 1 - brier / persistence_brier`.
+- For rain, `skill_score = 1 - brier / (prevalence * (1 - prevalence))` — the Brier skill
+  score's climatological reference; `persistence_brier` stays a reported diagnostic, not the
+  denominator.
 - Interval offsets: p10/p90 of `(target - prediction)` on the temporal **test** split;
   `coverage` = fraction of test residuals in `[lower_offset, upper_offset]`.
 - All values pass through `_json_safe`; no NumPy/Java scalars in BSON.

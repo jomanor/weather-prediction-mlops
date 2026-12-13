@@ -79,7 +79,8 @@ Rules:
    promote demotes the incumbent to `superseded` in the same operation, so the
    pointer never dangles.
 3. Promotion is a human decision backed by the registry, not a metric gate: read
-   `metrics.skill_score` (must beat persistence; `<= 0` is the degradation
+   `metrics.skill_score` (must beat its reference forecast — persistence (RMSE) for
+   temperature, the climatological base rate (Brier) for rain; `<= 0` is the degradation
    warning in `scripts/pipeline_summary.py`), `metrics.n_test`,
    `diagnostics.drift_psi` and `interval.coverage` before promoting.
 4. Rollback is a promote of an older `superseded` document — stages are fields,

@@ -252,8 +252,9 @@ Per-city summary, no series.
 ### `GET /api/models`
 
 MLflow/GridFS registry listing. `metrics` carries the honest-metrics block
-(persistence/climatology baselines, skill score, Brier, prevalence, interval
-coverage): every key is nullable and `null` when the registry document does
+(persistence/climatology baselines, skill score against persistence for
+temperature and against the climatological base rate for rain, Brier,
+prevalence, interval coverage): every key is nullable and `null` when the registry document does
 not carry it — never invented. `split`, `interval` and `commit` are passed
 through from the registry document (also nullable).
 
