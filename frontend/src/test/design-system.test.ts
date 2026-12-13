@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -102,6 +102,47 @@ describe('design tokens', () => {
     for (const name of dark) {
       expect(light.has(name) || themeOnly.has(name), `${name} has no light-theme value`).toBe(true)
     }
+  })
+})
+
+describe('typography', () => {
+  const css = readFileSync(CSS_PATH, 'utf8')
+  const html = readFileSync(path.join(ROOT, 'index.html'), 'utf8')
+
+  it('wires IBM Plex Sans and Mono with a real system fallback', () => {
+    const token = (name: string) => css.match(new RegExp(`--${name}:\\s*([^;]+);`))?.[1] ?? ''
+    const sans = token('font-sans')
+    const mono = token('font-mono')
+
+    expect(sans).toContain("'IBM Plex Sans'")
+    expect(sans).toMatch(/\b(ui-sans-serif|system-ui|sans-serif)\b/)
+    expect(mono).toContain("'IBM Plex Mono'")
+    expect(mono).toMatch(/\b(ui-monospace|monospace)\b/)
+    /* The old faces must not survive as dead imports or fallbacks. */
+    expect(css).not.toMatch(/Inter|JetBrains|@fontsource/)
+  })
+
+  it('ships every declared face, swaps it in, and never calls a third-party origin', () => {
+    const faces = [...css.matchAll(/@font-face\s*\{([^}]*)\}/g)].map(([, body]) => body)
+    expect(faces.length).toBeGreaterThanOrEqual(4)
+    for (const face of faces) {
+      expect(face, 'a face without font-display: swap blocks first paint').toContain(
+        'font-display: swap',
+      )
+      const src = face.match(/url\('([^']+)'\)/)?.[1]
+      expect(src, 'a face without a url()').toBeDefined()
+      expect(
+        existsSync(path.join(ROOT, 'public', src!.replace(/^\//, ''))),
+        `${src} is declared but not vendored`,
+      ).toBe(true)
+    }
+    expect(css).not.toMatch(/fonts\.(googleapis|gstatic)\.com/)
+    expect(html).not.toMatch(/fonts\.(googleapis|gstatic)\.com/)
+
+    /* Exactly one face above the fold: the sans the shell paints with. */
+    const preloads = [...html.matchAll(/<link\b[^>]*\bas="font"[^>]*>/g)].map(([tag]) => tag)
+    expect(preloads).toHaveLength(1)
+    expect(preloads[0]).toContain('ibm-plex-sans')
   })
 })
 

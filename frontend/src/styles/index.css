@@ -1,5 +1,57 @@
 @import 'tailwindcss';
-@import '@fontsource-variable/inter';
+
+/*
+ * IBM Plex Sans + IBM Plex Mono, self-hosted (SIL OFL 1.1, see
+ * `public/fonts/OFL.txt`). No third-party origin: the faces ship with the
+ * bundle, so the CSP and the offline build stay unchanged.
+ *
+ * The sans face is the variable wght axis (100–700) in the Latin subset; the
+ * UI uses 400/500/600, which therefore cost one 45.7 kB woff2 instead of three
+ * static files (71 kB). Mono keeps three static weights (400/500/600) because
+ * Plex Mono has no variable release. Latin covers Spanish (á é í ó ú ñ ü) and
+ * the punctuation the readouts use (· ° ± →). `font-display: swap` means the
+ * system fallback paints first and is replaced on load; the stacks below end
+ * in real sans/mono generics, never in Times.
+ */
+@font-face {
+  font-family: 'IBM Plex Sans';
+  font-style: normal;
+  font-weight: 100 700;
+  font-display: swap;
+  src: url('/fonts/ibm-plex-sans-latin-var.woff2') format('woff2-variations');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
+    U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'IBM Plex Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/ibm-plex-mono-latin-400.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
+    U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'IBM Plex Mono';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/fonts/ibm-plex-mono-latin-500.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
+    U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'IBM Plex Mono';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/ibm-plex-mono-latin-600.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
+    U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -135,10 +187,9 @@
 }
 
 @theme inline {
-  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, sans-serif;
-  /* System mono on purpose: the JetBrains webfont was 40 kB of the first load for
-     numerals, and SF Mono / Menlo / Consolas are monospaced on every target OS. */
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-sans:
+    'IBM Plex Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   --color-bg: var(--bg);
   --color-panel: var(--panel);
@@ -246,7 +297,6 @@
     background-color: var(--bg);
     color: var(--fg);
     font-family: var(--font-sans);
-    font-feature-settings: 'cv05' 1, 'ss03' 1;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
@@ -309,6 +359,10 @@
   /* Tabular figures for every number that sits in a column or a readout. */
   .nums {
     font-family: var(--font-mono);
+    /* Plex Mono is fixed-advance; the declaration keeps a fallback metric
+       (SF Mono, Menlo, Consolas) on tabular figures too, so a failed load
+       cannot misalign a numeric column. Plex Sans digits are tabular by
+       default as well: 0–9 all advance 600/1000 em. */
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.01em;
   }
