@@ -77,7 +77,9 @@ describe('LatestPrediction picks the newest run and horizon', () => {
 
     expect(screen.getByText('25,0°')).toBeInTheDocument()
     expect(screen.queryByText('15,0°')).not.toBeInTheDocument()
-    expect(screen.getByText('+3 h')).toBeInTheDocument()
+    /* The +h selector chip is the one place the selected horizon is printed;
+       the card does not repeat it as a badge when the row matches. */
+    expect(screen.queryByText('+3 h')).not.toBeInTheDocument()
   })
 
   it('falls back to the newest row when the selected horizon is missing', () => {
