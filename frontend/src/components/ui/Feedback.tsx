@@ -1,5 +1,5 @@
 import { AlertTriangle, Inbox, Loader2, type LucideIcon } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion'
 import { cn } from '@/lib/cn'
@@ -62,15 +62,38 @@ export function MapSkeleton({ className }: { className?: string }) {
   )
 }
 
+/**
+ * How long a request may take before the block explains itself. The API runs on
+ * Render's free tier and sleeps after ~15 min idle; the first request of the day
+ * can take half a minute, which looked like a hung page. 6 s is longer than any
+ * warm request (measured p95 < 2 s) and short enough to be useful.
+ */
+export const SLOW_START_MS = 6_000
+
 export function LoadingBlock({ label = 'Cargando…' }: { label?: string }) {
+  const [slow, setSlow] = useState(false)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSlow(true), SLOW_START_MS)
+    return () => window.clearTimeout(timer)
+  }, [])
+
   return (
     <div
       role="status"
       aria-live="polite"
-      className="flex items-center justify-center gap-2 py-10 text-body text-fg-3"
+      className="flex flex-col items-center justify-center gap-2 py-10 text-body text-fg-3"
     >
-      <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
-      {label}
+      <span className="flex items-center gap-2">
+        <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+        {label}
+      </span>
+      {slow ? (
+        <span className="max-w-sm px-6 text-center text-label text-fg-3">
+          El servidor gratuito se suspende cuando nadie lo usa; el primer arranque puede tardar
+          hasta un minuto.
+        </span>
+      ) : null}
     </div>
   )
 }
