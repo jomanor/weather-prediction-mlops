@@ -1036,23 +1036,23 @@ class TestMain:
         )
 
         collection = db[inference.PREDICTIONS_COLLECTION]
-        original = collection.replace_one
+        original = collection.bulk_write
         state = {"n": 0}
 
-        def flaky_replace(query, doc, upsert=False):
+        def flaky_bulk(operations, ordered=False):
             state["n"] += 1
             if state["n"] == 1:
                 raise AutoReconnect("connection dropped")
-            return original(query, doc, upsert=upsert)
+            return original(operations, ordered=ordered)
 
-        monkeypatch.setattr(collection, "replace_one", flaky_replace)
+        monkeypatch.setattr(collection, "bulk_write", flaky_bulk)
 
         _run_main(monkeypatch, db=db, present_horizons={1}, horizons=(1,))
 
         inference.main()
 
-        # The first record raises; the retry rewrites it and continues with the
-        # second city, so both rows end up stored exactly once.
-        assert state["n"] == 3
+        # The first batch raises; the retry rewrites it, so both rows end up
+        # stored exactly once.
+        assert state["n"] == 2
         assert sleeps == [5.0]  # one backoff, no real delay
         assert len(db[inference.PREDICTIONS_COLLECTION].docs) == 2

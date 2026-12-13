@@ -39,11 +39,12 @@ from __future__ import annotations
 import logging
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import pandas as pd
 from gridfs import GridFS
-from pymongo import MongoClient
+from pymongo import MongoClient, ReplaceOne
 
 from pipeline.artifacts import get_payload
 from pipeline.model_selection import STAGE_PRODUCTION, select_entry, shadow_entry
@@ -98,6 +99,8 @@ logger = logging.getLogger(__name__)
 
 #: Shadow A/B collection (M5): one doc per (production model, shadow model) pair.
 SHADOW_COLLECTION = "model_shadow"
+#: Rows per bulk upsert (one round trip instead of one per row).
+PREDICTION_WRITE_BATCH = 200
 
 #: Rain probability treated as "rain" when counting shadow/production disagreement.
 SHADOW_RAIN_THRESHOLD = 0.5
@@ -547,8 +550,11 @@ def _mongo_value(value):
 def write_predictions(output: pd.DataFrame, db) -> None:
     """Upsert the concatenated prediction rows into ``weather_predictions``.
 
-    ``replace_one(_id, upsert=True)`` makes a retried run replace the same
-    documents instead of appending duplicates.
+    One unordered ``bulk_write`` per batch of ``PREDICTION_WRITE_BATCH`` rows,
+    each a full-document replace on the deterministic ``_id`` with ``upsert``:
+    a retried run replaces the same documents instead of appending duplicates,
+    and 70 rows no longer cost 70 Atlas round trips (the hourly step's second
+    largest cost after the model downloads).
     """
     collection = db[PREDICTIONS_COLLECTION]
     records = [
@@ -556,8 +562,12 @@ def write_predictions(output: pd.DataFrame, db) -> None:
         for row in output.to_dict("records")
     ]
     logger.info("Writing %d prediction rows to %s…", len(records), PREDICTIONS_COLLECTION)
-    for record in records:
-        collection.replace_one({"_id": record["_id"]}, record, upsert=True)
+    for start in range(0, len(records), PREDICTION_WRITE_BATCH):
+        batch = records[start : start + PREDICTION_WRITE_BATCH]
+        collection.bulk_write(
+            [ReplaceOne({"_id": record["_id"]}, record, upsert=True) for record in batch],
+            ordered=False,
+        )
     logger.info("Predictions saved successfully.")
 
 
@@ -762,18 +772,25 @@ def main():
         # the one projected read must include.
         selected: list[tuple] = []
         needed_columns: set[str] = set()
-        for horizon in horizons:
-            temp_prefix = f"temp_prediction_{horizon}h"
-            rain_prefix = f"rain_prediction_{horizon}h"
 
-            temp_model, temp_meta = run_with_mongo_retries(
-                lambda prefix=temp_prefix: load_latest_model(db, fs, prefix),
-                label=f"load {temp_prefix} model",
+        # Ten artifacts from GridFS, one round trip each: fetch them
+        # concurrently. `fs.get` is per-call (its own GridOut), so the threads
+        # never share a cursor; the retries and the selection order are the same.
+        prefixes = [
+            f"{kind}_prediction_{horizon}h" for horizon in horizons for kind in ("temp", "rain")
+        ]
+
+        def _load(prefix: str):
+            return prefix, run_with_mongo_retries(
+                lambda: load_latest_model(db, fs, prefix), label=f"load {prefix} model"
             )
-            rain_model, rain_meta = run_with_mongo_retries(
-                lambda prefix=rain_prefix: load_latest_model(db, fs, prefix),
-                label=f"load {rain_prefix} model",
-            )
+
+        with ThreadPoolExecutor(max_workers=min(5, len(prefixes))) as pool:
+            loaded = dict(pool.map(_load, prefixes))
+
+        for horizon in horizons:
+            temp_model, temp_meta = loaded[f"temp_prediction_{horizon}h"]
+            rain_model, rain_meta = loaded[f"rain_prediction_{horizon}h"]
 
             if temp_model is None and rain_model is None:
                 # A missing horizon is skipped, never fatal: the remaining

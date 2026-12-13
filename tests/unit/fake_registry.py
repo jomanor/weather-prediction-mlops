@@ -56,6 +56,8 @@ class FakeRegistryCollection:
         self.unsets: list[tuple[dict, dict]] = []
         #: ``(query, update)`` in order — lets a test assert write ordering.
         self.updates: list[tuple[dict, dict]] = []
+        #: ``(batch size, ordered)`` per ``bulk_write`` call.
+        self.bulk_writes: list[tuple[int, bool]] = []
 
     # -- reads ---------------------------------------------------------
     def _sorted(self, matches: list[dict], sort) -> list[dict]:
@@ -116,6 +118,13 @@ class FakeRegistryCollection:
         self.docs = [doc for doc in self.docs if not _matches(doc, query)]
         removed = before - len(self.docs)
         return _UpdateResult(removed, removed, removed)
+
+    def bulk_write(self, operations, ordered: bool = False):
+        """Apply pymongo ``ReplaceOne`` operations, recording the batch sizes."""
+        self.bulk_writes.append((len(operations), ordered))
+        for operation in operations:
+            self.replace_one(operation._filter, operation._doc, upsert=operation._upsert)
+        return _UpdateResult(len(operations), len(operations), len(operations))
 
     def replace_one(self, query: dict, replacement: dict, upsert: bool = False):
         doc = self._find_ref(query)
