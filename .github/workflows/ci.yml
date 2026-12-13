@@ -29,7 +29,44 @@ jobs:
         run: black --check backend scripts pipeline
 
   # ─────────────────────────────────────────────────────────────────────────
-  # 2. Backend tests — FastAPI service (offline, dependency-overridden fakes)
+  # 2. Contract drift — the committed OpenAPI snapshot and the generated
+  #    TypeScript types must be exactly what the code produces. Regenerate
+  #    both and fail on any diff, so a payload change cannot ship with a
+  #    stale client contract. `frontend/src/api/contract.test.ts` is the
+  #    hand-written half (zod ↔ snapshot key sets).
+  # ─────────────────────────────────────────────────────────────────────────
+  contract-drift:
+    name: Contract drift (OpenAPI snapshot + types)
+    runs-on: ubuntu-latest
+    needs: python-lint
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Regenerate the snapshot and the types
+        run: |
+          python backend/scripts/dump_openapi.py
+          npm --prefix frontend run gen:api
+      - name: Fail on drift
+        run: |
+          git diff --exit-code -- backend/openapi.json frontend/src/api/generated.ts || {
+            echo "::error title=Contract drift::backend/openapi.json or frontend/src/api/generated.ts is stale; run 'python backend/scripts/dump_openapi.py && npm --prefix frontend run gen:api' and commit both."
+            exit 1
+          }
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # 3. Backend tests — FastAPI service (offline, dependency-overridden fakes)
   # ─────────────────────────────────────────────────────────────────────────
   backend-test:
     name: Backend tests
@@ -46,7 +83,7 @@ jobs:
         run: pytest backend/tests -q
 
   # ─────────────────────────────────────────────────────────────────────────
-  # 3. Pipeline tests — pandas pipeline stages, scripts
+  # 4. Pipeline tests — pandas pipeline stages, scripts
   # ─────────────────────────────────────────────────────────────────────────
   pipeline-test:
     name: Pipeline tests
@@ -78,7 +115,7 @@ jobs:
             -q
 
   # ─────────────────────────────────────────────────────────────────────────
-  # 4. Frontend — typecheck, lint, tests, production build
+  # 5. Frontend — typecheck, lint, tests, production build
   # ─────────────────────────────────────────────────────────────────────────
   frontend:
     name: Frontend
@@ -128,7 +165,7 @@ jobs:
           path: frontend/dist
 
   # ─────────────────────────────────────────────────────────────────────────
-  # 5. Integration tests (PRs and branch/main pushes). The mongo:6 service
+  # 6. Integration tests (PRs and branch/main pushes). The mongo:6 service
   #    backs the real index guardrails in
   #    tests/integration/test_mongo_index_sort.py; the remaining integration
   #    tests run offline against mongomock. ``pymongo`` is installed below for
@@ -168,7 +205,7 @@ jobs:
           MONGO_URI: mongodb://localhost:27017
 
   # ─────────────────────────────────────────────────────────────────────────
-  # 6. Docker build validation
+  # 7. Docker build validation
   # ─────────────────────────────────────────────────────────────────────────
   docker:
     name: Docker build (${{ matrix.service }})
@@ -188,7 +225,7 @@ jobs:
         run: docker build --tag weather-${{ matrix.service }}:ci ${{ matrix.context }}
 
   # ─────────────────────────────────────────────────────────────────────────
-  # 7. Deploy — trigger the Render deploy hook after every green push to
+  # 8. Deploy — trigger the Render deploy hook after every green push to
   #    `main`. `needs:` makes it run only when all test jobs passed; `if:`
   #    restricts it to pushes to main (never PRs, never other refs).
   #

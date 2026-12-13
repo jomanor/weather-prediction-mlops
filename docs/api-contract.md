@@ -524,9 +524,22 @@ type Metrics = { mae: number | null; rmse: number | null; bias: number | null; n
 - **Contract gates** (measured 2026-12-13, after the slim registry listing):
   `cd backend && ../.venv/bin/python -m pytest tests -q` → `329 passed`; root
   `.venv/bin/python -m pytest tests -q` → `494 passed, 6 skipped`; `cd frontend
-  && npm run test` → 59 files, `489 passed`. Both sides change in the same PR: a
+  && npm run test` → 60 files, `506 passed`. Both sides change in the same PR: a
   payload shape that moves without this file is a bug, a test count that moves
   without one is not.
+- **Generated contract** (roadmap F3): this document has an executable copy.
+  `python backend/scripts/dump_openapi.py` writes `backend/openapi.json` from
+  `app.openapi()` (settings pinned without an env file, keys sorted),
+  `npm --prefix frontend run gen:api` derives `frontend/src/api/generated.ts`
+  from that snapshot, and both files are committed. CI regenerates the pair and
+  fails on any diff (`.github/workflows/ci.yml` → `contract-drift`), so a
+  backend payload change cannot land with a stale client contract.
+  `frontend/src/api/contract.test.ts` compares the zod schemas the client parses
+  with against the snapshot (property sets, required-field coverage) for the
+  models, predictions, series, cities, quality and benchmark payloads. A field
+  the backend makes required and the client does not model fails `tsc`; a rename
+  fails the test. Known drift pinned by that test: `ModelMetrics` has no
+  `auc_roc`/`auc_pr`, so the registry expander's AUC rows are always `—`.
 
 ## Station registry (v2.2)
 
