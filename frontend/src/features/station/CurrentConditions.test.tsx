@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CurrentWeather } from '@/api/schemas'
@@ -87,17 +87,22 @@ describe('CurrentConditions weather descriptor', () => {
  * renders no animation of its own (nothing to gate on `prefers-reduced-motion`).
  */
 describe('CurrentConditions density', () => {
-  it('keeps the secondary metrics behind a native disclosure', () => {
-    renderConditions()
-    const summary = screen.getByText('Más datos')
-    const details = summary.closest('details')
-    expect(details).not.toBeNull()
-    expect(details?.hasAttribute('open')).toBe(false)
-    /* The metrics stay in the DOM (no duplicated copy elsewhere) and open
-       with the native summary, which is keyboard-reachable without JS. */
-    expect(within(details as HTMLElement).getByText('Presión')).toBeInTheDocument()
-    expect(within(details as HTMLElement).getByText('Precipitación')).toBeInTheDocument()
-    expect(within(details as HTMLElement).getByText('Nubosidad')).toBeInTheDocument()
+  it('shows every secondary metric in the strip, with no disclosure left', () => {
+    const { container } = renderConditions()
+    /* UI-04: pressure, rain and cloud used to sit behind `<details>`; the
+       compact strip shows all six pairs at once, so nothing is one click
+       away from the first screen. */
+    expect(container.querySelector('details')).toBeNull()
+    for (const label of [
+      'Sensación',
+      'Humedad',
+      'Presión',
+      'Precipitación',
+      'Nubosidad',
+      'Viento',
+    ]) {
+      expect(screen.getByText(label)).toBeInTheDocument()
+    }
   })
 })
 

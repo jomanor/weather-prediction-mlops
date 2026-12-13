@@ -98,10 +98,9 @@ export function StationPage() {
   const { resetWindow } = useChartWindow(hours, observation?.observed_at)
 
   return (
-    <div className="space-y-5 pb-8">
+    <div className="space-y-4 pb-8">
       <PageHeader
         title={city || 'Selecciona una estación'}
-        description="Condiciones observadas, evolución reciente y última predicción del modelo para la estación seleccionada."
         className="py-3"
         actions={
           <>
@@ -126,7 +125,6 @@ export function StationPage() {
               options={RANGES}
               label="Rango"
             />
-            {city ? <ClimateViewsDialog city={city} /> : null}
           </>
         }
       />
@@ -179,19 +177,22 @@ export function StationPage() {
             )}
           </div>
 
-          <div className="grid items-start gap-5 px-4 sm:px-6 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
-            {/* Chart first at every width: below the hero it is the page's
+          <div className="grid items-start gap-4 px-4 sm:gap-5 sm:px-6 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,22rem)]">
+            {/* Chart first at every width: below the strip it is the page's
                 centre, and on a phone its top edge is above the fold. */}
             <Panel flush>
               <PanelHeader
                 title="Evolución observada"
                 actions={
-                  <Segmented
-                    value={variable}
-                    onChange={(value) => setState({ var: value }, { replace: false })}
-                    options={VARIABLES}
-                    label="Variable"
-                  />
+                  <>
+                    <Segmented
+                      value={variable}
+                      onChange={(value) => setState({ var: value }, { replace: false })}
+                      options={VARIABLES}
+                      label="Variable"
+                    />
+                    {city ? <ClimateViewsDialog city={city} /> : null}
+                  </>
                 }
               />
               <div className="p-3">
@@ -212,7 +213,7 @@ export function StationPage() {
               </div>
             </Panel>
 
-            <div>
+            <div className="min-w-0">
               {predictions.isLoading ? (
                 <Panel>
                   <LoadingBlock />
