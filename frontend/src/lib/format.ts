@@ -35,6 +35,11 @@ export function formatTemperature(
   return `${fixed(convertTemperature(celsius, units), digits)}°`
 }
 
+/** Kilometres per hour to the displayed unit; the one place the factor lives. */
+export function convertWind(kmh: number, units: UnitSystem): number {
+  return units === 'imperial' ? kmh * 0.621371 : kmh
+}
+
 export function temperatureUnit(units: UnitSystem): string {
   return units === 'imperial' ? '°F' : '°C'
 }
@@ -73,12 +78,19 @@ export function formatPressure(hpa: number | null | undefined, units: UnitSystem
   return units === 'imperial' ? `${fixed(hpa * 0.02953, 2)} inHg` : `${fixed(hpa, 1)} hPa`
 }
 
+/** Millimetres to the displayed unit; the one place the factor lives. */
+export function convertPrecipitation(mm: number, units: UnitSystem): number {
+  return units === 'imperial' ? mm * 0.03937 : mm
+}
+
 export function formatPrecipitation(
   mm: number | null | undefined,
   units: UnitSystem = 'metric',
 ): string {
   if (!isNum(mm)) return EMPTY
-  return units === 'imperial' ? `${fixed(mm * 0.03937, 2)} in` : `${fixed(mm, 1)} mm`
+  return units === 'imperial'
+    ? `${fixed(convertPrecipitation(mm, units), 2)} in`
+    : `${fixed(mm, 1)} mm`
 }
 
 export function formatPercent(value: number | null | undefined, digits = 0): string {

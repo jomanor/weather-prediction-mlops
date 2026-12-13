@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { PreferencesProvider } from '@/app/preferences'
 import { ClimateViewsDialog } from './ClimateViewsDialog'
 
 /**
@@ -66,7 +67,11 @@ beforeEach(() => {
 })
 
 function renderDialog() {
-  return render(<ClimateViewsDialog city="Madrid" />)
+  return render(
+    <PreferencesProvider>
+      <ClimateViewsDialog city="Madrid" />
+    </PreferencesProvider>,
+  )
 }
 
 const trigger = () => screen.getByRole('button', { name: 'Clima' })

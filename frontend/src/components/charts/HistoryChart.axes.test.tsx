@@ -33,7 +33,8 @@ vi.mock('recharts', async (importOriginal) => {
   }
 })
 
-vi.mock('@/app/preferences', () => ({ usePreferences: () => ({ units: 'metric' }) }))
+let units: 'metric' | 'imperial' = 'metric'
+vi.mock('@/app/preferences', () => ({ usePreferences: () => ({ units }) }))
 
 function point(observedAt: string, temperature: number, precipitation = 0): WeatherPoint {
   return currentWeatherSchema.parse({
@@ -80,6 +81,24 @@ describe('HistoryChart axes', () => {
       .map(Number)
     expect(values.length).toBeGreaterThanOrEqual(3)
     for (const value of values) expect(Math.abs(value % 5)).toBe(0)
+  })
+
+  it('ticks every 10 °F on the imperial scale', () => {
+    units = 'imperial'
+    try {
+      const { container } = renderChart('temperature')
+      const axisText = [...container.querySelectorAll('.recharts-yAxis text')].map(
+        (node) => node.textContent ?? '',
+      )
+      expect(axisText).toContain('°F')
+      /* Precipitation follows the unit system on every surface, not just the hero. */
+      expect(axisText).toContain('in')
+      const values = axisText.filter((text) => /^-?\d+$/.test(text)).map(Number)
+      expect(values.length).toBeGreaterThanOrEqual(3)
+      for (const value of values) expect(Math.abs(value % 10)).toBe(0)
+    } finally {
+      units = 'metric'
+    }
   })
 
   it('draws one scale for the single-series views', () => {

@@ -50,9 +50,9 @@ type SeriesKey = 'temperature' | 'model' | 'precipitation' | 'band' | 'wind'
 /* Y-axis gutters. The same widths feed the pointer→time mapping, so a wheel
    notch zooms around the cursor instead of around the axis edge. */
 const AXIS_LEFT = 46
-/* One tick every 5 degrees: the domain is a multiple of 5, so steps stay whole. */
-function temperatureTickCount([low, high]: [number, number]): number {
-  return Math.min(7, Math.max(3, Math.round((high - low) / 5) + 1))
+/* The domain is a whole multiple of the step, so the ticks stay evenly spaced. */
+function temperatureTickCount([low, high]: [number, number], step: number): number {
+  return Math.min(7, Math.max(3, Math.round((high - low) / step) + 1))
 }
 const AXIS_RIGHT_RAIN = 48
 
@@ -89,6 +89,7 @@ export function HistoryChart({
   const {
     rows: data,
     temperatureDomain,
+    temperatureStep,
     precipitationMax,
     windDomain,
     hasInterval,
@@ -327,7 +328,7 @@ export function HistoryChart({
                     key="value"
                     yAxisId="value"
                     domain={temperatureDomain}
-                    tickCount={temperatureTickCount(temperatureDomain)}
+                    tickCount={temperatureTickCount(temperatureDomain, temperatureStep)}
                     width={AXIS_LEFT}
                     tickFormatter={(value: number) => formatMetricTick(value, 'temperature')}
                     label={chartAxisLabel(palette, unitLabel, 'insideLeft')}
@@ -339,10 +340,12 @@ export function HistoryChart({
                     orientation="right"
                     domain={[0, precipitationMax]}
                     width={AXIS_RIGHT_RAIN}
-                    tickFormatter={(value: number) => formatMetricTick(value, 'precipitation')}
+                    tickFormatter={(value: number) =>
+                      formatMetricTick(value, 'precipitation', units === 'imperial' ? 2 : 1)
+                    }
                     label={chartAxisLabel(
                       palette,
-                      metricUnit('precipitation'),
+                      metricUnit('precipitation', units),
                       'insideRight',
                     )}
                     {...axisProps}
@@ -368,13 +371,7 @@ export function HistoryChart({
                   format={(entry) => {
                     if (entry.value === null) return '—'
                     const metric = metricForSeries(entry.dataKey)
-                    /* Precipitation rows stay in mm: history is not converted
-                       on build, so the label must not claim inches. */
-                    return formatMetric(
-                      entry.value as number,
-                      metric,
-                      metric === 'precipitation' ? 'metric' : units,
-                    )
+                    return formatMetric(entry.value as number, metric, units)
                   }}
                   extra={intervalRow}
                 />

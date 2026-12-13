@@ -1,9 +1,10 @@
 import { useMemo } from 'react'
 
 import type { DiurnalCell } from '@/api/schemas'
+import { usePreferences } from '@/app/preferences'
 import { HOURS, buildDiurnalMatrix } from '@/lib/analytics'
 import { cn } from '@/lib/cn'
-import { formatNumber, isNum } from '@/lib/format'
+import { convertTemperature, formatNumber, isNum, temperatureUnit } from '@/lib/format'
 import { RAMP_STEPS, rampColor, rampDomain, rampToken } from '@/lib/ramps'
 
 /**
@@ -20,7 +21,12 @@ export function DiurnalHeatmap({
   className?: string
 }) {
   const matrix = useMemo(() => buildDiurnalMatrix(cells), [cells])
+  const { units } = usePreferences()
+  const unit = temperatureUnit(units)
+  /* The ramp's thresholds are in °C, so the colour reads the raw value and only
+     the label converts. */
   const domain = rampDomain('temp')
+  const show = (celsius: number) => convertTemperature(celsius, units)
 
   if (!matrix.rows.length) return null
 
@@ -31,7 +37,7 @@ export function DiurnalHeatmap({
           otherwise, so the whole app can pan horizontally at 390 px). */}
       <table className="relative border-separate border-spacing-[3px] text-badge">
         <caption className="sr-only">
-          Temperatura media por estación y hora local, en grados centígrados
+          {`Temperatura media por estación y hora local, en ${unit}`}
         </caption>
         <thead>
           <tr>
@@ -72,13 +78,15 @@ export function DiurnalHeatmap({
                     }}
                     title={
                       isNum(value)
-                        ? `${row.city} · ${hour}:00 · ${formatNumber(value, 1)} °C`
+                        ? `${row.city} · ${hour}:00 · ${formatNumber(show(value), 1)} ${unit}`
                         : `${row.city} · ${hour}:00 · sin datos`
                     }
                   />
                   <span className="sr-only">
                     {`${row.city} ${hour}:00, ${
-                      isNum(value) ? `${formatNumber(value, 1)} grados` : 'sin datos'
+                      isNum(value)
+                        ? `${formatNumber(show(value), 1)} ${units === 'imperial' ? 'grados Fahrenheit' : 'grados'}`
+                        : 'sin datos'
                     }`}
                   </span>
                 </td>
@@ -89,7 +97,7 @@ export function DiurnalHeatmap({
       </table>
 
       <div className="mt-3 flex items-center gap-2 pl-1 text-badge text-fg-3">
-        <span className="nums">{formatNumber(domain[0], 0)}°</span>
+        <span className="nums">{formatNumber(show(domain[0]), 0)}°</span>
         <span className="flex" aria-hidden>
           {Array.from({ length: RAMP_STEPS.temp }, (_, step) => (
             <span
@@ -99,7 +107,7 @@ export function DiurnalHeatmap({
             />
           ))}
         </span>
-        <span className="nums">{formatNumber(domain[1], 0)}°</span>
+        <span className="nums">{formatNumber(show(domain[1]), 0)}°</span>
         <span className="ml-2">
           Temperatura media por hora local
           {isNum(matrix.min) && isNum(matrix.max)

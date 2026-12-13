@@ -1,9 +1,10 @@
 import { useMemo } from 'react'
 
 import type { WindRoseSector } from '@/api/schemas'
+import { usePreferences } from '@/app/preferences'
 import { buildWindRose } from '@/lib/analytics'
 import { cn } from '@/lib/cn'
-import { formatInteger, formatNumber, isNum } from '@/lib/format'
+import { convertWind, formatInteger, formatNumber, isNum, metricUnit } from '@/lib/format'
 import { rampColor, rampDomain, rampToken } from '@/lib/ramps'
 
 /**
@@ -46,7 +47,11 @@ export function WindRose({
   className?: string
 }) {
   const model = useMemo(() => buildWindRose(sectors), [sectors])
+  const { units } = usePreferences()
+  /* The ramp encodes km/h; only the label converts. */
   const domain = rampDomain('wind')
+  const speed = (kmh: number) => formatNumber(convertWind(kmh, units), 1)
+  const speedUnit = metricUnit('wind', units)
 
   if (model.total === 0 || model.maxCount === 0) {
     return (
@@ -120,7 +125,7 @@ export function WindRose({
               >
                 <title>
                   {`${petal.label} · ${formatInteger(petal.count)} obs · ${
-                    isNum(petal.meanSpeed) ? `${formatNumber(petal.meanSpeed, 1)} km/h` : 'sin velocidad'
+                    isNum(petal.meanSpeed) ? `${speed(petal.meanSpeed)} ${speedUnit}` : 'sin velocidad'
                   }`}
                 </title>
               </path>
@@ -154,20 +159,22 @@ export function WindRose({
       </svg>
 
       <div className="flex items-center gap-2 text-badge text-fg-3">
-        <span className="nums">{formatNumber(domain[0], 0)}</span>
+        <span className="nums">{formatNumber(convertWind(domain[0], units), 0)}</span>
         <span className="flex" aria-hidden>
           {Array.from({ length: 4 }, (_, step) => (
             <span key={step} className="h-2.5 w-4" style={{ background: rampToken('wind', step) }} />
           ))}
         </span>
-        <span className="nums">{formatNumber(domain[1], 0)} km/h</span>
+        <span className="nums">
+          {formatNumber(convertWind(domain[1], units), 0)} {speedUnit}
+        </span>
       </div>
 
       <ul className="sr-only">
         {model.petals.map((petal) => (
           <li key={petal.sector}>
             {`${petal.label}: ${formatInteger(petal.count)} observaciones, ${
-              isNum(petal.meanSpeed) ? `${formatNumber(petal.meanSpeed, 1)} km/h de media` : 'sin velocidad media'
+              isNum(petal.meanSpeed) ? `${speed(petal.meanSpeed)} ${speedUnit} de media` : 'sin velocidad media'
             }`}
           </li>
         ))}

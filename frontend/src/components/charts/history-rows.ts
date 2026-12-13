@@ -1,5 +1,11 @@
 import type { Prediction, WeatherPoint } from '@/api/schemas'
-import { convertTemperature, isNum, type UnitSystem } from '@/lib/format'
+import {
+  convertPrecipitation,
+  convertTemperature,
+  convertWind,
+  isNum,
+  type UnitSystem,
+} from '@/lib/format'
 import { forecastTargetMs, latestRun } from '@/lib/predictions'
 
 /** One merged timeline row: observations and model predictions share the hour. */
@@ -17,6 +23,8 @@ export interface HistoryChartRow {
 export interface HistoryChartData {
   rows: HistoryChartRow[]
   temperatureDomain: [number, number]
+  /** Tick step for the temperature label, in the unit being displayed. */
+  temperatureStep: number
   precipitationMax: number
   windDomain: [number, number]
   hasInterval: boolean
@@ -57,9 +65,11 @@ export function buildHistoryChartData(
     if (!Number.isFinite(ts)) continue
     const row = bucket(ts)
     if (isNum(point.temperature)) row.temperature = convertTemperature(point.temperature, units)
-    if (isNum(point.precipitation)) row.precipitation = point.precipitation
+    if (isNum(point.precipitation)) {
+      row.precipitation = convertPrecipitation(point.precipitation, units)
+    }
     if (isNum(point.wind_speed)) {
-      row.wind = units === 'imperial' ? point.wind_speed * 0.621371 : point.wind_speed
+      row.wind = convertWind(point.wind_speed, units)
     }
   }
 
@@ -97,16 +107,25 @@ export function buildHistoryChartData(
     )
     .filter((value): value is number => value !== null)
   let temperatureDomain: [number, number] = [0, 1]
+  /* The step is in the displayed unit: 5 °C reads well, 9 °F does not, so the
+     imperial scale ticks every 10 °F. Rounding the domain to the same step lets
+     the tick count divide the span into whole steps (-5, 0, 5, 10, 15, 20). */
+  const temperatureStep = units === 'imperial' ? 10 : 5
   if (temperatureValues.length) {
     const min = Math.min(...temperatureValues)
     const max = Math.max(...temperatureValues)
     const pad = Math.max((max - min) * 0.15, 1)
-    /* Round out to multiples of 5 so the chart's tickCount can divide the span
-       into whole-degree steps: a [-5, 17] domain drew -5, 1, 7, 17. */
-    temperatureDomain = [Math.floor((min - pad) / 5) * 5, Math.ceil((max + pad) / 5) * 5]
+    temperatureDomain = [
+      Math.floor((min - pad) / temperatureStep) * temperatureStep,
+      Math.ceil((max + pad) / temperatureStep) * temperatureStep,
+    ]
   }
 
-  const precipitationMax = Math.max(1, ...sorted.map((row) => row.precipitation ?? 0)) * 1.2
+  /* 1 mm floor, or 0.1 in: an all-dry window must not claim a 1.2 in range, and
+     the floor has to be wide enough to label at the imperial 2 dp. */
+  const rainFloor = units === 'imperial' ? 0.1 : 1
+  const precipitationMax =
+    Math.max(rainFloor, ...sorted.map((row) => row.precipitation ?? 0)) * 1.2
 
   const winds = sorted.map((row) => row.wind).filter((value): value is number => value !== null)
   let windDomain: [number, number] = [0, 1]
@@ -117,5 +136,13 @@ export function buildHistoryChartData(
     windDomain = [Math.max(0, Math.floor(min - pad)), Math.ceil(max + pad)]
   }
 
-  return { rows: sorted, temperatureDomain, precipitationMax, windDomain, hasInterval, hasModel }
+  return {
+    rows: sorted,
+    temperatureDomain,
+    temperatureStep,
+    precipitationMax,
+    windDomain,
+    hasInterval,
+    hasModel,
+  }
 }
