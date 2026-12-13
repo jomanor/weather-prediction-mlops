@@ -70,6 +70,18 @@ describe('HistoryChart axes', () => {
     expect(texts).toContain('mm')
   })
 
+  it('labels the temperature scale in whole five-degree steps', () => {
+    const { container } = renderChart('temperature')
+    const ticks = [...container.querySelectorAll('.recharts-yAxis')][0]
+      .querySelectorAll('text')
+    const values = [...ticks]
+      .map((node) => node.textContent ?? '')
+      .filter((text) => /^-?\d+$/.test(text))
+      .map(Number)
+    expect(values.length).toBeGreaterThanOrEqual(3)
+    for (const value of values) expect(Math.abs(value % 5)).toBe(0)
+  })
+
   it('draws one scale for the single-series views', () => {
     const { container } = renderChart('wind')
     expect(container.querySelectorAll('.recharts-yAxis')).toHaveLength(1)

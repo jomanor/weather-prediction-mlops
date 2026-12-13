@@ -50,6 +50,10 @@ type SeriesKey = 'temperature' | 'model' | 'precipitation' | 'band' | 'wind'
 /* Y-axis gutters. The same widths feed the pointer→time mapping, so a wheel
    notch zooms around the cursor instead of around the axis edge. */
 const AXIS_LEFT = 46
+/* One tick every 5 degrees: the domain is a multiple of 5, so steps stay whole. */
+function temperatureTickCount([low, high]: [number, number]): number {
+  return Math.min(7, Math.max(3, Math.round((high - low) / 5) + 1))
+}
 const AXIS_RIGHT_RAIN = 48
 
 interface HistoryChartProps {
@@ -323,6 +327,7 @@ export function HistoryChart({
                     key="value"
                     yAxisId="value"
                     domain={temperatureDomain}
+                    tickCount={temperatureTickCount(temperatureDomain)}
                     width={AXIS_LEFT}
                     tickFormatter={(value: number) => formatMetricTick(value, 'temperature')}
                     label={chartAxisLabel(palette, unitLabel, 'insideLeft')}

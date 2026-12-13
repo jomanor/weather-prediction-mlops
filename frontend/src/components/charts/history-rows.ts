@@ -101,7 +101,9 @@ export function buildHistoryChartData(
     const min = Math.min(...temperatureValues)
     const max = Math.max(...temperatureValues)
     const pad = Math.max((max - min) * 0.15, 1)
-    temperatureDomain = [Math.floor(min - pad), Math.ceil(max + pad)]
+    /* Round out to multiples of 5 so the chart's tickCount can divide the span
+       into whole-degree steps: a [-5, 17] domain drew -5, 1, 7, 17. */
+    temperatureDomain = [Math.floor((min - pad) / 5) * 5, Math.ceil((max + pad) / 5) * 5]
   }
 
   const precipitationMax = Math.max(1, ...sorted.map((row) => row.precipitation ?? 0)) * 1.2
