@@ -111,39 +111,82 @@ def _matches(document: dict, query: dict) -> bool:
     return True
 
 
-def _group_key(spec, document: dict):
-    """Resolve a ``$group`` ``_id`` (``"$field"`` or ``{"f": "$path"}``)."""
+def _resolve(expression, document: dict):
+    """Evaluate the small expression subset the repo's pipelines use."""
+    if isinstance(expression, str) and expression.startswith("$"):
+        return document.get(expression[1:])
+    if isinstance(expression, dict):
+        if "$cond" in expression:
+            condition, then, otherwise = expression["$cond"]
+            return (
+                _resolve(then, document)
+                if _resolve(condition, document)
+                else _resolve(otherwise, document)
+            )
+        if "$ne" in expression:
+            left, right = expression["$ne"]
+            return _resolve(left, document) != _resolve(right, document)
+        raise AssertionError(f"FakeMongoCollection: unsupported expression {expression}")
+    return expression
+
+
+def _group_id_value(spec, document: dict):
     if isinstance(spec, str) and spec.startswith("$"):
         return document.get(spec[1:])
     if isinstance(spec, dict):
-        return tuple(
-            (
-                key,
-                (
-                    document.get(value[1:])
-                    if isinstance(value, str) and value.startswith("$")
-                    else value
-                ),
-            )
+        return {
+            key: _resolve(value, document) if isinstance(value, str) else value
             for key, value in spec.items()
-        )
+        }
     return spec
 
 
+def _group_key(spec, document: dict):
+    value = _group_id_value(spec, document)
+    return tuple(sorted(value.items())) if isinstance(value, dict) else value
+
+
 def _group(documents: list[dict], spec: dict) -> list[dict]:
-    """Minimal ``$group`` supporting ``$first`` (enough for the repo pipelines)."""
+    """``$group`` with ``$first``, ``$avg``, ``$sum`` and ``$cond``/``$ne``.
+
+    That is exactly what the repositories' pipelines use; anything else raises so
+    a new pipeline cannot pass here while failing against a real server.
+    """
     groups: dict = {}
     order: list = []
+    state: dict = {}
     for document in documents:
         key = _group_key(spec.get("_id"), document)
         if key not in groups:
-            groups[key] = {"_id": key}
+            groups[key] = {"_id": _group_id_value(spec.get("_id"), document)}
+            state[key] = {}
             order.append(key)
         for name, accumulator in spec.items():
             if name == "_id":
                 continue
-            if isinstance(accumulator, dict) and "$first" in accumulator:
-                groups[key].setdefault(name, document)
+            if not isinstance(accumulator, dict):
+                raise AssertionError(f"FakeMongoCollection: unsupported accumulator {accumulator}")
+            bucket = state[key].setdefault(name, {})
+            if "$first" in accumulator:
+                bucket.setdefault("value", document)
+            elif "$avg" in accumulator:
+                value = _resolve(accumulator["$avg"], document)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    bucket.setdefault("values", []).append(value)
+            elif "$sum" in accumulator:
+                bucket["sum"] = bucket.get("sum", 0) + _resolve(accumulator["$sum"], document)
+            else:
+                raise AssertionError(f"FakeMongoCollection: unsupported accumulator {accumulator}")
+
+    for key in order:
+        for name, bucket in state[key].items():
+            if "value" in bucket:
+                groups[key][name] = bucket["value"]
+            elif "values" in bucket:
+                values = bucket["values"]
+                groups[key][name] = sum(values) / len(values) if values else None
+            else:
+                groups[key][name] = bucket.get("sum", 0)
     return [groups[key] for key in order]
 
 

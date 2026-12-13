@@ -121,6 +121,17 @@ output; every item below has its before/after.
 | Free-tier cold start | the first request after Render's sleep can take ~30 s and looked like a hung page | `LoadingBlock` adds one line after 6 s (warm p95 is < 2 s) |
 | Quality meter | `/sistema?tab=calidad` printed **"Cobertura nacional 118,9 %"**: live ingest writes at :45 and the backfill at :00, both inside one hour, and `observed_hours` counted documents (60 in a 48 h window) | `weather_repo._city_quality` buckets by hour (the newest sample inside the hour wins, which is also the dedupe) and keeps the real latest timestamp for `age_hours`; live payload is 168/168 per city after the Render deploy |
 
+**Operator items this tranche surfaced (user-side, not fixable in the repo).**
+
+- The Netlify **"Powered by Netlify" badge** is fixed bottom-right on phones and overlaps the fourth
+  bottom-nav item (`Panel`) on `meteoml.netlify.app`. It is injected by the host, not by the app; it can
+  be removed in the Netlify site settings when the plan allows it.
+- `GET /api/analytics/diurnal` measures **2.6–3.4 s warm** on the free instance (20 KB of JSON, 14
+  cities x 24 h over the 90-day window). It is `cached()` for 300 s and is the endpoint that delays the
+  station climate dialog. A single `$group` pipeline would return the same 336 cells without pulling
+  ~30k rows into the API process; not done because the test fakes' `$group` only supports `$first`
+  (extend `backend/tests/fakes.py` before changing it).
+
 ## Traps that cost time (append-only)
 
 - **Bare `pytest` at the repo root does not work** and `testpaths` does not fix it: both suites are

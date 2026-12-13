@@ -370,9 +370,15 @@ async def test_diurnal_covers_the_registry_not_the_seed_list():
 
     assert sorted({cell.city for cell in result.cells}) == ["Barcelona", "Madrid"]
     assert len(result.cells) == 2 * 24
-    # The registry is read once per aggregate, then queried once per station.
+    # The registry is read once; the table is then read with ONE aggregation
+    # (a cursor per city pulled ~30k rows and measured 2.6-3.4 s on the free tier).
     assert registry.find_calls == [({}, {"name": 1})]
-    assert [call[0]["city"] for call in features.find_calls] == ["Barcelona", "Madrid"]
+    assert features.find_calls == []
+    (aggregate,) = features.aggregate_calls
+    assert aggregate["allowDiskUse"] is True
+    match, group = aggregate["pipeline"]
+    assert match["$match"]["city"]["$in"] == ["Barcelona", "Madrid"]
+    assert group["$group"]["_id"] == {"city": "$city", "hour": "$hour"}
 
 
 async def test_station_deleted_from_the_registry_stops_being_reported():

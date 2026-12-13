@@ -15,7 +15,6 @@ happens here, at the boundary, and nowhere else.
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime, timedelta
 from typing import Any, Iterable
 
@@ -108,33 +107,53 @@ class AnalyticsRepository:
         return WindRoseResponse(city=city, days=days, generated_at=now, sectors=sectors)
 
     async def diurnal(self, days: int, now: datetime) -> DiurnalResponse:
-        """Every registry station x local hour 0..23, mean temperature per cell."""
+        """Every registry station x local hour 0..23, mean temperature per cell.
+
+        One aggregation, not one cursor per city: the 90-day window holds ~30k
+        feature rows, and pulling them into the API process measured 2.6-3.4 s
+        (warm) on the free instance for 336 cells — over the 2 s SLO. The
+        pipeline matches the registry's stations (the ``{city:1,timestamp:-1}``
+        index still serves each range) and groups by ``(city, hour)``: ~336
+        groups, ~20 kB. The hour is the stored local hour, never a UTC one.
+        """
         cities = await registry_names(self._db)
         start = now - timedelta(days=days)
-        per_city = await asyncio.gather(
-            *(
-                self._read_features(city, ["temperature", "hour"], start=start, end=now)
-                for city in cities
-            )
-        )
+        pipeline = [
+            {
+                "$match": {
+                    "city": {"$in": list(cities)},
+                    "timestamp": {"$gte": start, "$lte": now},
+                }
+            },
+            {
+                "$group": {
+                    "_id": {"city": "$city", "hour": "$hour"},
+                    "tmean": {"$avg": "$temperature"},
+                    # `n` counts the non-null temperatures the mean was built on.
+                    "n": {"$sum": {"$cond": [{"$ne": ["$temperature", None]}, 1, 0]}},
+                }
+            },
+        ]
+        grouped: dict[tuple[str, int], dict] = {}
+        cursor = self._features.aggregate(pipeline, allowDiskUse=True)
+        async for group in cursor:
+            key = group.get("_id") or {}
+            city = key.get("city")
+            hour = to_int(key.get("hour"))
+            if city is None or hour is None:
+                continue
+            grouped[(city, hour)] = group
 
         cells: list[DiurnalCell] = []
-        for city, rows in zip(cities, per_city):
-            by_hour: dict[int, list[float]] = {}
-            for doc in rows:
-                hour = to_int(doc.get("hour"))
-                temperature = to_float(doc.get("temperature"))
-                if hour is None or temperature is None:
-                    continue
-                by_hour.setdefault(hour, []).append(temperature)
+        for city in cities:
             for hour in range(24):
-                temperatures = by_hour.get(hour)
+                group = grouped.get((city, hour))
                 cells.append(
                     DiurnalCell(
                         city=city,
                         hour=hour,
-                        tmean=_mean(temperatures) if temperatures else None,
-                        n=len(temperatures) if temperatures else 0,
+                        tmean=to_float(group.get("tmean")) if group else None,
+                        n=int(group.get("n") or 0) if group else 0,
                     )
                 )
         return DiurnalResponse(days=days, generated_at=now, cells=cells)
