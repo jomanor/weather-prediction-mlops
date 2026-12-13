@@ -105,6 +105,55 @@ describe('design tokens', () => {
   })
 })
 
+/** WCAG 2.1 relative luminance and contrast ratio for two `#rrggbb` colours. */
+function luminance(hex: string): number {
+  const channels = [1, 3, 5].map((offset) => {
+    const value = parseInt(hex.slice(offset, offset + 2), 16) / 255
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+}
+
+function contrast(a: string, b: string): number {
+  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x)
+  return (light + 0.05) / (dark + 0.05)
+}
+
+describe('text contrast', () => {
+  /* Finding 18: `--fg-3` was #848f9f in light (3.28:1 on the panel, 3.05 on
+     the page) and #66707c in dark (3.63 / 3.43). It is the colour of every
+     small muted label, hint and chart tick, so those were unreadable in both
+     themes. The token is the single source, so the guard lives here. */
+  const css = readFileSync(CSS_PATH, 'utf8')
+  const hexVars = (selector: string) => {
+    const block = css.split(selector)[1]?.slice(0, css.split(selector)[1]?.indexOf('}')) ?? ''
+    return new Map(
+      [...block.matchAll(/(--[a-z0-9-]+):\s*(#[0-9a-f]{6})\b/gi)].map(([, name, hex]) => [
+        name,
+        hex.toLowerCase(),
+      ]),
+    )
+  }
+
+  it('keeps body and muted text at 4.5:1 on every surface, in both themes', () => {
+    for (const theme of [':root {', '.dark {']) {
+      const vars = hexVars(theme)
+      for (const text of ['--fg', '--fg-2', '--fg-3']) {
+        for (const surface of ['--bg', '--panel', '--panel-2']) {
+          const colour = vars.get(text)
+          const background = vars.get(surface)
+          expect(colour, `${theme} is missing ${text}`).toBeDefined()
+          expect(background, `${theme} is missing ${surface}`).toBeDefined()
+          expect(
+            Math.round(contrast(colour!, background!) * 100) / 100,
+            `${theme} ${text} (${colour}) on ${surface} (${background})`,
+          ).toBeGreaterThanOrEqual(4.5)
+        }
+      }
+    }
+  })
+})
+
 describe('modal motion (audit 16)', () => {
   /* The station page's climate dialog is the app's first centred modal, so its
      enter animation is pinned here: opacity + a 0.96 scale inside the motion

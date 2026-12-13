@@ -32,7 +32,9 @@
   --line-strong: #b9c1cb;
   --fg: #0f141a;
   --fg-2: #55606f;
-  --fg-3: #848f9f;
+  /* Quiet, but not below 4.5:1: #848f9f measured 3.28 on the panel and 3.05
+     on the page, and it is used for every small muted label. */
+  --fg-3: #626c7a;
 
   --accent: #0b76b8;
   --accent-fg: #ffffff;
@@ -92,7 +94,8 @@
   --line-strong: #3a424e;
   --fg: #e9ecf0;
   --fg-2: #97a1ad;
-  --fg-3: #66707c;
+  /* Same fix in dark: #66707c was 3.63 on the panel and 3.43 on panel-2. */
+  --fg-3: #7c8795;
 
   --accent: #48b7f3;
   --accent-fg: #04222f;
@@ -407,8 +410,13 @@
   }
 }
 
-.maplibregl-canvas {
-  outline: none;
+/* The canvas is focusable: MapLibre binds arrow-key panning to it. It used to
+   have `outline: none`, so tabbing into the map gave no visible focus at all.
+   The ring is inset because the canvas fills `.maplibregl-map`
+   (`overflow: hidden`), which would clip an outside outline. */
+.maplibregl-canvas:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .maplibregl-ctrl-group {
   background: var(--panel) !important;
