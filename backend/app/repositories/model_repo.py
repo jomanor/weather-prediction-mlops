@@ -122,6 +122,8 @@ def model_from_doc(doc: dict[str, Any], *, slim: bool = False) -> ModelInfo | No
             persistence_brier=to_float(raw_metrics.get("persistence_brier")),
             prevalence=to_float(raw_metrics.get("prevalence")),
             coverage=to_float(raw_metrics.get("coverage")),
+            auc_roc=to_float(raw_metrics.get("auc_roc")),
+            auc_pr=to_float(raw_metrics.get("auc_pr")),
         )
 
     split = doc.get("split")

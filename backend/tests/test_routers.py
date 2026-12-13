@@ -364,6 +364,8 @@ async def test_models(client):
         "persistence_brier": None,
         "prevalence": None,
         "coverage": 0.79,
+        "auc_roc": None,
+        "auc_pr": None,
     }
     assert first["split"] == {
         "kind": "temporal",

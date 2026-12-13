@@ -970,6 +970,28 @@
       },
       "ModelMetrics": {
         "properties": {
+          "auc_pr": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auc Pr"
+          },
+          "auc_roc": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auc Roc"
+          },
           "brier": {
             "anyOf": [
               {

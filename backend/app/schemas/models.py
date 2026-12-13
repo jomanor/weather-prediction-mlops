@@ -60,6 +60,11 @@ class ModelMetrics(BaseModel):
     persistence_brier: float | None = None
     prevalence: float | None = None
     coverage: float | None = None
+    #: Rain-only discrimination metrics. ``None`` for regression slots (the
+    #: trainer writes no AUC there) and for registry rows written before the
+    #: trainer persisted them — never invented.
+    auc_roc: float | None = None
+    auc_pr: float | None = None
 
 
 class ModelInfo(BaseModel):

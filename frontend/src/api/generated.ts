@@ -1177,6 +1177,10 @@ export interface components {
         };
         /** ModelMetrics */
         ModelMetrics: {
+            /** Auc Pr */
+            auc_pr?: number | null;
+            /** Auc Roc */
+            auc_roc?: number | null;
             /** Brier */
             brier?: number | null;
             /** Climatology Rmse */

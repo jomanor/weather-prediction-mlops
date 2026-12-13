@@ -538,8 +538,9 @@ type Metrics = { mae: number | null; rmse: number | null; bias: number | null; n
   with against the snapshot (property sets, required-field coverage) for the
   models, predictions, series, cities, quality and benchmark payloads. A field
   the backend makes required and the client does not model fails `tsc`; a rename
-  fails the test. Known drift pinned by that test: `ModelMetrics` has no
-  `auc_roc`/`auc_pr`, so the registry expander's AUC rows are always `—`.
+  fails the test. `ModelMetrics` carries `auc_roc`/`auc_pr` (null on regression
+  slots and on rows written before the trainer persisted them), so the registry
+  expander's AUC rows are `—` only when the document has no value.
 
 ## Station registry (v2.2)
 

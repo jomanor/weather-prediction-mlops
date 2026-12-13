@@ -98,15 +98,13 @@ describe('OpenAPI snapshot ↔ zod contract', () => {
     expect(apiKeys.filter((key) => !zodKeysModelled.includes(key))).toEqual([])
   })
 
-  it('records the metric keys the client models and the payload never carries', () => {
-    /* Known drift, pinned rather than silently tolerated: the honest-metrics
-       block has no AUC columns, so the expander's "AUC ROC"/"AUC PR" rows are
-       always "—". Either the backend starts emitting them or the rows go. */
+  it('models no metric key the payload never carries', () => {
+    /* The reverse direction: a metric the client parses but the API cannot send
+       would paint "—" forever. The AUC columns used to be exactly that; the
+       backend now persists them (null on regression slots), so the set is empty
+       and a field added to the client alone fails here. */
     const apiKeys = Object.keys(component('ModelMetrics').properties ?? {})
-    expect(sorted(zodKeys(registryModelSchema.shape.metrics).filter((key) => !apiKeys.includes(key)))).toEqual([
-      'auc_pr',
-      'auc_roc',
-    ])
+    expect(sorted(zodKeys(registryModelSchema.shape.metrics).filter((key) => !apiKeys.includes(key)))).toEqual([])
   })
 
   it('the quality meter and the series share their row shapes', () => {

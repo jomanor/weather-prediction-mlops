@@ -102,6 +102,21 @@ def test_model_legacy_doc_keeps_skill_reference_null():
     assert model.metrics.skill_reference is None
 
 
+def test_model_legacy_doc_keeps_auc_metrics_null():
+    """Regression slots have no AUC, and rows written before the trainer
+    persisted it must not grow a fabricated value."""
+    model = model_from_doc(
+        {
+            "model_name": "temp_prediction_1h_GradientBoostedTrees",
+            "metrics": {"rmse": 1.44, "mae": 1.12, "r2": 0.91},
+        }
+    )
+
+    assert model is not None and model.metrics is not None
+    assert model.metrics.auc_roc is None
+    assert model.metrics.auc_pr is None
+
+
 def test_model_missing_blocks_stay_none_never_invented():
     model = model_from_doc({"model_name": "rain_prediction_1h_RandomForest"})
 
