@@ -61,27 +61,42 @@ export function LatestPrediction({ predictions, horizon, horizonControl }: Lates
     <Panel flush>
       <PanelHeader
         title="Predicción"
-        subtitle="Última salida del job de inferencia"
+        subtitle={
+          <>
+            Última salida del job de inferencia
+            {latest ? (
+              <>
+                {' · '}
+                <span
+                  className="nums text-fg-3"
+                  title="Antigüedad de la observación de origen"
+                >
+                  {formatAgeHours(latest.source_timestamp)}
+                </span>
+                {isStale ? (
+                  <>
+                    {' · '}
+                    <span
+                      className="text-warn"
+                      title={`Más de ${PREDICTION_STALE_HOURS} h desde el origen`}
+                    >
+                      {staleNote}
+                    </span>
+                  </>
+                ) : null}
+              </>
+            ) : null}
+          </>
+        }
         actions={
           latest ? (
             <>
               {horizonControl}
-              <span
-                className="nums text-badge text-fg-3"
-                title="Antigüedad de la observación de origen"
-              >
-                {formatAgeHours(latest.source_timestamp)}
-              </span>
-              {isStale ? (
-                <span
-                  className="text-label text-warn"
-                  title={`Más de ${PREDICTION_STALE_HOURS} h desde el origen`}
-                >
-                  {staleNote}
-                </span>
-              ) : null}
               {showsFallback ? (
-                <Badge tone="model" title="El horizonte seleccionado no tiene fila; se muestra la más reciente">
+                <Badge
+                  tone="model"
+                  title="El horizonte seleccionado no tiene fila; se muestra la más reciente"
+                >
                   <Cpu className="h-2.5 w-2.5" />
                   +{latest.horizon_hours} h
                 </Badge>
