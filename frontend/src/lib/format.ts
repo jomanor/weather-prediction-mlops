@@ -126,6 +126,23 @@ export function formatDateTimeMs(ms: number, locale = 'es-ES'): string {
   return formatDateTime(new Date(ms).toISOString(), locale)
 }
 
+/**
+ * Compact axis tick: `12/12 12:00`.
+ *
+ * The chart axis has ~330 px on a phone; the long form ("12 dic, 11:00") put two
+ * 78 px labels 68 px apart and they overlapped. Numeric day/month is 12
+ * characters and monospaced, so the ticks stay aligned and readable.
+ */
+export function formatTickDateTimeMs(ms: number, locale = 'es-ES'): string {
+  const formatted = new Intl.DateTimeFormat(locale, {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(new Date(ms))
+  return formatted.replace(',', '')
+}
+
 export function formatRelative(
   iso: string | null | undefined,
   locale = 'es-ES',

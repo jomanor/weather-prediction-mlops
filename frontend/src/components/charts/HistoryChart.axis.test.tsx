@@ -44,6 +44,7 @@ describe('EdgeAwareTick', () => {
         />
       </svg>,
     )
-    expect(container.querySelector('text')?.textContent).toMatch(/dic/)
+    /* Local time: the chart reads in the viewer's zone like every other date. */
+    expect(container.querySelector('text')?.textContent).toMatch(/^\d{2}\/\d{2} \d{2}:\d{2}$/)
   })
 })

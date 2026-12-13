@@ -34,6 +34,7 @@ import {
 } from '@/lib/chart-theme'
 import {
   formatDateTimeMs,
+  formatTickDateTimeMs,
   formatMetric,
   formatMetricTick,
   formatPercent,
@@ -106,7 +107,7 @@ export function EdgeAwareTick({
       fontSize={CHART_TICK_SIZE}
       fontFamily={CHART_FONT}
     >
-      {formatDateTimeMs(payload.value)}
+      {formatTickDateTimeMs(payload.value)}
     </text>
   )
 }
@@ -339,8 +340,8 @@ export function HistoryChart({
               scale="time"
               domain={view}
               allowDataOverflow
-              minTickGap={48}
-              tickFormatter={(value: number) => formatDateTimeMs(value)}
+              minTickGap={72}
+              tickFormatter={(value: number) => formatTickDateTimeMs(value)}
               {...axisProps}
               /* Recharts centres every tick; the rightmost label then ran past
                  the SVG edge and was clipped ("14 dic, 03:…" on a 390 px
