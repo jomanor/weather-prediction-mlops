@@ -102,6 +102,26 @@ jobs:
         run: npm test
       - name: Build
         run: npm run build
+      - name: Guard the first-load payload
+        # `manualChunks` must only name chunks the entry really needs: a named
+        # chunk that only lazy routes import lands as a <link rel="modulepreload">
+        # in dist/index.html, so every visitor downloads it (recharts did: 110 kB
+        # gzip on every page). Keep the entry at its two vendor preloads and out
+        # of the chart/map chunks.
+        run: |
+          if grep -qE 'modulepreload[^>]*assets/(charts|SeriesLegend|maplibre|StationMap)' dist/index.html; then
+            echo "::error title=First-load payload::dist/index.html preloads a lazy chunk; see vite.config.ts manualChunks."
+            exit 1
+          fi
+          count=$(grep -c 'rel="modulepreload"' dist/index.html || true)
+          echo "modulepreloads in index.html: ${count}"
+          test "${count}" -le 2
+          # Size budget for the entry chunk only: the lazy chunks (charts,
+          # maplibre) are allowed to be large.
+          entry=$(ls -S dist/assets/index-*.js | head -1)
+          bytes=$(wc -c < "$entry")
+          echo "entry chunk $(basename "$entry"): ${bytes} bytes"
+          test "${bytes}" -le 320000
       - uses: actions/upload-artifact@v4
         with:
           name: frontend-dist
