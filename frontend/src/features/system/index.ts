@@ -5,10 +5,10 @@ import type { FeatureManifest } from '@/app/nav'
 
 /**
  * Sistema: the MLOps trust surface. Data quality, model registry and the
- * benchmark against AEMET used to be three top-level pages; they are three tabs
- * of one URL (`?tab=`) and the two old paths redirect here. Climate analytics
- * is no longer a tab: it lives in `ClimateViewsDialog` on the station page, so
- * `/analytics` redirects there.
+ * benchmark against AEMET used to be three top-level pages; they are tabs of
+ * one URL (`?tab=`) and the two old paths redirect here. The fourth tab is the
+ * read-only what-if explorer. Climate analytics is no longer a tab: it lives in
+ * `ClimateViewsDialog` on the station page, so `/analytics` redirects there.
  */
 const load = () =>
   import('@/features/system/SystemPage').then((module) => ({ default: module.SystemPage }))

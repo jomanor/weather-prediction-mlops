@@ -20,6 +20,9 @@ vi.mock('@/features/system/components/ModelsPanel', () => ({
 vi.mock('@/features/system/components/BenchmarkPanel', () => ({
   BenchmarkPanel: () => <p>panel benchmark</p>,
 }))
+vi.mock('@/features/system/components/WhatIfPanel', () => ({
+  WhatIfPanel: () => <p>panel simulador</p>,
+}))
 vi.mock('@/api/queries', () => ({
   useCities: () => ({ data: [] }),
 }))
@@ -67,16 +70,27 @@ describe('SystemPage tabs', () => {
     await userEvent.click(screen.getByRole('radio', { name: 'Benchmark' }))
     expect(screen.getByText('panel benchmark')).toBeInTheDocument()
     expect(screen.getByTestId('location')).toHaveTextContent('/sistema?tab=benchmark')
+
+    await userEvent.click(screen.getByRole('radio', { name: 'Qué pasaría' }))
+    expect(screen.getByText('panel simulador')).toBeInTheDocument()
+    expect(screen.getByTestId('location')).toHaveTextContent('/sistema?tab=simulador')
   })
 
-  it('offers three tabs and no Analítica (deleted, audit 16)', () => {
+  it('offers four tabs and no Analítica (deleted, audit 16)', () => {
     renderSystem()
     expect(screen.getAllByRole('radio').map((radio) => radio.textContent)).toEqual([
       'Calidad',
       'Modelos',
       'Benchmark',
+      'Qué pasaría',
     ])
     expect(screen.queryByRole('radio', { name: 'Analítica' })).toBeNull()
+  })
+
+  it('opens the read-only what-if explorer from its URL', () => {
+    renderSystem('/sistema?tab=simulador')
+    expect(screen.getByText('panel simulador')).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Qué pasaría' })).toBeChecked()
   })
 
   it('falls back to Calidad for an unknown tab', () => {

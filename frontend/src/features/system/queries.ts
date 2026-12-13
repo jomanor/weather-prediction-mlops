@@ -17,6 +17,16 @@ export const useModels = () =>
     staleTime: FRESHNESS.pipeline,
   })
 
+/**
+ * The same registry with its stored slice diagnostics (`by_city`,
+ * `by_hour_of_day`). Only the read-only what-if explorer needs the slices; the
+ * list view keeps the slim payload. Separate cache key, same freshness window.
+ */
+export const useModelsFull = () =>
+  useApiQuery([...queryKeys.models, 'full'], '/models', modelsResponseSchema, {
+    staleTime: FRESHNESS.pipeline,
+  })
+
 /** Per-city observed/model/AEMET series and metrics. */
 export const useBenchmark = (city: string, hours = 24) =>
   useApiQuery(
