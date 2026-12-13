@@ -9,7 +9,23 @@ const OPTIONS = [
   { value: 48, label: '48 h' },
 ]
 
+const ICON_OPTIONS = [
+  { value: 'light' as const, label: <span aria-hidden>☀</span>, title: 'Tema claro' },
+  { value: 'dark' as const, label: <span aria-hidden>☾</span>, title: 'Tema oscuro' },
+]
+
 describe('Segmented', () => {
+  it('names icon-only options from their title', () => {
+    render(<Segmented value="light" onChange={() => {}} options={ICON_OPTIONS} label="Tema" />)
+    /* Without aria-label the radios announced only "radio" (found by an a11y sweep
+       of the live site, 2026-12-13). */
+    expect(screen.getByRole('radio', { name: 'Tema claro' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
+    expect(screen.getByRole('radio', { name: 'Tema oscuro' })).toBeInTheDocument()
+  })
+
   it('marks the active option as checked', () => {
     render(<Segmented value={24} onChange={() => {}} options={OPTIONS} label="Rango" />)
     expect(screen.getByRole('radio', { name: '24 h' })).toHaveAttribute('aria-checked', 'true')

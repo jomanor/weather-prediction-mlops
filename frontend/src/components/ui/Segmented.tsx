@@ -74,6 +74,9 @@ export function Segmented<T extends string | number>({
             role="radio"
             aria-checked={active}
             tabIndex={index === selectedIndex ? 0 : -1}
+            /* An icon-only option has no text content: `title` is a tooltip, not
+               an accessible name, so the radio was announced as just "radio". */
+            aria-label={option.title}
             title={option.title}
             onClick={() => onChange(option.value)}
             onKeyDown={(event) => onKeyDown(event, index)}
