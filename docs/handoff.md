@@ -82,8 +82,20 @@ down from **52m32s**.
 | Train | 36m45s | **12m02s**, and the forest was 138 s of each horizon's ~2m20s; `max_features="sqrt"` (sklearn's classifier default; a regression forest otherwise scans all 60 features per split) took the local 5-horizon train from 3m21s to **1m14s** |
 | Prune + summaries + inference | 45 s | 49 s |
 
-`job=all` is expected around 7-8 minutes after the two fixes above; the step timestamps above are the
-canonical recipe (`gh api repos/.../actions/jobs/<job_id> -q '.steps[]|"..."'`).
+**Final measurement, run `49056507514`** (`job=all`, after the 72 h window and the sqrt forest):
+**6m24s** end to end, **8.2× faster than the 52m32s Batch-E run**.
+
+| Step | Batch E | Now |
+| --- | --- | --- |
+| install + ingest | 26 s | 19 s |
+| backfill | 7m36s | **41 s** |
+| feature engineering | 7m14s | **19 s** (incremental: 1 190 rows written instead of 65 748) |
+| train | 36m45s | **4m06s** |
+| prune + summaries | 45 s | ~16 s |
+| inference | 4 s | 36 s (reads ten joblib artifacts from GridFS; the feature read was then a 65k-row scan and is now one index-backed `find_one` per city — 30 254 docs / 68 ms vs 14 docs / 5 ms locally) |
+
+The step timestamps are the canonical recipe:
+`gh api repos/.../actions/jobs/<job_id> -q '.steps[]|"\(.number) \(.name): \(.started_at) -> \(.completed_at)"'`.
 
 ## Traps that cost time (append-only)
 
