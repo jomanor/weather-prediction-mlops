@@ -52,6 +52,10 @@ class ModelMetrics(BaseModel):
     persistence_rmse: float | None = None
     climatology_rmse: float | None = None
     skill_score: float | None = None
+    #: Denominator ``skill_score`` was computed against (``persistence_rmse`` /
+    #: ``climatology_brier``). ``None`` on registry rows written before the
+    #: field existed: the UI must not assume a reference for those.
+    skill_reference: str | None = None
     brier: float | None = None
     persistence_brier: float | None = None
     prevalence: float | None = None

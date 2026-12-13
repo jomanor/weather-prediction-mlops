@@ -329,13 +329,21 @@ def _climatology_brier(prevalence):
     return float(prevalence) * (1.0 - float(prevalence))
 
 
-def _skill_score(model_score, baseline_score):
-    """1 - model/baseline; None when the baseline is 0, missing, or NaN."""
+def _skill_score(model_score, baseline_score, reference):
+    """``(1 - model/baseline, reference)``; the score is None when the baseline
+    is 0, missing, or NaN.
+
+    The caller passes the name of the forecast that *is* the denominator and
+    gets it back paired with the score, so the registry cannot store a
+    ``skill_reference`` the number was not actually computed against. Every
+    target has exactly one reference: ``persistence_rmse`` for temperature and
+    humidity, ``climatology_brier`` for rain (see :func:`_climatology_brier`).
+    """
     if baseline_score is None or baseline_score == 0.0:
-        return None
+        return None, reference
     if isinstance(baseline_score, float) and math.isnan(baseline_score):
-        return None
-    return 1.0 - model_score / baseline_score
+        return None, reference
+    return 1.0 - model_score / baseline_score, reference
 
 
 def _interval_offsets(residuals, level=0.8):
@@ -928,7 +936,7 @@ def train_temperature_prediction_model(df, train_df, val_df, test_df, horizon=1)
     # --- honest metrics on the temporal test split (all on ``test_scored``) ---
     persistence_rmse = _persistence_rmse(test_scored, target_col)
     climatology_rmse = _climatology_rmse(train_df, test_scored, target_col)
-    skill_score = _skill_score(test_rmse, persistence_rmse)
+    skill_score, skill_reference = _skill_score(test_rmse, persistence_rmse, "persistence_rmse")
 
     residuals = pd.Series(y_test - predictions)
     interval = _interval_offsets(residuals, level=0.8)
@@ -951,6 +959,7 @@ def train_temperature_prediction_model(df, train_df, val_df, test_df, horizon=1)
             "persistence_rmse": persistence_rmse,
             "climatology_rmse": climatology_rmse,
             "skill_score": skill_score,
+            "skill_reference": skill_reference,
             "coverage": interval["coverage"],
             "n_test": int(len(test_scored)),
         },
@@ -997,7 +1006,9 @@ def train_rain_prediction_model(df, train_df, val_df, test_df, horizon=1):
     prevalence = _prevalence(test_scored, target_col)
     # A proper score is compared with a proper reference forecast: the base
     # rate. ``persistence_brier`` is reported below but does not set the skill.
-    skill_score = _skill_score(brier, _climatology_brier(prevalence))
+    skill_score, skill_reference = _skill_score(
+        brier, _climatology_brier(prevalence), "climatology_brier"
+    )
 
     diagnostics = build_diagnostics(train_df, test_scored, target_col, "rain")
 
@@ -1012,6 +1023,7 @@ def train_rain_prediction_model(df, train_df, val_df, test_df, horizon=1):
             "persistence_brier": persistence_brier,
             "prevalence": prevalence,
             "skill_score": skill_score,
+            "skill_reference": skill_reference,
             "n_test": int(len(test_scored)),
         },
         params,

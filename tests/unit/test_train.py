@@ -290,13 +290,18 @@ class TestRainBaselines:
 
 class TestSkillScore:
     def test_skill_score(self):
-        assert train._skill_score(1.0, 2.0) == pytest.approx(0.5)
+        score, reference = train._skill_score(1.0, 2.0, "persistence_rmse")
+        assert score == pytest.approx(0.5)
+        assert reference == "persistence_rmse"
 
     def test_undefined_when_baseline_zero(self):
-        assert train._skill_score(1.0, 0.0) is None
+        score, reference = train._skill_score(1.0, 0.0, "persistence_rmse")
+        assert score is None
+        assert reference == "persistence_rmse"
 
     def test_undefined_when_baseline_nan(self):
-        assert train._skill_score(1.0, float("nan")) is None
+        score, _reference = train._skill_score(1.0, float("nan"), "climatology_brier")
+        assert score is None
 
 
 class TestIntervalOffsets:
@@ -630,9 +635,11 @@ class TestTrainersEndToEnd:
             "persistence_rmse",
             "climatology_rmse",
             "skill_score",
+            "skill_reference",
             "coverage",
             "n_test",
         }
+        assert metrics["skill_reference"] == "persistence_rmse"
         assert metrics["n_test"] == len(test_df)
         # The held-out split is the future of the frame; predictions must be finite.
         assert np.isfinite(model.predict(test_df[features])).all()
@@ -682,6 +689,9 @@ class TestRainSkillDefinition:
         assert metrics["skill_score"] == pytest.approx(
             1.0 - metrics["brier"] / (prevalence * (1.0 - prevalence))
         )
+        # The stored string says which denominator the number used, so a reader
+        # of the registry alone cannot mistake it for a persistence score.
+        assert metrics["skill_reference"] == "climatology_brier"
 
 
 # ---------------------------------------------------------------------------
