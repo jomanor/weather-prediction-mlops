@@ -206,6 +206,9 @@ export function StationPage() {
                     predictions={run}
                     palette={palette}
                     variable={variable}
+                    /* A phone keeps the compact plot; a desktop viewport has
+                       ~270 px of unused space below this card at 1440x900. */
+                    height="clamp(240px, 38vh, 440px)"
                     intervalLevel={intervalLevel}
                     onReset={resetWindow}
                   />

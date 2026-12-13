@@ -99,6 +99,23 @@ export function buildHistoryChartData(
 
   const sorted = [...rows.values()].sort((a, b) => a.ts - b.ts)
 
+  /*
+   * A forecast bucket with a gap on both sides draws nothing but a dot: the
+   * line has no neighbour to connect to, so Recharts emits a zero-length
+   * subpath (`M x,y Z`) that renders as a stray point between the observation
+   * and the model curve. Drop interior isolated points; the ends of a run stay,
+   * because a line that starts or stops is meaningful.
+   */
+  for (const key of ['model', 'band_base', 'band_size'] as const) {
+    for (let index = 1; index < sorted.length - 1; index += 1) {
+      const previous = sorted[index - 1][key]
+      const next = sorted[index + 1][key]
+      if (sorted[index][key] !== null && previous === null && next === null) {
+        sorted[index][key] = null
+      }
+    }
+  }
+
   const temperatureValues = sorted
     .flatMap((row) =>
       row.band_base !== null && row.band_size !== null

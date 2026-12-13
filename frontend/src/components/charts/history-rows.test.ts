@@ -174,6 +174,33 @@ describe('buildHistoryChartData', () => {
     expect(rows[0].band_size).toBeCloseTo(18)
   })
 
+  it('drops an interior forecast point that has a gap on both sides', () => {
+    /* One run, horizons 1 and 6: the 1 h target lands one hour before the 6 h
+       target and is drawn alone, which rendered as a stray dot instead of a
+       line. It carries no readable information, so it is cleared. */
+    const { rows } = buildHistoryChartData(
+      /* Observations on either side of the 1 h target make it an *interior*
+         point: without them it would be the start of the run and stay. */
+      [point('2026-09-25T08:00:00Z', 20), point('2026-09-25T11:00:00Z', 22)],
+      [
+        prediction({
+          source_timestamp: '2026-09-25T09:00:00Z',
+          horizon_hours: 1,
+          prediction_timestamp: '2026-09-25T09:05:00Z',
+          predicted_temperature: 21,
+        }),
+        prediction({
+          source_timestamp: '2026-09-25T09:00:00Z',
+          horizon_hours: 6,
+          prediction_timestamp: '2026-09-25T09:05:00Z',
+          predicted_temperature: 24,
+        }),
+      ],
+      'metric',
+    )
+    expect(rows.map((row) => row.model)).toEqual([null, null, null, 24])
+  })
+
   it('sorts the merged timeline ascending (oldest first)', () => {
     const { rows } = buildHistoryChartData(
       [point('2026-09-25T12:00:00Z', 23), point('2026-09-25T10:00:00Z', 21)],

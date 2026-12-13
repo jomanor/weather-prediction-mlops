@@ -37,7 +37,7 @@ interface HistoryChartProps {
   points: WeatherPoint[]
   /** Model predictions; temperature intervals draw the uncertainty band. */
   predictions?: Prediction[]
-  height?: number
+  height?: number | string
   palette: ChartPalette
   /** Selected observed variable; `temperature` also overlays precipitation. */
   variable?: HistoryVariable

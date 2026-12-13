@@ -89,7 +89,9 @@ interface TimeSeriesChartProps {
   axes: TimeSeriesAxis[]
   /** Legend order; fills are drawn under bars, bars under lines. */
   series: TimeSeriesSeries[]
-  height?: number
+  /** Plot height: a pixel number, or a CSS length such as `clamp(240px, 38vh, 440px)`
+   * so a tall viewport is not left with dead space below the card. */
+  height?: number | string
   /** Visibility resets when this changes (e.g. the selected station variable). */
   seriesKey?: string
   tooltip: TimeSeriesTooltip
