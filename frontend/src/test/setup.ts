@@ -80,10 +80,12 @@ function installStorage(key: 'localStorage' | 'sessionStorage'): void {
 installStorage('localStorage')
 installStorage('sessionStorage')
 
-// jsdom has no matchMedia; the preferences provider relies on it.
+// jsdom has no matchMedia; the preferences provider relies on it. Width
+// queries resolve wide: the table tests assert the desktop column set, and
+// `useTableColumns` falls back to the same set when a query is unsupported.
 if (!window.matchMedia) {
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-    matches: false,
+    matches: /min-width/.test(query),
     media: query,
     onchange: null,
     addEventListener: vi.fn(),

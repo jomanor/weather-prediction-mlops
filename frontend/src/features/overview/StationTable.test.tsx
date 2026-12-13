@@ -125,12 +125,13 @@ describe('StationTable data age and sorting', () => {
 
   it('sorts by temperature', async () => {
     renderRows()
-    const before = screen.getAllByRole('row').slice(1).map((row) => row.textContent)
-    expect(before[0]).toContain('Madrid')
+    /* Data rows carry the station link; the header and filter rows do not. */
+    const dataRows = () =>
+      screen.getAllByRole('row').filter((row) => row.querySelector('a') !== null)
+    expect(dataRows()[0].textContent).toContain('Madrid')
 
     await userEvent.click(screen.getByRole('button', { name: /Temp/ }))
 
-    const after = screen.getAllByRole('row').slice(1).map((row) => row.textContent)
-    expect(after[0]).toContain('Sevilla')
+    expect(dataRows()[0].textContent).toContain('Sevilla')
   })
 })

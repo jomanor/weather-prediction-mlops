@@ -1,11 +1,15 @@
 import { Boxes, ChevronDown, ChevronRight } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
 
+import type { ModelDiagnostics, RegistryModel } from '@/api/schemas'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { EmptyState, ErrorState, TableSkeleton } from '@/components/ui/Feedback'
 import { Panel, PanelHeader } from '@/components/ui/Panel'
+import { TableColumnsMenu, TableFilterRow } from '@/components/ui/TableControls'
 import { useModels } from '@/features/system/queries'
+import { useTableColumns } from '@/hooks/useTableColumns'
+import { cn } from '@/lib/cn'
 import { driftLabel, driftTone, maxDriftPsi } from '@/lib/models'
 import {
   formatDateTime,
@@ -15,7 +19,7 @@ import {
   isNum,
   PRECISION,
 } from '@/lib/format'
-import type { ModelDiagnostics } from '@/api/schemas'
+import { filterRows, type ColumnSpec, type TableColumn } from '@/lib/table-columns'
 
 type SkillTone = 'ok' | 'warn' | 'bad' | 'neutral'
 
@@ -101,6 +105,125 @@ function DriftBadge({ diagnostics }: { diagnostics: ModelDiagnostics }) {
   )
 }
 
+function skillText(model: RegistryModel): string {
+  return formatNumber(model.metrics.skill_score ?? null, PRECISION.skill)
+}
+
+function coverageText(model: RegistryModel): string {
+  const { coverage, level } = { coverage: model.metrics.coverage, level: model.interval?.level }
+  const value = isNum(coverage) ? formatPercent(coverage * 100, PRECISION.percent) : '—'
+  return isNum(level) ? `${value} n${formatPercent(level * 100, PRECISION.percent)}` : value
+}
+
+/**
+ * The registry's fields, in their default order. The user may hide, reorder and
+ * resize any of them (UI-06); the expander column stays fixed because it is the
+ * row's one control, not a field.
+ *
+ * Defaults fit a 390 px phone with Modelo, Skill and Estado visible; the rest
+ * appear from `sm` up, which is the set the table used to hard-code.
+ */
+const MODEL_COLUMNS: readonly ColumnSpec<RegistryModel>[] = [
+  {
+    id: 'model',
+    label: 'Modelo',
+    width: 124,
+    min: 96,
+    value: (model) => `${model.name} ${modelAlgorithm(model.name)} ${model.version}`,
+  },
+  {
+    id: 'target',
+    label: 'Objetivo',
+    width: 88,
+    wideOnly: true,
+    value: (model) => model.target,
+  },
+  {
+    id: 'horizon',
+    label: 'Horizonte',
+    width: 88,
+    wideOnly: true,
+    align: 'right',
+    value: (model) => `+${model.horizon_hours} h`,
+  },
+  {
+    id: 'rmse',
+    label: 'RMSE',
+    width: 64,
+    wideOnly: true,
+    align: 'right',
+    value: (model) => formatNumber(model.metrics.rmse ?? null, PRECISION.error),
+  },
+  {
+    id: 'mae',
+    label: 'MAE',
+    width: 64,
+    wideOnly: true,
+    align: 'right',
+    value: (model) => formatNumber(model.metrics.mae ?? null, PRECISION.error),
+  },
+  {
+    id: 'r2',
+    label: 'R²',
+    width: 64,
+    wideOnly: true,
+    align: 'right',
+    value: (model) => formatNumber(model.metrics.r2 ?? null, PRECISION.skill),
+  },
+  {
+    id: 'skill',
+    label: 'Skill',
+    width: 76,
+    align: 'right',
+    hint:
+      '1 − error del modelo / error de referencia: persistencia en temperatura y humedad, ' +
+      'climatología (Brier) en lluvia',
+    value: skillText,
+  },
+  {
+    id: 'coverage',
+    label: 'Cobertura',
+    width: 88,
+    wideOnly: true,
+    align: 'right',
+    hint:
+      'Fracción de residuos de test dentro del intervalo; n80 es el nivel nominal ' +
+      'del intervalo (80 %)',
+    value: coverageText,
+  },
+  {
+    id: 'drift',
+    label: 'Deriva',
+    width: 80,
+    wideOnly: true,
+    hint: 'PSI de deriva train→test por feature (máximo); <0,1 estable, ≤0,25 aviso, >0,25 deriva',
+    value: (model) => driftLabel(maxDriftPsi(model.diagnostics)) ?? '—',
+  },
+  {
+    id: 'trained',
+    label: 'Entrenado',
+    width: 104,
+    wideOnly: true,
+    value: (model) => formatDateTime(model.created_at),
+  },
+  {
+    id: 'stage',
+    label: 'Estado',
+    width: 92,
+    value: (model) => stageLabel(model.stage),
+  },
+]
+
+/** Tabular figures on every numeric column; the label columns stay proportional. */
+const NUMERIC_COLUMNS: Record<string, true> = {
+  horizon: true,
+  rmse: true,
+  mae: true,
+  r2: true,
+  coverage: true,
+  trained: true,
+}
+
 /**
  * Registry tab: one row per artefact, honest metrics folded into an expander.
  *
@@ -116,7 +239,20 @@ function DriftBadge({ diagnostics }: { diagnostics: ModelDiagnostics }) {
 export function ModelsPanel() {
   const models = useModels()
   const [expanded, setExpanded] = useState<string | null>(null)
+  const toggleExpanded = useCallback(
+    (key: string) => setExpanded((current) => (current === key ? null : key)),
+    [],
+  )
   const ordered = useMemo(() => sortModels(models.data?.models ?? []), [models.data?.models])
+  const table = useTableColumns('modelos', MODEL_COLUMNS)
+  const shown = useMemo(
+    () => filterRows(ordered, table.columns, table.filters),
+    [ordered, table.columns, table.filters],
+  )
+
+  const columns = table.visible
+  const span = columns.length + 1
+  const total = models.data?.count ?? 0
 
   return (
     <div className="space-y-5">
@@ -133,7 +269,23 @@ export function ModelsPanel() {
             subtitle="Producción primero; dentro de cada modelo, el artefacto más reciente"
             actions={
               models.data ? (
-                <span className="nums text-[10px] text-fg-3">{models.data.count} artefactos</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {table.filtersActive ? (
+                    <Button size="sm" variant="ghost" onClick={table.clearFilters}>
+                      Limpiar filtros
+                    </Button>
+                  ) : null}
+                  <TableColumnsMenu
+                    columns={table.columns}
+                    onToggle={table.toggle}
+                    onMove={table.move}
+                    onResize={table.resize}
+                    onReset={table.reset}
+                  />
+                  <span className="nums text-[10px] text-fg-3">
+                    {table.filtersActive ? `${shown.length} de ${total}` : `${total} artefactos`}
+                  </span>
+                </div>
               ) : null
             }
           />
@@ -153,152 +305,63 @@ export function ModelsPanel() {
             />
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-xs">
+              <table className="w-full table-fixed border-collapse text-xs">
+                <colgroup>
+                  <col style={{ width: 32 }} />
+                  {columns.map((column) => (
+                    <col key={column.id} style={{ width: column.width }} />
+                  ))}
+                </colgroup>
                 <thead>
                   <tr className="border-b border-line">
-                    <th className="w-8 px-2 py-2" aria-label="Detalle" />
-                    <th className="label px-2 py-2 text-left font-normal sm:px-4">Modelo</th>
-                    <th className="label hidden px-4 py-2 text-left font-normal sm:table-cell">Objetivo</th>
-                    <th className="label hidden px-4 py-2 text-right font-normal sm:table-cell">Horizonte</th>
-                    <th className="label hidden px-4 py-2 text-right font-normal sm:table-cell">RMSE</th>
-                    <th className="label hidden px-4 py-2 text-right font-normal sm:table-cell">MAE</th>
-                    <th className="label hidden px-4 py-2 text-right font-normal sm:table-cell">R²</th>
-                    <th
-                      className="label px-2 py-2 text-right font-normal sm:px-4"
-                      title="1 − error del modelo / error de referencia: persistencia en temperatura y humedad, climatología (Brier) en lluvia"
-                    >
-                      Skill
-                    </th>
-                    <th
-                      className="label hidden px-4 py-2 text-right font-normal sm:table-cell"
-                      title={
-                        'Fracción de residuos de test dentro del intervalo; n80 es el nivel nominal ' +
-                        'del intervalo (80 %)'
-                      }
-                    >
-                      Cobertura
-                    </th>
-                    <th
-                      className="label hidden px-4 py-2 text-left font-normal sm:table-cell"
-                      title="PSI de deriva train→test por feature (máximo); <0,1 estable, ≤0,25 aviso, >0,25 deriva"
-                    >
-                      Deriva
-                    </th>
-                    <th className="label hidden px-4 py-2 text-left font-normal sm:table-cell">Entrenado</th>
-                    <th className="label px-2 py-2 text-left font-normal sm:px-4">Estado</th>
+                    <th className="px-2 py-2" aria-label="Detalle" />
+                    {columns.map((column) => (
+                      <th
+                        key={column.id}
+                        title={column.hint}
+                        className={cn(
+                          'label px-2 py-2 font-normal sm:px-4',
+                          column.align === 'right' ? 'text-right' : 'text-left',
+                        )}
+                      >
+                        {column.label}
+                      </th>
+                    ))}
                   </tr>
+                  <TableFilterRow
+                    columns={columns}
+                    filters={table.filters}
+                    onChange={table.setFilter}
+                    leading={1}
+                  />
                 </thead>
                 <tbody>
-                  {ordered.map((model) => {
-                    const key = `${model.name}-${model.version}`
-                    const open = expanded === key
-                    const { metrics } = model
-                    return (
-                      <FragmentRow
-                        key={key}
-                        open={open}
-                        onToggle={() => setExpanded(open ? null : key)}
-                        summary={
-                          <>
-                            <td className="px-4 py-2.5">
-                              <div
-                                className="max-w-[7rem] truncate font-medium text-fg sm:hidden"
-                                title={model.name}
-                              >
-                                {modelAlgorithm(model.name)}
-                              </div>
-                              <div
-                                className="hidden font-medium text-fg sm:block"
-                                title={model.name}
-                              >
-                                {model.name}
-                              </div>
-                              <div className="nums text-[10px] text-fg-3">{model.version}</div>
-                              {/* On a phone the horizon/target columns are hidden; keep the
-                                  fact under the name instead of losing it. */}
-                              <div className="text-[10px] text-fg-3 sm:hidden">
-                                {model.target} · +{model.horizon_hours} h
-                              </div>
-                            </td>
-                            <td className="hidden px-4 py-2.5 text-fg-2 sm:table-cell">{model.target}</td>
-                            <td className="nums hidden px-4 py-2.5 text-right text-fg-2 sm:table-cell">
-                              +{model.horizon_hours} h
-                            </td>
-                            <td className="nums hidden px-4 py-2.5 text-right text-fg-2 sm:table-cell">
-                              {formatNumber(metrics.rmse ?? null, PRECISION.error)}
-                            </td>
-                            <td className="nums hidden px-4 py-2.5 text-right text-fg-2 sm:table-cell">
-                              {formatNumber(metrics.mae ?? null, PRECISION.error)}
-                            </td>
-                            <td className="nums hidden px-4 py-2.5 text-right text-fg-2 sm:table-cell">
-                              {formatNumber(metrics.r2 ?? null, PRECISION.skill)}
-                            </td>
-                            <td className="px-2 py-2.5 text-right sm:px-4">
-                              <Badge tone={skillTone(metrics.skill_score)}>
-                                {formatNumber(metrics.skill_score ?? null, PRECISION.skill)}
-                              </Badge>
-                            </td>
-                            <td className="nums hidden px-4 py-2.5 text-right text-fg-2 sm:table-cell">
-                              {formatPercent(
-                                isNum(metrics.coverage) ? metrics.coverage * 100 : null,
-                                PRECISION.percent,
-                              )}
-                              {isNum(model.interval?.level) ? (
-                                <span className="ml-1 text-[10px] text-fg-3">
-                                  {`n${formatPercent(
-                                    (model.interval?.level ?? 0) * 100,
-                                    PRECISION.percent,
-                                  )}`}
-                                </span>
-                              ) : null}
-                            </td>
-                            <td className="hidden px-4 py-2.5 sm:table-cell">
-                              <DriftBadge diagnostics={model.diagnostics} />
-                            </td>
-                            <td className="nums hidden px-4 py-2.5 text-fg-3 sm:table-cell">
-                              {formatDateTime(model.created_at)}
-                            </td>
-                            <td className="px-2 py-2.5 sm:px-4">
-                              <Badge tone={model.stage === 'production' ? 'ok' : 'neutral'}>
-                                {stageLabel(model.stage)}
-                              </Badge>
-                            </td>
-                          </>
-                        }
-                        detail={
-                          <DetailGrid
-                            split={model.split}
-                            interval={model.interval}
-                            commit={model.commit}
-                            rows={[
-                              [
-                                'RMSE persistencia',
-                                formatNumber(metrics.persistence_rmse ?? null, PRECISION.error),
-                              ],
-                              [
-                                'RMSE climatología',
-                                formatNumber(metrics.climatology_rmse ?? null, PRECISION.error),
-                              ],
-                              ['Brier', formatNumber(metrics.brier ?? null, PRECISION.error)],
-                              [
-                                'Brier persistencia',
-                                formatNumber(metrics.persistence_brier ?? null, PRECISION.error),
-                              ],
-                              [
-                                'Prevalencia lluvia',
-                                formatPercent(
-                                  isNum(metrics.prevalence) ? metrics.prevalence * 100 : null,
-                                  PRECISION.probability,
-                                ),
-                              ],
-                              ['AUC ROC', formatNumber(metrics.auc_roc ?? null, PRECISION.skill)],
-                              ['AUC PR', formatNumber(metrics.auc_pr ?? null, PRECISION.skill)],
-                            ]}
-                          />
-                        }
-                      />
-                    )
-                  })}
+                  {shown.map((model) => (
+                    <ModelRow
+                      key={`${model.name}-${model.version}`}
+                      model={model}
+                      columns={columns}
+                      open={expanded === `${model.name}-${model.version}`}
+                      colSpan={span}
+                      wide={table.wide}
+                      showMeta={
+                        !table.wide && !table.isVisible('target') && !table.isVisible('horizon')
+                      }
+                      onToggle={toggleExpanded}
+                    />
+                  ))}
+                  {!shown.length ? (
+                    <tr>
+                      <td colSpan={span} className="px-4 py-6 text-center">
+                        <p className="text-body text-fg-3">
+                          Ningún artefacto coincide con los filtros.
+                        </p>
+                        <Button size="sm" className="mt-2" onClick={table.clearFilters}>
+                          Limpiar filtros
+                        </Button>
+                      </td>
+                    </tr>
+                  ) : null}
                 </tbody>
               </table>
             </div>
@@ -309,14 +372,152 @@ export function ModelsPanel() {
   )
 }
 
+/**
+ * One registry row, memoised: the table has 75 of them, and filtering changes
+ * which rows are shown far more often than it changes a row. With stable props
+ * (the column array only changes on a layout edit) a keystroke re-renders the
+ * visible set once instead of every row.
+ */
+const ModelRow = memo(function ModelRow({
+  model,
+  columns,
+  open,
+  colSpan,
+  wide,
+  showMeta,
+  onToggle,
+}: {
+  model: RegistryModel
+  columns: TableColumn<RegistryModel>[]
+  open: boolean
+  colSpan: number
+  wide: boolean
+  showMeta: boolean
+  onToggle: (key: string) => void
+}) {
+  const key = `${model.name}-${model.version}`
+  return (
+    <FragmentRow
+      open={open}
+      colSpan={colSpan}
+      onToggle={() => onToggle(key)}
+      summary={columns.map((column) => (
+        <td
+          key={column.id}
+          className={cn(
+            'px-2 py-2.5 sm:px-4',
+            column.align === 'right' ? 'text-right' : 'text-left',
+            NUMERIC_COLUMNS[column.id] && 'nums',
+          )}
+        >
+          {modelCell(column.id, model, { wide, showMeta })}
+        </td>
+      ))}
+      detail={
+        <DetailGrid
+          split={model.split}
+          interval={model.interval}
+          commit={model.commit}
+          rows={[
+            [
+              'RMSE persistencia',
+              formatNumber(model.metrics.persistence_rmse ?? null, PRECISION.error),
+            ],
+            [
+              'RMSE climatología',
+              formatNumber(model.metrics.climatology_rmse ?? null, PRECISION.error),
+            ],
+            ['Brier', formatNumber(model.metrics.brier ?? null, PRECISION.error)],
+            [
+              'Brier persistencia',
+              formatNumber(model.metrics.persistence_brier ?? null, PRECISION.error),
+            ],
+            [
+              'Prevalencia lluvia',
+              formatPercent(
+                isNum(model.metrics.prevalence) ? model.metrics.prevalence * 100 : null,
+                PRECISION.probability,
+              ),
+            ],
+            ['AUC ROC', formatNumber(model.metrics.auc_roc ?? null, PRECISION.skill)],
+            ['AUC PR', formatNumber(model.metrics.auc_pr ?? null, PRECISION.skill)],
+          ]}
+        />
+      }
+    />
+  )
+})
+
+/** One cell of the summary row, keyed by the field it shows. */
+function modelCell(
+  id: string,
+  model: RegistryModel,
+  options: { wide: boolean; showMeta: boolean },
+): ReactNode {
+  switch (id) {
+    case 'model':
+      return (
+        <>
+          <div className="truncate font-medium text-fg" title={model.name}>
+            {options.wide ? model.name : modelAlgorithm(model.name)}
+          </div>
+          <div className="nums text-[10px] text-fg-3">{model.version}</div>
+          {/* On a phone the target/horizon columns are off by default; keep the
+              fact under the name rather than losing it, but only while both are
+              hidden (a visible column needs no echo). */}
+          {options.showMeta ? (
+            <div className="truncate text-[10px] text-fg-3">
+              {model.target} · +{model.horizon_hours} h
+            </div>
+          ) : null}
+        </>
+      )
+    case 'target':
+      return <span className="block truncate text-fg-2">{model.target}</span>
+    case 'horizon':
+      return <span className="block truncate text-fg-2">+{model.horizon_hours} h</span>
+    case 'rmse':
+      return formatNumber(model.metrics.rmse ?? null, PRECISION.error)
+    case 'mae':
+      return formatNumber(model.metrics.mae ?? null, PRECISION.error)
+    case 'r2':
+      return formatNumber(model.metrics.r2 ?? null, PRECISION.skill)
+    case 'skill':
+      return <Badge tone={skillTone(model.metrics.skill_score)}>{skillText(model)}</Badge>
+    case 'coverage':
+      return (
+        <span className="block truncate">
+          {isNum(model.metrics.coverage)
+            ? formatPercent(model.metrics.coverage * 100, PRECISION.percent)
+            : '—'}
+          {isNum(model.interval?.level) ? (
+            <span className="ml-1 text-[10px] text-fg-3">
+              {`n${formatPercent((model.interval?.level ?? 0) * 100, PRECISION.percent)}`}
+            </span>
+          ) : null}
+        </span>
+      )
+    case 'drift':
+      return <DriftBadge diagnostics={model.diagnostics} />
+    case 'trained':
+      return <span className="block truncate text-fg-3">{formatDateTime(model.created_at)}</span>
+    case 'stage':
+      return <Badge tone={model.stage === 'production' ? 'ok' : 'neutral'}>{stageLabel(model.stage)}</Badge>
+    default:
+      return null
+  }
+}
+
 /** One model row plus its optional honest-metrics detail row. */
 function FragmentRow({
   open,
+  colSpan,
   onToggle,
   summary,
   detail,
 }: {
   open: boolean
+  colSpan: number
   onToggle: () => void
   summary: ReactNode
   detail: ReactNode
@@ -334,7 +535,11 @@ function FragmentRow({
                desktop table keeps its 20 px box so 75 rows still fit. */
             className="flex h-8 w-8 items-center justify-center rounded border border-line text-fg-3 hover:border-line-strong hover:text-fg md:h-5 md:w-5"
           >
-            {open ? <ChevronDown className="h-3.5 w-3.5 md:h-3 md:w-3" /> : <ChevronRight className="h-3.5 w-3.5 md:h-3 md:w-3" />}
+            {open ? (
+              <ChevronDown className="h-3.5 w-3.5 md:h-3 md:w-3" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 md:h-3 md:w-3" />
+            )}
           </button>
         </td>
         {summary}
@@ -342,7 +547,7 @@ function FragmentRow({
       {open ? (
         <tr className="border-b border-line/60 bg-panel-2/40 last:border-0">
           <td />
-          <td colSpan={11} className="px-4 py-3">
+          <td colSpan={colSpan} className="px-4 py-3">
             {detail}
           </td>
         </tr>

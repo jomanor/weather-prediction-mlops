@@ -131,8 +131,10 @@ describe('BenchmarkPanel national table semantics', () => {
        a single-select grid, so the state is announced. The interaction is
        unchanged — tab to the row, Enter or Space selects. */
     const grid = screen.getByRole('grid', { name: 'MAE por estación' })
-    const rows = within(grid).getAllByRole('row')
-    const body = rows.slice(1)
+    /* The filter row sits in `thead`; body rows are the selectable ones. */
+    const body = within(grid)
+      .getAllByRole('row')
+      .filter((row) => row.hasAttribute('aria-selected'))
 
     expect(body).toHaveLength(1)
     expect(body[0]).toHaveAttribute('aria-selected', 'true')
@@ -163,7 +165,10 @@ const TWO_CITIES = {
 
 function gridRows(): HTMLElement[] {
   const grid = screen.getByRole('grid', { name: 'MAE por estación' })
-  return within(grid).getAllByRole('row').slice(1) as HTMLElement[]
+  /* `thead` also holds the filter row; the selectable rows are the body ones. */
+  return within(grid)
+    .getAllByRole('row')
+    .filter((row) => row.hasAttribute('aria-selected'))
 }
 
 describe('BenchmarkPanel national table selection', () => {

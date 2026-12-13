@@ -2,21 +2,25 @@ import { Info } from 'lucide-react'
 import { useMemo } from 'react'
 
 import { useBenchmarkSummary, useCities } from '@/api/queries'
+import type { BenchmarkSummary } from '@/api/schemas'
 import { usePreferences } from '@/app/preferences'
 import { BenchmarkChart } from '@/components/charts/BenchmarkChart'
 import { ResidualChart } from '@/components/charts/ResidualChart'
 import { EmptyState, ErrorState, LoadingBlock, ChartSkeleton } from '@/components/ui/Feedback'
 import { Panel, PanelHeader } from '@/components/ui/Panel'
+import { TableColumnsMenu, TableFilterRow } from '@/components/ui/TableControls'
 import { Segmented } from '@/components/ui/Segmented'
 import { AemetNotice } from '@/components/benchmark/AemetNotice'
 import { MetricsCompare } from '@/components/benchmark/MetricsCompare'
 import { useBenchmark } from '@/features/system/queries'
 import { useChartWindow } from '@/hooks/useChartSync'
+import { useTableColumns } from '@/hooks/useTableColumns'
 import { resolveCity, useStationSelection } from '@/hooks/useStationSelection'
 import { urlOption, useUrlState, type UrlCodec } from '@/hooks/useUrlState'
 import { aemetCoveredCities, aemetCoveredNames } from '@/lib/aemet-coverage'
 import { cn } from '@/lib/cn'
 import { formatInteger, formatNumber, isNum, PRECISION } from '@/lib/format'
+import { filterRows, type ColumnSpec } from '@/lib/table-columns'
 
 const RANGE_HOURS = [24, 48, 72] as const
 type BenchmarkRange = (typeof RANGE_HOURS)[number]
@@ -26,6 +30,42 @@ const RANGES: ReadonlyArray<{ value: BenchmarkRange; label: string }> = [
   { value: 48, label: '48 h' },
   { value: 72, label: '72 h' },
 ]
+
+type SummaryRow = BenchmarkSummary['cities'][number]
+
+/**
+ * The national table's fields (UI-06: hide, reorder and resize them). `n` is the
+ * model's sample count, as it was before the layout became configurable.
+ */
+const SUMMARY_COLUMNS: readonly ColumnSpec<SummaryRow>[] = [
+  { id: 'city', label: 'Estación', width: 94, min: 72, value: (row) => row.city },
+  {
+    id: 'gbt',
+    label: 'GBT MAE',
+    width: 80,
+    align: 'right',
+    hint: 'Error absoluto medio del modelo GBT, en °C, en la ventana seleccionada',
+    value: (row) => formatNumber(row.model.mae, PRECISION.error),
+  },
+  {
+    id: 'aemet',
+    label: 'AEMET MAE',
+    width: 80,
+    align: 'right',
+    hint: 'Error absoluto medio de AEMET, en °C, en la ventana seleccionada',
+    value: (row) => formatNumber(row.aemet.mae, PRECISION.error),
+  },
+  {
+    id: 'n',
+    label: 'Muestras',
+    width: 72,
+    align: 'right',
+    value: (row) => formatInteger(row.model.n),
+  },
+]
+
+/* Series colours belong to the column, not the cell, so they survive reorder. */
+const SUMMARY_HEADER_TONE: Record<string, string> = { gbt: 'text-model', aemet: 'text-aemet' }
 
 /* URL state: `range` is the benchmark window; the city is shared app-wide. */
 const BENCHMARK_SCHEMA: { range: UrlCodec<BenchmarkRange> } = {
@@ -60,6 +100,7 @@ export function BenchmarkPanel() {
 
   /* Align the benchmark and residual charts on the observed series' time window. */
   const { resetWindow } = useChartWindow(hours, benchmark.data?.series.at(-1)?.timestamp)
+  const summaryTable = useTableColumns('benchmark', SUMMARY_COLUMNS)
 
   const verdict = useMemo(() => {
     const modelMae = benchmark.data?.metrics.model.mae
@@ -87,6 +128,7 @@ export function BenchmarkPanel() {
       ),
     [summary.data, cityList, coveredNames],
   )
+  const summaryShown = filterRows(summaryRows, summaryTable.columns, summaryTable.filters)
 
   return (
     <div className="space-y-5">
@@ -226,6 +268,24 @@ export function BenchmarkPanel() {
           <PanelHeader
             title="Comparativa nacional"
             subtitle="MAE por estación en la ventana seleccionada"
+            actions={
+              summary.data ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {summaryTable.filtersActive ? (
+                    <Button size="sm" variant="ghost" onClick={summaryTable.clearFilters}>
+                      Limpiar filtros
+                    </Button>
+                  ) : null}
+                  <TableColumnsMenu
+                    columns={summaryTable.columns}
+                    onToggle={summaryTable.toggle}
+                    onMove={summaryTable.move}
+                    onResize={summaryTable.resize}
+                    onReset={summaryTable.reset}
+                  />
+                </div>
+              ) : null
+            }
           />
           {summary.isLoading ? (
             <LoadingBlock />
@@ -244,20 +304,37 @@ export function BenchmarkPanel() {
               <table
                 role="grid"
                 aria-label="MAE por estación"
-                className="w-full border-collapse text-xs"
+                className="w-full table-fixed border-collapse text-xs"
               >
+                <colgroup>
+                  {summaryTable.visible.map((column) => (
+                    <col key={column.id} style={{ width: column.width }} />
+                  ))}
+                </colgroup>
                 <thead>
                   <tr className="border-b border-line">
-                    <th className="label px-4 py-2 text-left font-normal">Estación</th>
-                    <th className="label px-4 py-2 text-right font-normal text-model">
-                      GBT MAE
-                    </th>
-                    <th className="label px-4 py-2 text-right font-normal text-aemet">AEMET MAE</th>
-                    <th className="label px-4 py-2 text-right font-normal">Muestras</th>
+                    {summaryTable.visible.map((column) => (
+                      <th
+                        key={column.id}
+                        title={column.hint}
+                        className={cn(
+                          'label px-3 py-2 font-normal sm:px-4',
+                          column.align === 'right' ? 'text-right' : 'text-left',
+                          SUMMARY_HEADER_TONE[column.id],
+                        )}
+                      >
+                        {column.label}
+                      </th>
+                    ))}
                   </tr>
+                  <TableFilterRow
+                    columns={summaryTable.visible}
+                    filters={summaryTable.filters}
+                    onChange={summaryTable.setFilter}
+                  />
                 </thead>
                 <tbody>
-                  {summaryRows.map((row) => {
+                  {summaryShown.map((row) => {
                     const modelBetter =
                       isNum(row.model.mae) && isNum(row.aemet.mae) && row.model.mae < row.aemet.mae
                     const selected = row.city === city
@@ -279,36 +356,77 @@ export function BenchmarkPanel() {
                           selected && 'bg-panel-2',
                         )}
                       >
-                        <td className="whitespace-nowrap px-4 py-2 font-medium text-fg">
-                          {selected ? (
-                            <span aria-hidden className="absolute inset-y-0 left-0 w-0.5 bg-accent" />
-                          ) : null}
-                          {row.city}
-                        </td>
-                        <td
-                          className={cn(
-                            'nums whitespace-nowrap px-4 py-2 text-right',
-                            modelBetter ? 'font-semibold text-fg' : 'text-fg-2',
-                          )}
-                        >
-                          {formatNumber(row.model.mae, PRECISION.error)}
-                        </td>
-                        <td
-                          className={cn(
-                            'nums whitespace-nowrap px-4 py-2 text-right',
-                            !modelBetter && isNum(row.aemet.mae)
-                              ? 'font-semibold text-fg'
-                              : 'text-fg-2',
-                          )}
-                        >
-                          {formatNumber(row.aemet.mae, PRECISION.error)}
-                        </td>
-                        <td className="nums whitespace-nowrap px-4 py-2 text-right text-fg-3">
-                          {formatInteger(row.model.n)}
-                        </td>
+                        {summaryTable.visible.map((column) => {
+                          switch (column.id) {
+                            case 'city':
+                              return (
+                                <td
+                                  key={column.id}
+                                  className="truncate px-3 py-2 font-medium text-fg sm:px-4"
+                                >
+                                  {selected ? (
+                                    <span
+                                      aria-hidden
+                                      className="absolute inset-y-0 left-0 w-0.5 bg-accent"
+                                    />
+                                  ) : null}
+                                  {row.city}
+                                </td>
+                              )
+                            case 'gbt':
+                              return (
+                                <td
+                                  key={column.id}
+                                  className={cn(
+                                    'nums px-3 py-2 text-right sm:px-4',
+                                    modelBetter ? 'font-semibold text-fg' : 'text-fg-2',
+                                  )}
+                                >
+                                  {formatNumber(row.model.mae, PRECISION.error)}
+                                </td>
+                              )
+                            case 'aemet':
+                              return (
+                                <td
+                                  key={column.id}
+                                  className={cn(
+                                    'nums px-3 py-2 text-right sm:px-4',
+                                    !modelBetter && isNum(row.aemet.mae)
+                                      ? 'font-semibold text-fg'
+                                      : 'text-fg-2',
+                                  )}
+                                >
+                                  {formatNumber(row.aemet.mae, PRECISION.error)}
+                                </td>
+                              )
+                            case 'n':
+                              return (
+                                <td
+                                  key={column.id}
+                                  className="nums px-3 py-2 text-right text-fg-3 sm:px-4"
+                                >
+                                  {formatInteger(row.model.n)}
+                                </td>
+                              )
+                            default:
+                              return <td key={column.id} />
+                          }
+                        })}
                       </tr>
                     )
                   })}
+                  {!summaryShown.length ? (
+                    <tr>
+                      <td colSpan={summaryTable.visible.length} className="px-4 py-6 text-center">
+                        <p className="text-body text-fg-3">
+                          Ninguna estación coincide con los filtros.
+                        </p>
+                        <Button size="sm" className="mt-2" onClick={summaryTable.clearFilters}>
+                          Limpiar filtros
+                        </Button>
+                      </td>
+                    </tr>
+                  ) : null}
                 </tbody>
               </table>
             </div>
