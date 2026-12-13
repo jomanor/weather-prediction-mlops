@@ -202,6 +202,9 @@ export const registryModelSchema = z.object({
       persistence_rmse: nullableNumber,
       climatology_rmse: nullableNumber,
       skill_score: nullableNumber,
+      // Which forecast ``skill_score`` is relative to. `null`/absent on rows
+      // written before the field existed — the UI must not assume one.
+      skill_reference: nullableString,
       brier: nullableNumber,
       persistence_brier: nullableNumber,
       prevalence: nullableNumber,

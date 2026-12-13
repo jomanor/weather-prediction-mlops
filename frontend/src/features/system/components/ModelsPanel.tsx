@@ -109,6 +109,35 @@ function skillText(model: RegistryModel): string {
   return formatNumber(model.metrics.skill_score ?? null, PRECISION.skill)
 }
 
+/** How each registry `skill_reference` reads in Spanish; an unknown value is
+ * shown as-is rather than swallowed. */
+const SKILL_REFERENCE_LABELS: Record<string, string> = {
+  persistence_rmse: 'persistencia (RMSE)',
+  climatology_brier: 'climatología (Brier, tasa base)',
+}
+
+/** The reference a row was actually scored against, or neutral wording when the
+ * registry document predates `skill_reference` (never assume climatology). */
+export function skillReferenceLabel(reference: string | null | undefined): string {
+  if (!reference) return 'referencia no registrada'
+  return SKILL_REFERENCE_LABELS[reference] ?? reference
+}
+
+/**
+ * Header copy for the Skill column. It names a reference only while every row
+ * on screen carries the same one; a mixed or all-legacy table gets wording that
+ * points at each row's badge instead of asserting a denominator.
+ */
+export function skillHint(models: readonly RegistryModel[]): string {
+  const base = 'Skill = 1 − error del modelo / error de referencia'
+  const references = models.map((model) => model.metrics.skill_reference ?? null)
+  const first = references[0] ?? null
+  if (first && references.every((reference) => reference === first)) {
+    return `${base}: ${skillReferenceLabel(first)}. Cada fila indica la suya.`
+  }
+  return `${base}. El badge de cada fila indica cuál; «referencia no registrada» si el registro no la guardó.`
+}
+
 function coverageText(model: RegistryModel): string {
   const { coverage, level } = { coverage: model.metrics.coverage, level: model.interval?.level }
   const value = isNum(coverage) ? formatPercent(coverage * 100, PRECISION.percent) : '—'
@@ -175,9 +204,9 @@ const MODEL_COLUMNS: readonly ColumnSpec<RegistryModel>[] = [
     label: 'Skill',
     width: 76,
     align: 'right',
-    hint:
-      '1 − error del modelo / error de referencia: persistencia en temperatura y humedad, ' +
-      'climatología (Brier) en lluvia',
+    /* The reference is per row (it changed for rain in 863f81b, and older rows
+       carry none); the header title is derived from the rows on screen. */
+    hint: 'Skill = 1 − error del modelo / error de referencia',
     value: skillText,
   },
   {
@@ -318,7 +347,7 @@ export function ModelsPanel() {
                     {columns.map((column) => (
                       <th
                         key={column.id}
-                        title={column.hint}
+                        title={column.id === 'skill' ? skillHint(shown) : column.hint}
                         className={cn(
                           'label px-2 py-2 font-normal sm:px-4',
                           column.align === 'right' ? 'text-right' : 'text-left',
@@ -483,7 +512,16 @@ function modelCell(
     case 'r2':
       return formatNumber(model.metrics.r2 ?? null, PRECISION.skill)
     case 'skill':
-      return <Badge tone={skillTone(model.metrics.skill_score)}>{skillText(model)}</Badge>
+      return (
+        <Badge
+          tone={skillTone(model.metrics.skill_score)}
+          title={`Skill = 1 − error del modelo / ${skillReferenceLabel(
+            model.metrics.skill_reference,
+          )}`}
+        >
+          {skillText(model)}
+        </Badge>
+      )
     case 'coverage':
       return (
         <span className="block truncate">

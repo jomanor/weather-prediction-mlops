@@ -141,6 +141,70 @@ describe('ModelsPanel precision', () => {
 })
 
 /**
+ * The reference of `skill_score` is per row: rain moved to the climatological
+ * Brier in 863f81b and older registry rows carry no `skill_reference` at all.
+ * The badge must read the row's own value and say "no registrada" for a legacy
+ * row, never claim climatology for it.
+ */
+describe('ModelsPanel skill reference', () => {
+  beforeEach(() => {
+    mocked.mockReset()
+  })
+
+  it('names each row’s own reference and stays neutral on a legacy row', () => {
+    mockModels([
+      { ...MODEL, name: 'temp_legacy', version: 'v1' },
+      {
+        ...MODEL,
+        name: 'temp_nuevo',
+        version: 'v2',
+        metrics: { ...MODEL.metrics, skill_reference: 'persistence_rmse' },
+      },
+      {
+        ...MODEL,
+        name: 'rain_nuevo',
+        version: 'v3',
+        target: 'rain',
+        metrics: { ...MODEL.metrics, skill_reference: 'climatology_brier' },
+      },
+    ])
+    render(<ModelsPanel />)
+
+    const row = (name: string) => screen.getByText(name).closest('tr') as HTMLElement
+
+    expect(within(row('temp_legacy')).getByTitle(/referencia no registrada/)).toBeInTheDocument()
+    expect(within(row('temp_legacy')).queryByTitle(/climatología|persistencia/)).toBeNull()
+    expect(within(row('temp_nuevo')).getByTitle(/persistencia \(RMSE\)/)).toBeInTheDocument()
+    expect(within(row('rain_nuevo')).getByTitle(/climatología \(Brier/)).toBeInTheDocument()
+    expect(within(row('rain_nuevo')).queryByTitle(/persistencia/)).toBeNull()
+
+    /* The table mixes a legacy row with two definitions, so the header names
+       none of them and defers to each row's badge. */
+    expect(screen.getByRole('columnheader', { name: 'Skill' })).toHaveAttribute(
+      'title',
+      expect.stringContaining('El badge de cada fila indica cuál'),
+    )
+  })
+
+  it('names the shared reference in the header only when every row carries it', () => {
+    mockModels([
+      {
+        ...MODEL,
+        name: 'rain_uniforme',
+        target: 'rain',
+        metrics: { ...MODEL.metrics, skill_reference: 'climatology_brier' },
+      },
+    ])
+    render(<ModelsPanel />)
+
+    expect(screen.getByRole('columnheader', { name: 'Skill' })).toHaveAttribute(
+      'title',
+      expect.stringContaining('climatología (Brier'),
+    )
+  })
+})
+
+/**
  * Finding 15: Calidad and Benchmark never had a refresh button, Modelos did —
  * the same incoherence in the other direction. The registry query is cached and
  * refetched on focus (`src/test/query-defaults.test.ts`), so the button went and
