@@ -113,9 +113,10 @@ describe('HistoryChart range selection', () => {
     const { container } = renderChart()
     const brush = container.querySelector('.recharts-brush')
     const background = brush?.querySelector('rect')
-    /* A 16 px track drawn from --line instead of a 24 px grey block. */
+    /* A 16 px track; the fill is transparent (and `index.css` also neutralises
+       Recharts' grey slab), so nothing but the hairline shows at rest. */
     expect(background).toHaveAttribute('height', '16')
-    expect(background).toHaveAttribute('fill', palette.line)
+    expect(background).toHaveAttribute('fill', 'transparent')
     /* Unzoomed, the selection is the whole track: no accent block. */
     expect(container.querySelector('.recharts-brush-slide')).toHaveAttribute(
       'fill',
