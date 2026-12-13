@@ -59,6 +59,21 @@ failure still exits 1; `HTTPError`/parse errors are not retried.
    deliberately-deferred MVP cuts of the dashboard (drag-and-drop, per-tile span, URL deep links,
    cross-tab sync, export/import).
 
+## 2026-12-13 — pipeline time and first-load optimisations (measured)
+
+Measured with the CI step timestamps of run `49038528425` (the Batch-E `job=all`) and a 30 240-row
+local `mongo:6` copy of the shape (14 cities × 90 days):
+
+| Stage | Before | After | What changed |
+| --- | --- | --- | --- |
+| Train models | 36m45s | ~3m21s locally; CI re-measured below | `HistGradientBoosting{Regressor,Classifier}` instead of sklearn's exact GB (10–100× faster above 10k rows); **one** grid fit per combination scored on the validation split instead of a 2-fold CV whose score nothing read; the forest grid fits with `n_jobs=jobs` inside the estimator (`n_jobs=1` on `GridSearchCV`) — 9.9 s vs 35.8 s for the same 4-combination grid; `HistGradientBoosting` has no `feature_importances_`, so importance is a **sampled permutation importance** (1 shuffle × 30 % of test rows) rather than a fabricated number |
+| Feature engineering | 7m14s | ~500 rows written instead of 30 254 (local: 0.9 s vs 3.4 s) | Incremental rebuild: per-city window `min(newest feature, newest raw) − 36 h`, reading 168 h of context; escalates to a full rebuild when a city has no stored features, the stored data is >72 h old, or a raw row was *written* in the last day for a timestamp older than the window (late repair). Weekly cron `30 3 * * 0` and `full: true` force `--full` (the reset for pandas' ~1e-10 rolling-accumulation drift) |
+| Backfill recent history | 7m36s | bounded retries | 7 of 28 requests timed out at 60 s each. `scripts/provider_http.py` now owns one policy for ingest + backfill: 2 attempts, transport errors only, 30 s (45 s for a historical chunk) |
+| First-load JS | ~240 kB gzip (charts preloaded on every page) | ~134 kB gzip | `manualChunks` named `recharts`, which made Vite emit a `modulepreload` from `index.html` for a library only lazy chart routes use; the map got its own stable `maplibre` chunk (277 kB gzip, still lazy) and is warmed in `requestIdleCallback` so the panel no longer waits for its download after `/map/stations` |
+
+Re-measurement after this tranche: run `gh workflow run ml-pipeline.yml --ref main -f job=all` and copy
+the step timestamps from `gh api repos/.../actions/jobs/<job_id> -q '.steps[]|"..."'`.
+
 ## Traps that cost time (append-only)
 
 - **Bare `pytest` at the repo root does not work** and `testpaths` does not fix it: both suites are
@@ -68,8 +83,12 @@ failure still exits 1; `HTTPError`/parse errors are not retried.
   registry rows are not interchangeable across the Batch-E cutover: old zipped `PipelineModel`s are
   skipped with a warning, and `weather_predictions` stops growing until the new models are trained and
   **promoted**. `docs/model-lifecycle.md` is the contract.
-- **Train is no longer a 90-minute Spark job, but do not assume a duration**: the timeout budget in
-  `ml-pipeline.yml` is inherited from the Spark era until the first `job=all` run is measured.
+- **The feature table is rebuilt incrementally.** A code change that alters a feature formula must be
+  rolled out with `-f full=true` (or wait for the Sunday 03:30 cron), otherwise only the last few days
+  are recomputed. `--full` also resets pandas' rolling-accumulation drift.
+- **`manualChunks` is not free.** Naming a module whose only consumers are lazy routes adds a
+  `modulepreload` to `index.html`: every visitor then downloads it. Check `dist/index.html` after touching
+  `vite.config.ts` — only genuinely entry-level chunks belong there.
 - **`Stored 0/14` in an ingest log means the provider timed out, not bad credentials**; DB auth failures
   surface differently and mention TLS/authentication.
 - **Prove a Render deploy with `/openapi.json`**, not `/api/health/ready` (the latter predates Batch 3

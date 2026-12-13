@@ -23,7 +23,7 @@ MLflow, a local file, a `$GITHUB_STEP_SUMMARY` line — is derived or ephemeral.
 | `model_type`, `target`, `horizon_hours` | Algorithm name, `temperature` / `rain`, 1/3/6/12/24. |
 | `version` | `YYYYmmdd_HHMMSS` of the run. |
 | `stage` | `staging` (written by training) → `production` (human promote) → `superseded` (previous production model). |
-| `metrics` | Honest test-split metrics: `rmse`/`mae`/`r2`/`persistence_rmse`/`climatology_rmse`/`skill_score`/`coverage`/`n_test` for temperature, `auc_roc`/`auc_pr`/`brier`/`persistence_brier`/`prevalence`/`skill_score`/`n_test` for rain. |
+| `metrics` | Honest test-split metrics (`HistGradientBoosting`/`RandomForest`/`ElasticNet` candidates): `rmse`/`mae`/`r2`/`persistence_rmse`/`climatology_rmse`/`skill_score`/`coverage`/`n_test` for temperature, `auc_roc`/`auc_pr`/`brier`/`persistence_brier`/`prevalence`/`skill_score`/`n_test` for rain. |
 | `interval` | Prediction interval block: `level` (0.8), `lower_offset`, `upper_offset`. Temperature models only. Sums to the published interval columns; a missing `interval` means "no honest interval". |
 | `diagnostics` | `by_city`, `by_hour_of_day`, `by_rain_bucket`, `drift_psi` (train→test proxy). Rendered as the ModelsPage drift badge. |
 | `split`, `data_snapshot`, `params`, `feature_importance`, `commit`, `schema_version` | Reproducibility: temporal split boundaries, training window/rows/cities/feature list, tuned grid params, top features, `GITHUB_SHA`. |
