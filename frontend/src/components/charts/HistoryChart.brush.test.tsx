@@ -109,6 +109,41 @@ describe('HistoryChart range selection', () => {
     expect(sharedDomain()).toEqual([START_TS + HOUR, END_TS])
   })
 
+  it('paints a short track with accent grips and a hover state', () => {
+    const { container } = renderChart()
+    const brush = container.querySelector('.recharts-brush')
+    const background = brush?.querySelector('rect')
+    /* A 16 px track drawn from --line instead of a 24 px grey block. */
+    expect(background).toHaveAttribute('height', '16')
+    expect(background).toHaveAttribute('fill', palette.line)
+    /* Unzoomed, the selection is the whole track: no accent block. */
+    expect(container.querySelector('.recharts-brush-slide')).toHaveAttribute(
+      'fill',
+      palette.lineStrong,
+    )
+
+    const handles = screen.getAllByTestId('brush-handle')
+    expect(handles).toHaveLength(2)
+    for (const handle of handles) {
+      expect(handle).toHaveAttribute('width', '3')
+      expect(handle).toHaveAttribute('fill', palette.accent)
+    }
+
+    const halos = screen.getAllByTestId('brush-halo')
+    expect(halos[0]).toHaveAttribute('opacity', '0')
+    fireEvent.mouseEnter(handles[0].parentElement as Element)
+    expect(halos[0]).toHaveAttribute('opacity', '0.16')
+  })
+
+  it('tints only a real selection', async () => {
+    const { container } = renderChart()
+    const slide = () => container.querySelector('.recharts-brush-slide')
+    expect(slide()).toHaveAttribute('fill', palette.lineStrong)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Acercar' }))
+    expect(slide()).toHaveAttribute('fill', palette.accent)
+  })
+
   it('moves the handles with a toolbar zoom', async () => {
     renderChart()
     const before = screen.getAllByRole('slider').map((node) => node.getAttribute('aria-valuenow'))
