@@ -72,6 +72,7 @@ import os
 import sys
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -106,6 +107,10 @@ OPEN_METEO_HISTORICAL_URL = "https://archive-api.open-meteo.com/v1/archive"
 #: Serves the most recent days, which the archive API does not cover yet.
 OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 REQUEST_DELAY_SECONDS = 0.5  # Be polite to the free API
+#: Concurrent fetches per round. Open-Meteo's free tier allows orders of
+#: magnitude more calls than this pipeline makes; the point is to overlap the
+#: stalled ones, not to hammer the API.
+BACKFILL_WORKERS = 5
 BATCH_UPSERT_SIZE = 100  # MongoDB upsert batch size
 
 #: {name: (lat, lon)} for the seed stations, used only when the registry is
@@ -229,6 +234,20 @@ def fetch_recent_chunk(city: str, lat: float, lon: float, past_days: int) -> dic
         print(f"  [ERROR] Recent request failed for {city}: {exc}")
 
     return None
+
+
+def _fetch_all(tasks, fetch):
+    """Run ``fetch(*task)`` for every task, concurrently, preserving task order.
+
+    The fetchers never raise (they return ``None`` and print), so one failing
+    request cannot cancel its neighbours; the caller keeps the serial
+    accounting and the abort semantics.
+    """
+    if not tasks:
+        return []
+    with ThreadPoolExecutor(max_workers=min(BACKFILL_WORKERS, len(tasks))) as pool:
+        futures = [pool.submit(fetch, *task) for task in tasks]
+        return [future.result() for future in futures]
 
 
 def _normalise_city_name(name: str) -> str:
@@ -649,21 +668,36 @@ def main():
     write_failures = 0  # our writes are suspect: never downgraded
     aborted = False
 
-    for city, (lat, lon) in cities.items():
-        print(f"── {city} ({lat}, {lon})")
+    # Fetch in bounded parallel rounds: the CI step used to spend 7m36s on 28
+    # requests because GitHub's egress stalls a handful of them at the full
+    # timeout, serially. A round is the r-th chunk of every city, so per-city
+    # ordering (which the accounting and the abort semantics rely on) is kept,
+    # memory stays bounded to one round of payloads, and one stalled request
+    # no longer blocks the other thirteen.
+    chunks_per_city = math.ceil((end_date - start_date).days + 1) / args.chunk_days
+    rounds = max(1, math.ceil(chunks_per_city))
 
-        chunk_start = start_date
-        while chunk_start <= end_date:
+    for index in range(rounds):
+        tasks = []
+        for city, (lat, lon) in cities.items():
+            chunk_start = start_date + timedelta(days=index * args.chunk_days)
+            if chunk_start > end_date:
+                continue
             chunk_end = min(chunk_start + timedelta(days=args.chunk_days - 1), end_date)
+            tasks.append((city, lat, lon, chunk_start, chunk_end))
 
-            print(f"   Fetching {chunk_start} → {chunk_end} … ", end="", flush=True)
-            payload = fetch_historical_chunk(city, lat, lon, chunk_start, chunk_end)
+        if not tasks:
+            continue
+
+        print(f"── Historical chunk {index + 1}/{rounds}: {len(tasks)} station(s)")
+        payloads = _fetch_all(tasks, fetch_historical_chunk)
+
+        for (city, _lat, _lon, chunk_start, chunk_end), payload in zip(tasks, payloads):
+            print(f"   {city} {chunk_start} → {chunk_end} … ", end="", flush=True)
 
             if payload is None:
                 print("FAILED — skipping chunk")
                 api_failures += 1
-                chunk_start = chunk_end + timedelta(days=1)
-                time.sleep(REQUEST_DELAY_SECONDS)
                 continue
 
             docs = build_documents(city, payload)
@@ -674,8 +708,6 @@ def main():
                 # nothing about this range was written.
                 print("EMPTY — no hourly rows in the response")
                 api_failures += 1
-                chunk_start = chunk_end + timedelta(days=1)
-                time.sleep(REQUEST_DELAY_SECONDS)
                 continue
 
             try:
@@ -698,23 +730,22 @@ def main():
                     f"!= fetched({len(docs)})"
                 )
 
-            chunk_start = chunk_end + timedelta(days=1)
-            time.sleep(REQUEST_DELAY_SECONDS)
-
         if aborted:
             break
+        time.sleep(REQUEST_DELAY_SECONDS)
 
     # The archive lags real time by a few days; fill the window the UI charts.
     if args.recent > 0 and not aborted:
         now = datetime.now(tz=timezone.utc)
         print(f"\n── Recent fill (last {args.recent} days, forecast API)")
-        for city, (lat, lon) in cities.items():
+        recent_tasks = [(city, lat, lon, args.recent) for city, (lat, lon) in cities.items()]
+        recent_payloads = _fetch_all(recent_tasks, fetch_recent_chunk)
+
+        for (city, _lat, _lon, _days), payload in zip(recent_tasks, recent_payloads):
             print(f"   {city} … ", end="", flush=True)
-            payload = fetch_recent_chunk(city, lat, lon, args.recent)
             if payload is None:
                 print("FAILED — skipping")
                 api_failures += 1
-                time.sleep(REQUEST_DELAY_SECONDS)
                 continue
 
             # The response also carries tomorrow's forecast; keep only what
@@ -723,7 +754,6 @@ def main():
             if not docs:
                 print("EMPTY — no past hourly rows in the response")
                 api_failures += 1
-                time.sleep(REQUEST_DELAY_SECONDS)
                 continue
 
             try:
@@ -745,7 +775,6 @@ def main():
                     f"inserted({city_inserted}) + skipped({city_skipped}) "
                     f"!= fetched({len(docs)})"
                 )
-            time.sleep(REQUEST_DELAY_SECONDS)
 
     client.close()
 

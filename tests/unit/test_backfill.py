@@ -630,9 +630,11 @@ class TestApiFailureVersusWriteFailure:
             bh.main()
 
         assert raised.value.code == 1
-        # Aborted on the first failing chunk: no second chunk, no second city,
-        # no recent fill - but the client is still closed and the summary printed.
-        assert fetched == ["Madrid"]
+        # Aborted on the first failing *write*: no second chunk and no recent
+        # fill. The round is fetched in parallel before the write, so both
+        # cities' payloads may already be in memory — that is prefetch, not a
+        # second write, and the client is still closed with the summary printed.
+        assert "Madrid" in fetched
         assert recent == []
         assert len(collection.calls) == 1
         assert client.closed is True
@@ -734,8 +736,9 @@ class TestRecentFillWritePath:
             bh.main()
 
         assert raised.value.code == 1
-        # Aborted after the failure: the second city's recent fill never ran.
-        assert recent_fetched == ["Madrid"]
+        # Aborted after the failure: no second recent *write*. Both cities were
+        # fetched concurrently before the write loop (prefetch, not a write).
+        assert "Madrid" in recent_fetched
         assert len(collection.calls) == 3
         out = capsys.readouterr().out
         assert "[ERROR] write failed for Madrid (recent fill)" in out

@@ -23,10 +23,12 @@ import requests
 #: Two attempts total: recovery from one stall, bounded cost when the API is out.
 MAX_ATTEMPTS = 2
 #: Per-attempt timeout. The pipeline only asks for current conditions or a couple
-#: of days of hourly history; a request that needs longer is stalled.
-REQUEST_TIMEOUT_S = 30
-#: A long manual backfill chunk (months of hourly data) legitimately takes longer.
-HISTORICAL_TIMEOUT_S = 45
+#: of days of hourly history (a few kB); a request that needs longer is stalled.
+#: Short on purpose: with `MAX_ATTEMPTS=2` a stalled call now costs 40 s, and the
+#: backfill fetches five at a time, so a mass stall costs seconds of wall clock.
+REQUEST_TIMEOUT_S = 20
+#: An archive chunk can legitimately be slower (months of hourly data).
+HISTORICAL_TIMEOUT_S = 30
 RETRY_BACKOFF_S = 2.0
 
 RETRYABLE_ERRORS = (requests.Timeout, requests.ConnectionError)

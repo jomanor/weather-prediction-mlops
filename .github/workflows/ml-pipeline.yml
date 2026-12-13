@@ -151,6 +151,9 @@ jobs:
         # the short-range charts (and rolling features) dense without new
         # infrastructure. Idempotent: rows are skipped by _id, so steady state
         # is one row per city-hour, not per run. ~1-2 min.
+        # The script fetches five stations at a time and retries one transport
+        # stall per request: GitHub's egress stalls a handful of Open-Meteo
+        # calls on most runs, and serial fetching turned that into 7-10 minutes.
         # Best-effort by design: this top-up is a density improvement, not a
         # correctness gate, so a lagging archive/forecast API warns
         # (--best-effort) and never blocks the feature rebuild or inference
