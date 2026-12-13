@@ -37,12 +37,14 @@ import logging
 import math
 import os
 import tempfile
+import time
 from datetime import datetime
 
 import numpy as np
 import pandas as pd
 from bson import ObjectId
 from gridfs import GridFS
+from joblib import parallel_backend
 from pymongo import MongoClient
 from sklearn.base import clone
 from sklearn.ensemble import (
@@ -63,6 +65,8 @@ from sklearn.metrics import (
 from sklearn.model_selection import GridSearchCV
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+from sklearn.utils.metaestimators import available_if
+from threadpoolctl import threadpool_limits
 
 from pipeline import artifacts
 from pipeline.mongo_retry import run_with_mongo_retries
@@ -568,13 +572,12 @@ RAIN_CANDIDATES = (
 
 
 def _instantiate(estimator_cls, seed: int, jobs: int):
-    """Estimator instance whose own ``n_jobs`` uses the cores.
+    """Estimator instance whose own ``n_jobs`` uses *jobs* threads.
 
-    Random forests parallelise their trees internally and a 4-fold process pool
-    around them (the old ``GridSearchCV(n_jobs=4)``) is slower than 4 fit threads
-    plus a sequential grid: measured 35.8 s vs 9.9 s for the same 4-combination
-    forest grid. ``HistGradientBoosting`` has no ``n_jobs`` (its OpenMP pool is
-    internal, driven by ``OMP_NUM_THREADS``), and ``ElasticNet`` is negligible.
+    Random forests parallelise their trees internally, so their ``n_jobs`` is
+    pinned to the per-fit thread budget. ``HistGradientBoosting`` has no
+    ``n_jobs`` (its OpenMP pool is internal) and ``ElasticNet`` is negligible;
+    both are bounded by :class:`_ThreadPinnedPipeline` instead.
     """
     params = {"random_state": seed}
     if "n_jobs" in estimator_cls().get_params():
@@ -582,17 +585,76 @@ def _instantiate(estimator_cls, seed: int, jobs: int):
     return estimator_cls(**params)
 
 
-def _make_pipeline(estimator) -> Pipeline:
+def _final_estimator_has(method: str):
+    """``available_if`` predicate mirroring ``Pipeline``'s own method gating."""
+
+    def check(self):
+        return hasattr(self._final_estimator, method)
+
+    return check
+
+
+class _ThreadPinnedPipeline(Pipeline):
+    """Pipeline that pins its OpenMP pool around every estimator call.
+
+    ``HistGradientBoosting*`` exposes no ``n_jobs``: its parallelism is an
+    OpenMP pool sized by ``threadpoolctl`` / ``OMP_NUM_THREADS`` inside ``fit``.
+    The search runs several fits concurrently, so each fit must be bounded
+    individually or the product oversubscribes the machine. ``threadpool_limits``
+    with ``user_api="openmp"`` is per-thread, so concurrent workers cannot widen
+    or restore each other's pool (unlike the process-global BLAS limit, which
+    the search sets once around the whole search).
+    """
+
+    def __init__(self, steps, *, n_threads=1):
+        super().__init__(steps)
+        self.n_threads = n_threads
+
+    def _call(self, method, *args, **kwargs):
+        with threadpool_limits(limits=self.n_threads, user_api="openmp"):
+            return method(*args, **kwargs)
+
+    def fit(self, X, y=None, **params):
+        return self._call(super().fit, X, y, **params)
+
+    def predict(self, X, **params):
+        return self._call(super().predict, X, **params)
+
+    @available_if(_final_estimator_has("predict_proba"))
+    def predict_proba(self, X, **params):
+        return self._call(super().predict_proba, X, **params)
+
+    @available_if(_final_estimator_has("decision_function"))
+    def decision_function(self, X, **params):
+        return self._call(super().decision_function, X, **params)
+
+
+def _make_pipeline(estimator, n_threads: int = 1) -> Pipeline:
     """Imputation replaces Spark's ``handleInvalid="skip"``: a row with a gap in
     one feature is filled with the train median instead of being silently
     dropped, so the scored frame never shrinks behind our back."""
-    return Pipeline(
+    return _ThreadPinnedPipeline(
         [
             ("imputer", SimpleImputer(strategy="median")),
             ("scaler", StandardScaler()),
             ("model", estimator),
-        ]
+        ],
+        n_threads=n_threads,
     )
+
+
+def _search_parallelism(cpu_count: int | None = None) -> tuple[int, int]:
+    """``(workers, threads_per_fit)`` for the candidate search.
+
+    Fits run concurrently but every fit is bounded, so ``workers *
+    threads_per_fit <= cpu_count`` keeps the machine exactly saturated:
+    at most four fits at a time (one per core on a 4-vCPU runner), splitting
+    the cores evenly between them. On a single-core host this degrades to the
+    old sequential search.
+    """
+    cpus = max(1, cpu_count if cpu_count is not None else (os.cpu_count() or 1))
+    workers = min(4, cpus)
+    return workers, max(1, cpus // workers)
 
 
 def _select_candidate(
@@ -613,13 +675,16 @@ def _select_candidate(
     split is passed to ``GridSearchCV`` as its only fold: every combination is
     fitted once on train and scored on validation (the previous version ran two
     CV folds and then re-scored the winner on validation, doubling the fits for
-    a signal it ignored). Returns ``(name, search)`` where ``search`` is the
+    a signal it ignored). Combinations are fitted concurrently with the joblib
+    *threading* backend, each fit pinned to its own OpenMP pool by
+    :class:`_ThreadPinnedPipeline`, so ``workers * threads_per_fit`` never
+    exceeds the core count. Returns ``(name, search)`` where ``search`` is the
     fitted ``GridSearchCV`` of the winning candidate; its ``best_params_`` are
     refit on train+validation by the caller, and ``search.estimator`` is the
     unfitted pipeline template.
     """
     seed = ML_CONFIG["search"]["seed"]
-    jobs = min(4, os.cpu_count() or 1)
+    workers, threads = _search_parallelism()
 
     X_fit = pd.concat([X_train, X_val])
     y_fit = np.concatenate([y_train, y_val])
@@ -628,20 +693,35 @@ def _select_candidate(
     best = None
     best_score = -float("inf") if higher_is_better else float("inf")
     for name, estimator_cls, section in candidates:
-        pipeline = _make_pipeline(_instantiate(estimator_cls, seed, jobs))
+        pipeline = _make_pipeline(_instantiate(estimator_cls, seed, threads), n_threads=threads)
         grid = {f"model__{key}": values for key, values in _grid_config(section, horizon).items()}
-        # ``n_jobs=1`` on purpose: the estimator already uses the cores (see
-        # ``_instantiate``), and a process pool on top only adds copy + startup.
+        # ``refit=False``: the winning candidate is refit once by ``_refit_best``
+        # after the comparison, so GridSearchCV must not fit it again per family.
         search = GridSearchCV(
             pipeline,
             grid,
             scoring=scoring,
             cv=split,
-            n_jobs=1,
-            refit=True,
+            n_jobs=workers,
+            refit=False,
             error_score="raise",
         )
-        search.fit(X_fit, y_fit)
+        started = time.perf_counter()
+        # BLAS thread count is process-global, so it is set once here; each
+        # worker narrows its own OpenMP pool inside ``fit``/``predict``.
+        with threadpool_limits(limits=threads, user_api="blas"), parallel_backend("threading"):
+            search.fit(X_fit, y_fit)
+        elapsed = time.perf_counter() - started
+
+        result = search.cv_results_
+        for params, fit_seconds in zip(result["params"], result["mean_fit_time"]):
+            shown = {key.removeprefix("model__"): value for key, value in params.items()}
+            print(f"  [search] {name} {shown} fitted in {fit_seconds:.2f}s", flush=True)
+        print(
+            f"{name}: {len(result['params'])} combos in {elapsed:.2f}s "
+            f"({workers} workers x {threads} threads)",
+            flush=True,
+        )
 
         # ``neg_*`` scorers report the negated loss; display the loss itself.
         val_score = (
@@ -657,8 +737,17 @@ def _select_candidate(
 
 
 def _refit_best(search, X_fit, y_fit):
-    """Refit the winning candidate's tuned pipeline on train+validation."""
-    return clone(search.estimator).set_params(**search.best_params_).fit(X_fit, y_fit)
+    """Refit the winning candidate's tuned pipeline on train+validation.
+
+    The refit is sequential, so it uses the default (whole-machine) thread
+    pool. The thread-pinned search wrapper is stripped first: the persisted
+    artifact must be a plain ``Pipeline`` so ``pipeline.inference`` can
+    ``joblib.load`` it without importing this training module.
+    """
+    template = clone(search.estimator)
+    if isinstance(template, _ThreadPinnedPipeline):
+        template = Pipeline([(name, clone(step)) for name, step in template.steps])
+    return template.set_params(**search.best_params_).fit(X_fit, y_fit)
 
 
 def _positive_proba(model, X) -> np.ndarray:
