@@ -25,15 +25,24 @@ describe('layer catalogue', () => {
     }
   })
 
-  it('is the single source for the three user overlays and the station legends', () => {
+  it('is the single source for the user overlays and the station legends', () => {
     expect(togglableLayers().map((layer) => layer.id)).toEqual([
       'hillshade',
       'topo-relief',
       'radar',
+      'aircraft',
     ])
     expect(layerById('topo-relief')?.source.tiles?.[0]).toContain('opentopomap.org')
     expect(layerById('radar')?.fade).toEqual({ from: 7, to: 10.5 })
     expect(layerById('radar')?.source.tiles).toEqual(['{radar}'])
+    /* PLAT-07: catalogue-declared, off by default, attribution on the source. */
+    expect(layerById('aircraft')).toMatchObject({
+      kind: 'vector',
+      renderer: 'aircraft',
+      defaultVisible: false,
+      userToggle: true,
+      source: { type: 'geojson', attribution: 'OpenSky Network' },
+    })
     const station = layerById('stations')
     expect(station?.userToggle).toBe(false)
     expect(station?.legend?.map((legend) => legend.ramp)).toEqual(['temp', 'wind'])
@@ -64,7 +73,12 @@ describe('stored layer prefs', () => {
       ],
     })
     const parsed = parseStoredLayers(raw)!
-    expect(parsed.map((pref) => pref.id)).toEqual(['radar', 'hillshade', 'topo-relief'])
+    expect(parsed.map((pref) => pref.id)).toEqual([
+      'radar',
+      'hillshade',
+      'topo-relief',
+      'aircraft',
+    ])
     expect(parsed[0]).toEqual({ id: 'radar', visible: true, opacity: 1 })
     /* The layer this build added keeps its catalogue default. */
     expect(parsed[2]).toEqual({
@@ -78,7 +92,12 @@ describe('stored layer prefs', () => {
     const prefs = defaultLayerPrefs()
     const reordered = moveLayerPref(prefs, 'radar', 'down')
     const parsed = parseStoredLayers(serializeLayers(reordered))!
-    expect(parsed.map((pref) => pref.id)).toEqual(['hillshade', 'radar', 'topo-relief'])
+    expect(parsed.map((pref) => pref.id)).toEqual([
+      'hillshade',
+      'radar',
+      'topo-relief',
+      'aircraft',
+    ])
   })
 
   it('moves within the stack bounds and ignores unknown ids', () => {
@@ -87,18 +106,16 @@ describe('stored layer prefs', () => {
       'topo-relief',
       'hillshade',
       'radar',
+      'aircraft',
     ])
     expect(moveLayerPref(prefs, 'radar', 'down').map((pref) => pref.id)).toEqual([
       'hillshade',
       'radar',
       'topo-relief',
+      'aircraft',
     ])
     /* Already at the edge: no move, no error. */
-    expect(moveLayerPref(prefs, 'hillshade', 'down').map((pref) => pref.id)).toEqual([
-      'hillshade',
-      'topo-relief',
-      'radar',
-    ])
+    expect(moveLayerPref(prefs, 'hillshade', 'down')).toEqual(prefs)
     expect(moveLayerPref(prefs, 'nope', 'up')).toEqual(prefs)
   })
 })

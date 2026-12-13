@@ -1,11 +1,14 @@
 import type {
   ExpressionSpecification,
+  GeoJSONSourceSpecification,
   HillshadeLayerSpecification,
   RasterDEMSourceSpecification,
   RasterLayerSpecification,
   RasterSourceSpecification,
+  SymbolLayerSpecification,
 } from 'maplibre-gl'
 
+import { AIRCRAFT_TRIANGLE_IMAGE } from './aircraft'
 import type { LayerPref, MapLayerSpec } from './layer-catalog'
 
 /** Ids are derived once so the control, engine and error handler cannot drift. */
@@ -78,15 +81,59 @@ export function opacityExpression(
   ] as unknown as ExpressionSpecification
 }
 
+/** GeoJSON source for a catalogue layer (currently the aircraft overlay). */
+export function geojsonSourceSpec(
+  spec: MapLayerSpec,
+  data: GeoJSONSourceSpecification['data'],
+): GeoJSONSourceSpecification {
+  return { type: 'geojson', data, attribution: spec.source.attribution }
+}
+
+export interface SymbolLayerColors {
+  color: string
+  halo: string
+}
+
 export function layerSpecFor(
   spec: MapLayerSpec,
   pref: LayerPref,
   hillshadeShadow: string,
-): RasterLayerSpecification | HillshadeLayerSpecification | null {
+  symbolColors: SymbolLayerColors = { color: '#111', halo: '#fff' },
+):
+  | RasterLayerSpecification
+  | HillshadeLayerSpecification
+  | SymbolLayerSpecification
+  | null {
   if (spec.renderer === 'stations') return null
   const visibility = pref.visible ? 'visible' : 'none'
   const source = overlaySourceId(spec.id)
   const id = overlayLayerId(spec.id)
+  if (spec.renderer === 'aircraft') {
+    return {
+      id,
+      type: 'symbol',
+      source,
+      minzoom: spec.minzoom,
+      maxzoom: spec.maxzoom,
+      layout: {
+        visibility,
+        'icon-image': AIRCRAFT_TRIANGLE_IMAGE,
+        'icon-size': 0.5,
+        /* OpenSky's true track is clockwise from north and the triangle points
+           north, so the rotation is the heading itself. */
+        'icon-rotate': ['coalesce', ['get', 'heading'], 0],
+        'icon-rotation-alignment': 'map',
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+      },
+      paint: {
+        'icon-color': symbolColors.color,
+        'icon-halo-color': symbolColors.halo,
+        'icon-halo-width': 1.2,
+        'icon-opacity': pref.opacity,
+      },
+    }
+  }
   if (spec.renderer === 'hillshade') {
     return {
       id,

@@ -27,6 +27,7 @@ describe('useLayerPrefs', () => {
       'hillshade',
       'radar',
       'topo-relief',
+      'aircraft',
     ])
     expect(result.current.layers[1]).toEqual({ id: 'radar', visible: true, opacity: 0.4 })
   })
@@ -55,6 +56,7 @@ describe('useLayerPrefs', () => {
         'hillshade',
         'radar',
         'topo-relief',
+        'aircraft',
       ])
       expect(persisted?.layers[2]).toEqual({
         id: 'topo-relief',

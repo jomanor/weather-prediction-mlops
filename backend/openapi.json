@@ -37,6 +37,108 @@
         "title": "AemetStatus",
         "type": "object"
       },
+      "Aircraft": {
+        "description": "One OpenSky state vector, reduced to what the overlay draws.",
+        "properties": {
+          "altitude_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Altitude M"
+          },
+          "callsign": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Callsign"
+          },
+          "heading": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heading"
+          },
+          "icao24": {
+            "title": "Icao24",
+            "type": "string"
+          },
+          "lat": {
+            "title": "Lat",
+            "type": "number"
+          },
+          "lon": {
+            "title": "Lon",
+            "type": "number"
+          },
+          "on_ground": {
+            "title": "On Ground",
+            "type": "boolean"
+          },
+          "velocity_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Velocity Ms"
+          }
+        },
+        "required": [
+          "icao24",
+          "lat",
+          "lon",
+          "on_ground"
+        ],
+        "title": "Aircraft",
+        "type": "object"
+      },
+      "AircraftCollection": {
+        "description": "``GET /api/map/aircraft``: a snapshot for one viewport, nearest first.",
+        "properties": {
+          "aircraft": {
+            "items": {
+              "$ref": "#/components/schemas/Aircraft"
+            },
+            "title": "Aircraft",
+            "type": "array"
+          },
+          "source": {
+            "const": "opensky",
+            "default": "opensky",
+            "title": "Source",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "updated_at",
+          "aircraft"
+        ],
+        "title": "AircraftCollection",
+        "type": "object"
+      },
       "BenchmarkResponse": {
         "properties": {
           "aemet": {
@@ -2218,6 +2320,58 @@
         ]
       }
     },
+    "/api/map/aircraft": {
+      "get": {
+        "deprecated": true,
+        "description": "Live aircraft over the viewport, proxied from OpenSky Network.\n\nOpenSky's anonymous budget is **400 credits/day** with a state-vector\nresolution of **10 seconds**; a ``/states/all`` call spends several of those\ncredits. The bbox is rounded to one decimal and cached for\n``AIR_TRAFFIC_TTL_SECONDS`` (60 s) per process, so repeated polling of the\nsame view is free. A cache hit never touches the network.\n\nA viewport wider than 10° on either axis is rejected with 400\n(``bbox_too_large``) instead of paying for a continental query. Upstream\n429/5xx/timeout/invalid payloads become a machine-readable 503\n(``air_traffic_unavailable``); the handler never lets an OpenSky exception\nescape.",
+        "operationId": "map_aircraft_api_map_aircraft_get",
+        "parameters": [
+          {
+            "description": "Viewport as minLon,minLat,maxLon,maxLat (at most 10° on each axis).",
+            "in": "query",
+            "name": "bbox",
+            "required": true,
+            "schema": {
+              "description": "Viewport as minLon,minLat,maxLon,maxLat (at most 10° on each axis).",
+              "title": "Bbox",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AircraftCollection"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Malformed or too-wide bbox"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "OpenSky unavailable or the overlay is disabled"
+          }
+        },
+        "summary": "Map Aircraft",
+        "tags": [
+          "map"
+        ]
+      }
+    },
     "/api/map/stations": {
       "get": {
         "deprecated": true,
@@ -2845,6 +2999,57 @@
         "summary": "Ready",
         "tags": [
           "health"
+        ]
+      }
+    },
+    "/api/v1/map/aircraft": {
+      "get": {
+        "description": "Live aircraft over the viewport, proxied from OpenSky Network.\n\nOpenSky's anonymous budget is **400 credits/day** with a state-vector\nresolution of **10 seconds**; a ``/states/all`` call spends several of those\ncredits. The bbox is rounded to one decimal and cached for\n``AIR_TRAFFIC_TTL_SECONDS`` (60 s) per process, so repeated polling of the\nsame view is free. A cache hit never touches the network.\n\nA viewport wider than 10° on either axis is rejected with 400\n(``bbox_too_large``) instead of paying for a continental query. Upstream\n429/5xx/timeout/invalid payloads become a machine-readable 503\n(``air_traffic_unavailable``); the handler never lets an OpenSky exception\nescape.",
+        "operationId": "map_aircraft_api_v1_map_aircraft_get",
+        "parameters": [
+          {
+            "description": "Viewport as minLon,minLat,maxLon,maxLat (at most 10° on each axis).",
+            "in": "query",
+            "name": "bbox",
+            "required": true,
+            "schema": {
+              "description": "Viewport as minLon,minLat,maxLon,maxLat (at most 10° on each axis).",
+              "title": "Bbox",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AircraftCollection"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Malformed or too-wide bbox"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "OpenSky unavailable or the overlay is disabled"
+          }
+        },
+        "summary": "Map Aircraft",
+        "tags": [
+          "map"
         ]
       }
     },

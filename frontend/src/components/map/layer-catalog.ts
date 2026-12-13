@@ -15,7 +15,7 @@ import type { RampName } from '@/lib/ramps'
  */
 
 export type LayerKind = 'raster' | 'vector'
-export type LayerRenderer = 'raster' | 'hillshade' | 'stations'
+export type LayerRenderer = 'raster' | 'hillshade' | 'stations' | 'aircraft'
 
 export interface LayerSourceSpec {
   type: 'raster' | 'raster-dem' | 'geojson'
@@ -103,7 +103,10 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
       attribution: '© OpenStreetMap · SRTM · © OpenTopoMap',
     },
     minzoom: 0,
-    maxzoom: 17,
+    /* MapLibre hides a layer at zoom >= its maxzoom, so the layer outlives the
+       source ceiling: OpenTopoMap serves z17 tiles, which must still show at
+       z17 instead of the overlay disappearing exactly there. */
+    maxzoom: 19,
     defaultVisible: false,
     defaultOpacity: 0.75,
     userToggle: true,
@@ -127,6 +130,23 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
     fade: { from: 7, to: 10.5 },
     userToggle: true,
     note: 'El radar llega al zoom 7 y se amplía por encima.',
+  },
+  {
+    /* PLAT-07: the aircraft overlay is a catalogue layer like any other — its
+       tick, opacity and z-order are the catalogue's, and its inline failure
+       state is the one every layer already has. Off by default so OpenSky's
+       anonymous credits are only spent when a user asks for it. */
+    id: 'aircraft',
+    label: 'Tráfico aéreo',
+    kind: 'vector',
+    renderer: 'aircraft',
+    source: { type: 'geojson', attribution: 'OpenSky Network' },
+    minzoom: 0,
+    maxzoom: 22,
+    defaultVisible: false,
+    defaultOpacity: 1,
+    userToggle: true,
+    note: 'Solo con el mapa a menos de 10° de ancho; se actualiza cada 60 s.',
   },
   {
     id: 'stations',

@@ -46,7 +46,12 @@ describe('MapLayersPanel (>= sm)', () => {
     expect(panel.className).toContain('sm:block')
     expect(panel.className).toContain('w-44')
 
-    for (const label of ['Relieve', 'Relieve topográfico', 'Radar de lluvia']) {
+    for (const label of [
+      'Relieve',
+      'Relieve topográfico',
+      'Radar de lluvia',
+      'Tráfico aéreo',
+    ]) {
       expect(screen.getByLabelText(label)).toBeInTheDocument()
     }
     expect(screen.getByLabelText('Base')).toBeInTheDocument()
@@ -66,12 +71,13 @@ describe('MapLayersPanel (>= sm)', () => {
 
     const checks = screen.getAllByRole('checkbox').map((node) => node.id)
     expect(checks).toEqual([
+      'layers-panel-layer-aircraft',
       'layers-panel-layer-radar',
       'layers-panel-layer-topo-relief',
       'layers-panel-layer-hillshade',
     ])
-    /* Radar is topmost, so it can only move down. */
-    expect(screen.getByRole('button', { name: 'Subir Radar de lluvia' })).toBeDisabled()
+    /* Aircraft is topmost (it was added last), so it can only move down. */
+    expect(screen.getByRole('button', { name: 'Subir Tráfico aéreo' })).toBeDisabled()
     await userEvent.click(screen.getByRole('button', { name: 'Bajar Radar de lluvia' }))
     expect(onMove).toHaveBeenCalledWith('radar', 'down')
     await userEvent.click(screen.getByRole('button', { name: 'Subir Relieve topográfico' }))

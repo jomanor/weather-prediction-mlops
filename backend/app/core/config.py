@@ -50,6 +50,15 @@ class Settings(BaseSettings):
 
     geo_timeout_seconds: float = 8.0
 
+    #: Real-time aircraft overlay (OpenSky). The API route is on by default; the
+    #: frontend layer is off by default, so no anonymous credits are spent until
+    #: a user enables it. ``AIR_TRAFFIC_TTL_SECONDS`` is the process-wide cache
+    #: TTL per rounded viewport, and the poll interval the client is expected to
+    #: respect: OpenSky's anonymous budget is 400 credits/day at 10 s resolution.
+    air_traffic_enabled: bool = True
+    air_traffic_ttl_seconds: int = 60
+    air_traffic_timeout_seconds: float = 8.0
+
     #: Shared secret for the registry writes (``POST /cities``,
     #: ``DELETE /cities/{name}``). The registry drives ingestion and the quality
     #: meter, so an anonymous caller must not be able to add or delete a station:

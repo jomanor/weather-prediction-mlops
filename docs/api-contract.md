@@ -169,6 +169,51 @@ Stations without coordinates are omitted; every other city always appears.
 fields of `CurrentWeather`. The humidity property is named `relative_humidity`
 here, not `humidity`.
 
+### `GET /api/map/aircraft?bbox=minLon,minLat,maxLon,maxLat`
+
+Real-time aircraft over one viewport, proxied server-side from **OpenSky
+Network** `/api/states/all` (anonymous, no key). The bbox is required and is
+capped at **10° on each axis**: a wider viewport is `400` (`bbox_too_large`), a
+malformed one is `400` (`invalid_bbox`). Coordinates are rounded to one decimal
+before the upstream call and the cache key.
+
+The response is cached in-process for `AIR_TRAFFIC_TTL_SECONDS` (default **60 s**)
+per rounded bbox; a cache hit makes **no** upstream request. At most **200**
+aircraft are returned, nearest to the bbox centre first. Malformed upstream rows
+are skipped, never guessed at.
+
+```json
+{
+  "updated_at": "2026-12-13T12:00:00Z",
+  "source": "opensky",
+  "aircraft": [
+    {
+      "icao24": "abc123",
+      "callsign": "IBE123",
+      "lat": 39.6,
+      "lon": -3.5,
+      "altitude_m": 10000.0,
+      "velocity_ms": 240.0,
+      "heading": 90.0,
+      "on_ground": false
+    }
+  ]
+}
+```
+
+`updated_at` is OpenSky's state-vector time (not the fetch time); `callsign`,
+`altitude_m`, `velocity_ms` and `heading` are `null` when the upstream row has no
+value. Heading is the true track in degrees clockwise from north.
+
+**Rate budget.** OpenSky's anonymous tier allows **400 credits/day** with a
+state-vector resolution of **10 s**; a `/states/all` call spends several credits.
+The 60 s TTL plus the frontend's 60 s poll (only while its layer is enabled and
+the tab is visible) is the whole budget policy: the server never polls upstream
+on its own, and `AIR_TRAFFIC_ENABLED=false` disables the route with a `503`
+(`air_traffic_disabled`). An upstream 429, 5xx or timeout becomes `503`
+(`air_traffic_unavailable`) and is **not** cached, so the next request retries;
+the map keeps working and shows the layer's inline failure row.
+
 ## Predictions (real GBT output)
 
 ### `GET /api/predictions/latest?horizon=`
@@ -511,7 +556,8 @@ type Metrics = { mae: number | null; rmse: number | null; bias: number | null; n
   `ETag`, `Cache-Control: public, max-age=<ttl>` and `304` on `If-None-Match`:
   `/cities` (60 s), `/weather/current`, `/weather/series`,
   `/predictions/latest` (30 s), `/weather/quality` and the `/analytics/*`
-  views and `/models` (300 s) and `/map/stations` (30 s). The cache is
+  views and `/models` (300 s), `/map/stations` (30 s) and
+  `/map/aircraft` (60 s, per rounded bbox). The cache is
   LRU-bounded (256 entries) and `POST`/`DELETE` on `/cities` drop the
   `cities:list` entry after a successful write, so `/cities` itself is correct
   on the next request. The registry-derived monitors (`/weather/quality`, the
@@ -522,9 +568,9 @@ type Metrics = { mae: number | null; rmse: number | null; bias: number | null; n
   `prediction − observed`. Positive means the model ran warm, negative means it
   ran cold. `bias` follows the same sign.
 - **Contract gates** (measured 2026-12-13, after the slim registry listing):
-  `cd backend && ../.venv/bin/python -m pytest tests -q` → `329 passed`; root
-  `.venv/bin/python -m pytest tests -q` → `494 passed, 6 skipped`; `cd frontend
-  && npm run test` → 60 files, `506 passed`. Both sides change in the same PR: a
+  `cd backend && ../.venv/bin/python -m pytest tests -q` → `342 passed`; root
+  `.venv/bin/python -m pytest tests -q` → `523 passed, 6 skipped`; `cd frontend
+  && npm run test` → 66 files, `542 passed`. Both sides change in the same PR: a
   payload shape that moves without this file is a bug, a test count that moves
   without one is not.
 - **Generated contract** (roadmap F3): this document has an executable copy.

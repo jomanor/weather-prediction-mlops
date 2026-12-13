@@ -1,9 +1,11 @@
-import { ArrowUp, type LucideIcon } from 'lucide-react'
+import { ArrowUp, Navigation, type LucideIcon } from 'lucide-react'
 import type maplibregl from 'maplibre-gl'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import { WEATHER_ICONS, type WeatherIconName } from '@/lib/weather'
+
+import { AIRCRAFT_TRIANGLE_IMAGE } from './aircraft'
 
 /**
  * Rasterises the lucide glyphs into MapLibre SDF images so a single image can
@@ -65,6 +67,9 @@ export async function ensureMapIcons(map: maplibregl.Map): Promise<void> {
   }
   if (!map.hasImage(WIND_ARROW_IMAGE)) {
     jobs.push(addSdfImage(map, WIND_ARROW_IMAGE, ArrowUp).catch(() => {}))
+  }
+  if (!map.hasImage(AIRCRAFT_TRIANGLE_IMAGE)) {
+    jobs.push(addSdfImage(map, AIRCRAFT_TRIANGLE_IMAGE, Navigation).catch(() => {}))
   }
   await Promise.all(jobs)
 }

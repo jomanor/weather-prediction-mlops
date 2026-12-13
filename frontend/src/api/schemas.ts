@@ -290,6 +290,29 @@ export const stationCollectionSchema = z.object({
 })
 export type StationCollection = z.infer<typeof stationCollectionSchema>
 
+/**
+ * `GET /api/map/aircraft?bbox=` — one OpenSky state-vector snapshot per rounded
+ * viewport. `updated_at` is the upstream state-vector time, not the fetch time.
+ */
+export const aircraftSchema = z.object({
+  icao24: z.string(),
+  callsign: nullableString,
+  lat: z.number(),
+  lon: z.number(),
+  altitude_m: nullableNumber,
+  velocity_ms: nullableNumber,
+  heading: nullableNumber,
+  on_ground: z.boolean(),
+})
+export type Aircraft = z.infer<typeof aircraftSchema>
+
+export const aircraftCollectionSchema = z.object({
+  updated_at: isoDate,
+  source: z.literal('opensky'),
+  aircraft: z.array(aircraftSchema),
+})
+export type AircraftCollection = z.infer<typeof aircraftCollectionSchema>
+
 /** `GET /api/weather/quality?days=7` — per-city data-quality meter (Contract 1). */
 export const weatherQualitySchema = z.object({
   generated_at: isoDate,

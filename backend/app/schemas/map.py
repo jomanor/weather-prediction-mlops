@@ -41,3 +41,24 @@ class StationFeature(BaseModel):
 class StationCollection(BaseModel):
     type: Literal["FeatureCollection"] = "FeatureCollection"
     features: list[StationFeature]
+
+
+class Aircraft(BaseModel):
+    """One OpenSky state vector, reduced to what the overlay draws."""
+
+    icao24: str
+    callsign: str | None = None
+    lat: float
+    lon: float
+    altitude_m: float | None = None
+    velocity_ms: float | None = None
+    heading: float | None = None
+    on_ground: bool
+
+
+class AircraftCollection(BaseModel):
+    """``GET /api/map/aircraft``: a snapshot for one viewport, nearest first."""
+
+    updated_at: datetime
+    source: Literal["opensky"] = "opensky"
+    aircraft: list[Aircraft]

@@ -16,8 +16,10 @@ import { cn } from '@/lib/cn'
 import { clamp } from '@/lib/format'
 import { RAMP_DOMAINS, rampBreaks, rampHex, type RampName } from '@/lib/ramps'
 
+import { toAircraftGeoJSON, useAircraft, type AircraftProperties } from './aircraft'
 import {
   failingLayerId,
+  geojsonSourceSpec,
   layerSpecFor,
   loadedLayerId,
   opacityExpression,
@@ -90,6 +92,8 @@ function usesCooperativeGestures(): boolean {
 }
 
 const STATIONS_SOURCE = 'meteoml-stations'
+const AIRCRAFT_SOURCE = overlaySourceId('aircraft')
+const AIRCRAFT_LAYER = overlayLayerId('aircraft')
 const STATION_HALO_LAYER = 'meteoml-stations-halo'
 const STATION_SELECTED_LAYER = 'meteoml-stations-selected'
 const STATION_WIND_LAYER = 'meteoml-stations-wind'
@@ -137,6 +141,19 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
 
   const geoJson = useMemo(() => toStationGeoJSON(collection), [collection])
 
+  /* PLAT-07: off by default; the hook stops polling when the tab is hidden and
+     reports `skipped` for a viewport too wide for OpenSky's 10° budget. */
+  const aircraftVisible = layerPrefs.layers.find((pref) => pref.id === 'aircraft')?.visible === true
+  const getBounds = useCallback(() => mapRef.current?.getBounds() ?? null, [])
+  const aircraft = useAircraft(aircraftVisible, getBounds)
+  const aircraftGeoJson = useMemo(() => toAircraftGeoJSON(aircraft.data), [aircraft.data])
+  const aircraftGeoJsonRef = useRef(aircraftGeoJson)
+  const [aircraftTip, setAircraftTip] = useState<{
+    x: number
+    y: number
+    properties: AircraftProperties
+  } | null>(null)
+
   /* UI-01: a pin opens this station's popover instead of navigating away. The
      zoom, active layers and preferences are untouched; `onSelect` only runs
      when its "Abrir estación" button is pressed. */
@@ -164,8 +181,14 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
     geoJsonRef.current = geoJson
   }, [geoJson])
   useEffect(() => {
+    aircraftGeoJsonRef.current = aircraftGeoJson
+  }, [aircraftGeoJson])
+  useEffect(() => {
     basemapRef.current = basemap
   }, [basemap])
+  useEffect(() => {
+    if (!aircraftVisible) setAircraftTip(null)
+  }, [aircraftVisible])
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
@@ -187,6 +210,7 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
        it survives style swaps and StrictMode remounts. */
     const handleClick = (event: MapMouseEvent) => {
       setActiveCity(null)
+      setAircraftTip(null)
       const clusterLayers = [CLUSTERS_LAYER].filter((id) => map.getLayer(id))
       if (clusterLayers.length) {
         const feature = map.queryRenderedFeatures(event.point, { layers: clusterLayers })[0]
@@ -234,6 +258,24 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
         ? map.queryRenderedFeatures(event.point, { layers }).length > 0
         : false
       map.getCanvas().style.cursor = interactive ? 'pointer' : ''
+
+      /* The aircraft tooltip is hover-only and non-blocking: no click, no
+         popover, and the map keeps panning underneath it. */
+      const aircraftLayers = [AIRCRAFT_LAYER].filter((id) => map.getLayer(id))
+      const hovered = aircraftLayers.length
+        ? map.queryRenderedFeatures(event.point, { layers: aircraftLayers })[0]
+        : undefined
+      if (hovered?.geometry.type === 'Point' && hovered.properties) {
+        const properties = hovered.properties as unknown as AircraftProperties
+        const projected = map.project(hovered.geometry.coordinates as [number, number])
+        setAircraftTip((previous) =>
+          previous?.properties.icao24 === properties.icao24
+            ? previous
+            : { x: projected.x, y: projected.y, properties },
+        )
+      } else {
+        setAircraftTip((previous) => (previous ? null : previous))
+      }
     }
 
     /* UI-11: one broken source is an inline row error; the basemap, station
@@ -455,6 +497,34 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
         const stationAnchor = map.getLayer(STATION_HALO_LAYER) ? STATION_HALO_LAYER : undefined
         for (const { spec, pref } of orderedLayerPrefs(layerPrefs.layers, LAYER_CATALOG)) {
           try {
+            /* The aircraft overlay is the one GeoJSON catalogue layer: its
+               source carries the attribution and its data is pushed by the
+               effect below as each poll lands. */
+            if (spec.source.type === 'geojson') {
+              const sourceId = overlaySourceId(spec.id)
+              if (!map.getSource(sourceId)) {
+                map.addSource(sourceId, geojsonSourceSpec(spec, aircraftGeoJsonRef.current))
+              }
+              const symbolLayer = layerSpecFor(spec, pref, hillshadeShadow, {
+                color: accent,
+                halo: fg,
+              })
+              if (!symbolLayer) continue
+              if (!map.getLayer(symbolLayer.id)) {
+                map.addLayer(symbolLayer, stationAnchor)
+              } else {
+                map.setLayoutProperty(
+                  symbolLayer.id,
+                  'visibility',
+                  pref.visible ? 'visible' : 'none',
+                )
+                map.setPaintProperty(symbolLayer.id, 'icon-opacity', pref.opacity)
+                map.setLayerZoomRange(symbolLayer.id, spec.minzoom, spec.maxzoom)
+              }
+              map.moveLayer(symbolLayer.id, stationAnchor)
+              continue
+            }
+
             const source = sourceSpecFor(spec, radarUrl)
             if (!source) continue
             const sourceId = overlaySourceId(spec.id)
@@ -514,6 +584,14 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
     const source = map?.getSource(STATIONS_SOURCE) as GeoJSONSource | undefined
     if (source) source.setData(geoJson)
   }, [geoJson])
+
+  /* Each 60 s poll replaces the aircraft features in place; a style swap
+     re-creates the source from `aircraftGeoJsonRef` above. */
+  useEffect(() => {
+    const map = mapRef.current
+    const source = map?.getSource(AIRCRAFT_SOURCE) as GeoJSONSource | undefined
+    if (source) source.setData(aircraftGeoJson)
+  }, [aircraftGeoJson])
 
   /* Selected-city emphasis layer (re-created on style swaps). */
   useEffect(() => {
@@ -622,8 +700,12 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
     layerPrefs.setVisible(id, visible)
   }
 
-  const unavailable: Record<string, string> =
-    radar.status === 'unavailable' ? { radar: 'Radar no disponible ahora.' } : {}
+  const unavailable: Record<string, string> = {
+    ...(radar.status === 'unavailable' ? { radar: 'Radar no disponible ahora.' } : {}),
+    ...(aircraft.status === 'unavailable'
+      ? { aircraft: 'Tráfico aéreo no disponible ahora.' }
+      : {}),
+  }
 
   const layerControlProps = {
     layers: layerPrefs.layers,
@@ -652,6 +734,26 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
       {/* Desktop: the fixed panel. Phone: the same content behind "Capas". */}
       <MapLayersPanel {...layerControlProps} />
       <MobileMapLayers {...layerControlProps} />
+
+      {aircraftTip ? (
+        <div
+          role="tooltip"
+          className="pointer-events-none absolute z-10 rounded-[3px] border border-line bg-panel/95 px-2 py-1 text-[11px] leading-tight text-fg shadow-sm"
+          style={{ left: aircraftTip.x + 12, top: aircraftTip.y + 12 }}
+        >
+          <div className="nums font-medium">
+            {aircraftTip.properties.callsign ?? aircraftTip.properties.icao24}
+          </div>
+          {aircraftTip.properties.altitude_m !== null ? (
+            <div className="nums text-fg-2">{Math.round(aircraftTip.properties.altitude_m)} m</div>
+          ) : null}
+          {aircraftTip.properties.velocity_ms !== null ? (
+            <div className="nums text-fg-2">
+              {Math.round(aircraftTip.properties.velocity_ms)} m/s
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {activeFeature ? (
         <StationPopup

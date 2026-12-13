@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   moveLayer: vi.fn(),
   setPaintProperty: vi.fn(),
   setTiles: vi.fn(),
+  setData: vi.fn(),
   maps: [] as unknown[],
   queryResult: [] as unknown[],
 }))
@@ -60,7 +61,7 @@ vi.mock('maplibre-gl', () => {
     }
     addSource(id: string, spec: unknown) {
       mocks.addSource(id, spec)
-      this.sources.set(id, { setTiles: mocks.setTiles })
+      this.sources.set(id, { setTiles: mocks.setTiles, setData: mocks.setData })
     }
     addLayer(layer: { id: string }, beforeId?: string) {
       mocks.addLayer(layer, beforeId)
@@ -153,6 +154,7 @@ beforeEach(() => {
   mocks.moveLayer.mockClear()
   mocks.setPaintProperty.mockClear()
   mocks.setTiles.mockClear()
+  mocks.setData.mockClear()
   mocks.maps.length = 0
   mocks.queryResult = []
   vi.stubGlobal('ResizeObserver', ResizeObserverStub)
@@ -206,7 +208,8 @@ describe('StationMap catalogue overlays', () => {
     const layer = mocks.addLayer.mock.calls
       .map(([candidate]) => candidate as { id: string; maxzoom?: number; layout?: { visibility?: string } })
       .find((candidate) => candidate.id === 'meteoml-layer-topo-relief')
-    expect(layer?.maxzoom).toBe(17)
+    /* The layer outlives its source ceiling so z17 tiles still draw. */
+    expect(layer?.maxzoom).toBe(19)
     expect(layer?.layout?.visibility).toBe('none')
     /* Overlays sit below the station layers, so markers stay legible. */
     const call = mocks.addLayer.mock.calls.find(
@@ -374,6 +377,7 @@ describe('StationMap layer controls on a phone', () => {
       ['hillshade', true],
       ['topo-relief', false],
       ['radar', true],
+      ['aircraft', false],
     ])
   })
 

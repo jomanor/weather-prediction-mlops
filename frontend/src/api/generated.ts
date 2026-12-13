@@ -196,6 +196,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/map/aircraft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Map Aircraft
+         * @deprecated
+         * @description Live aircraft over the viewport, proxied from OpenSky Network.
+         *
+         *     OpenSky's anonymous budget is **400 credits/day** with a state-vector
+         *     resolution of **10 seconds**; a ``/states/all`` call spends several of those
+         *     credits. The bbox is rounded to one decimal and cached for
+         *     ``AIR_TRAFFIC_TTL_SECONDS`` (60 s) per process, so repeated polling of the
+         *     same view is free. A cache hit never touches the network.
+         *
+         *     A viewport wider than 10° on either axis is rejected with 400
+         *     (``bbox_too_large``) instead of paying for a continental query. Upstream
+         *     429/5xx/timeout/invalid payloads become a machine-readable 503
+         *     (``air_traffic_unavailable``); the handler never lets an OpenSky exception
+         *     escape.
+         */
+        get: operations["map_aircraft_api_map_aircraft_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/map/stations": {
         parameters: {
             query?: never;
@@ -487,6 +520,38 @@ export interface paths {
          * @description Readiness: ping Mongo within a tight budget; 503 when it does not answer.
          */
         get: operations["ready_api_v1_health_ready_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/map/aircraft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Map Aircraft
+         * @description Live aircraft over the viewport, proxied from OpenSky Network.
+         *
+         *     OpenSky's anonymous budget is **400 credits/day** with a state-vector
+         *     resolution of **10 seconds**; a ``/states/all`` call spends several of those
+         *     credits. The bbox is rounded to one decimal and cached for
+         *     ``AIR_TRAFFIC_TTL_SECONDS`` (60 s) per process, so repeated polling of the
+         *     same view is free. A cache hit never touches the network.
+         *
+         *     A viewport wider than 10° on either axis is rejected with 400
+         *     (``bbox_too_large``) instead of paying for a continental query. Upstream
+         *     429/5xx/timeout/invalid payloads become a machine-readable 503
+         *     (``air_traffic_unavailable``); the handler never lets an OpenSky exception
+         *     escape.
+         */
+        get: operations["map_aircraft_api_v1_map_aircraft_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -830,6 +895,47 @@ export interface components {
             error?: string | null;
             /** Issued At */
             issued_at?: string | null;
+        };
+        /**
+         * Aircraft
+         * @description One OpenSky state vector, reduced to what the overlay draws.
+         */
+        Aircraft: {
+            /** Altitude M */
+            altitude_m?: number | null;
+            /** Callsign */
+            callsign?: string | null;
+            /** Heading */
+            heading?: number | null;
+            /** Icao24 */
+            icao24: string;
+            /** Lat */
+            lat: number;
+            /** Lon */
+            lon: number;
+            /** On Ground */
+            on_ground: boolean;
+            /** Velocity Ms */
+            velocity_ms?: number | null;
+        };
+        /**
+         * AircraftCollection
+         * @description ``GET /api/map/aircraft``: a snapshot for one viewport, nearest first.
+         */
+        AircraftCollection: {
+            /** Aircraft */
+            aircraft: components["schemas"]["Aircraft"][];
+            /**
+             * Source
+             * @default opensky
+             * @constant
+             */
+            source: "opensky";
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
         };
         /** BenchmarkResponse */
         BenchmarkResponse: {
@@ -1759,6 +1865,52 @@ export interface operations {
             };
         };
     };
+    map_aircraft_api_map_aircraft_get: {
+        parameters: {
+            query: {
+                /** @description Viewport as minLon,minLat,maxLon,maxLat (at most 10° on each axis). */
+                bbox: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AircraftCollection"];
+                };
+            };
+            /** @description Malformed or too-wide bbox */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description OpenSky unavailable or the overlay is disabled */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     map_stations_api_map_stations_get: {
         parameters: {
             query?: never;
@@ -2182,6 +2334,52 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                 };
+            };
+        };
+    };
+    map_aircraft_api_v1_map_aircraft_get: {
+        parameters: {
+            query: {
+                /** @description Viewport as minLon,minLat,maxLon,maxLat (at most 10° on each axis). */
+                bbox: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AircraftCollection"];
+                };
+            };
+            /** @description Malformed or too-wide bbox */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description OpenSky unavailable or the overlay is disabled */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

@@ -30,6 +30,7 @@ from app.routers import (
 )
 from app.routers.map import router as map_router
 from app.services.aemet import AemetService
+from app.services.air_traffic import AirTrafficService
 from app.services.geo import GeocodingService
 
 logger = logging.getLogger(__name__)
@@ -110,6 +111,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.db = db
         app.state.aemet = AemetService(settings)
         app.state.geo = GeocodingService(settings)
+        app.state.air_traffic = AirTrafficService(settings)
         # One background task per process; awaited on shutdown so it is never
         # orphaned. ``ping`` above already guaranteed Mongo is reachable, so the
         # first request is served without waiting for indexes/seeding.
@@ -145,6 +147,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     task.cancel()
             await app.state.aemet.aclose()
             await app.state.geo.aclose()
+            await app.state.air_traffic.aclose()
             client.close()
             logger.info("MongoDB client closed")
 

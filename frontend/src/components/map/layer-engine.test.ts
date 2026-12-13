@@ -35,6 +35,23 @@ describe('layer engine sources', () => {
     expect(resolveTiles(layerById('radar')!, RADAR_URL)).toEqual([RADAR_URL])
   })
 
+  it('keeps the topo-relief layer visible past the source zoom ceiling', () => {
+    const spec = layerById('topo-relief')!
+    const layer = layerSpecFor(spec, pref('topo-relief'), '#000')
+    if (!layer) throw new Error('expected a topo-relief layer')
+    const minzoom = layer.minzoom ?? 0
+    const maxzoom = layer.maxzoom ?? 0
+    /* MapLibre hides a layer when zoom >= maxzoom. OpenTopoMap serves z17
+       tiles, so the overlay must still draw at z16.9, z17 and z18 while the
+       source itself stops requesting new tiles at 17. */
+    for (const zoom of [16.9, 17, 18]) {
+      expect(zoom).toBeGreaterThanOrEqual(minzoom)
+      expect(zoom).toBeLessThan(maxzoom)
+    }
+    expect(maxzoom).toBe(19)
+    expect(sourceSpecFor(spec, null)?.maxzoom).toBe(17)
+  })
+
   it('passes a bad URL through to MapLibre instead of hiding it', () => {
     const broken: MapLayerSpec = {
       ...layerById('topo-relief')!,
@@ -66,7 +83,7 @@ describe('layer engine paint and stack', () => {
     if (raster?.type !== 'raster') throw new Error('expected a raster layer')
     expect(raster.paint?.['raster-opacity']).toBe(0.4)
     expect(raster.minzoom).toBe(0)
-    expect(raster.maxzoom).toBe(17)
+    expect(raster.maxzoom).toBe(19)
 
     const hillshade = layerSpecFor(layerById('hillshade')!, pref('hillshade', { opacity: 0.5 }), '#111')
     if (hillshade?.type !== 'hillshade') throw new Error('expected a hillshade layer')
@@ -94,6 +111,7 @@ describe('layer engine paint and stack', () => {
       'hillshade',
       'topo-relief',
       'radar',
+      'aircraft',
     ])
     const moved = [prefs[0], prefs[2], prefs[1]]
     expect(orderedLayerPrefs(moved, LAYER_CATALOG).map(({ spec }) => spec.id)).toEqual([
