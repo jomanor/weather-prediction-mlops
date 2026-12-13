@@ -27,8 +27,6 @@ touches Mongo to recompute its validator.
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
@@ -36,7 +34,8 @@ from dataclasses import dataclass
 from typing import Any, TypeVar
 
 from fastapi import Request, Response
-from pydantic import BaseModel
+
+from app.core.http_cache import etag_for, if_none_match
 
 T = TypeVar("T")
 
@@ -122,42 +121,6 @@ class TTLCache:
         self._inflight.pop(key, None)
 
 
-def _serialize(payload: Any) -> str:
-    """Deterministic JSON for the supported payload shapes (pydantic / list / dict)."""
-    if isinstance(payload, BaseModel):
-        return payload.model_dump_json()
-    if isinstance(payload, (list, tuple)):
-        return "[" + ",".join(_serialize(item) for item in payload) + "]"
-    return json.dumps(payload, default=str, sort_keys=True)
-
-
-def etag_for(payload: Any) -> str:
-    """Strong ETag: sha256 of the serialized payload, so it changes with the data."""
-    digest = hashlib.sha256(_serialize(payload).encode("utf-8")).hexdigest()
-    return f'"{digest}"'
-
-
-def _if_none_match(request: Request, etag: str) -> bool:
-    """RFC 7232 §3.2: ``*`` matches any representation; otherwise any listed tag.
-
-    The header may carry a comma-separated list of validators, and the client may
-    send weak tags (``W/"..."``); If-None-Match uses the weak comparison, so the
-    ``W/`` prefix is stripped before comparing.
-    """
-    value = request.headers.get("if-none-match")
-    if not value:
-        return False
-    for candidate in value.split(","):
-        candidate = candidate.strip()
-        if candidate == "*":
-            return True
-        if candidate.startswith("W/"):
-            candidate = candidate[2:].strip()
-        if candidate == etag:
-            return True
-    return False
-
-
 def cache_headers(ttl_seconds: int, etag: str) -> dict[str, str]:
     return {
         "ETag": etag,
@@ -215,6 +178,21 @@ async def _load_once(
     return await asyncio.shield(task)
 
 
+async def _cached_entry(
+    request: Request,
+    cache: TTLCache,
+    key: str,
+    ttl_seconds: int,
+    loader: Callable[[], Awaitable[T]],
+) -> tuple[T, str]:
+    """Return ``(value, etag)`` from the cache, single-flighting a cold miss."""
+    hit = cache.get(key)
+    request.state.cache_hit = hit is not None
+    if hit is None:
+        return await _load_once(cache, key, ttl_seconds, loader)
+    return hit
+
+
 async def cached(
     request: Request,
     response: Response,
@@ -235,18 +213,31 @@ async def cached(
     served from the cache, which is the value the access-log line reports. A
     304 derived from a cached validator counts as a hit, because no loader ran.
     """
-    hit = cache.get(key)
-    request.state.cache_hit = hit is not None
-    if hit is None:
-        value, etag = await _load_once(cache, key, ttl_seconds, loader)
-    else:
-        value, etag = hit
+    value, etag = await _cached_entry(request, cache, key, ttl_seconds, loader)
 
     headers = cache_headers(ttl_seconds, etag)
-    if _if_none_match(request, etag):
+    if if_none_match(request, etag):
         return Response(status_code=304, headers=headers)
 
     response.headers.update(headers)
+    return value
+
+
+async def cached_value(
+    request: Request,
+    cache: TTLCache,
+    key: str,
+    ttl_seconds: int,
+    loader: Callable[[], Awaitable[T]],
+) -> T:
+    """The cached payload without the HTTP response layer.
+
+    Routes that build their own conditional response (for example with
+    :func:`app.core.http_cache.conditional_json`) use this so a cache hit still
+    skips the loader, while the response helper owns the bytes and headers.
+    ``request.state.cache_hit`` is recorded exactly as :func:`cached` does.
+    """
+    value, _ = await _cached_entry(request, cache, key, ttl_seconds, loader)
     return value
 
 
