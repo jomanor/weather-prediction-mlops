@@ -1,5 +1,5 @@
 import { Boxes, ChevronDown, ChevronRight } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
@@ -33,6 +33,29 @@ const STAGE_LABELS: Record<string, string> = {
 
 export function stageLabel(stage: string): string {
   return STAGE_LABELS[stage] ?? stage
+}
+
+/** Production first, then staging, then history; unknown stages sink last. */
+const STAGE_ORDER: Record<string, number> = { production: 0, staging: 1, superseded: 2 }
+
+/**
+ * Display order of the registry table.
+ *
+ * The API sorts by ``(model_name, timestamp desc)`` so a model's history stays
+ * together; that put 65 artefacts in name order while the panel claimed
+ * "newest first". This orders the slots a reader cares about first (what is
+ * serving, then what could be promoted) and keeps each slot's newest artefact
+ * first.
+ */
+export function sortModels<T extends { name: string; stage?: string | null; created_at?: string | null }>(
+  models: readonly T[],
+): T[] {
+  return [...models].sort(
+    (a, b) =>
+      (STAGE_ORDER[a.stage ?? ''] ?? 3) - (STAGE_ORDER[b.stage ?? ''] ?? 3) ||
+      a.name.localeCompare(b.name) ||
+      (b.created_at ?? '').localeCompare(a.created_at ?? ''),
+  )
 }
 
 /** Skill thresholds: ≥ 0.3 is a solid win, 0–0.3 marginal, < 0 worse than the baseline. */
@@ -76,6 +99,7 @@ function DriftBadge({ diagnostics }: { diagnostics: ModelDiagnostics }) {
 export function ModelsPanel() {
   const models = useModels()
   const [expanded, setExpanded] = useState<string | null>(null)
+  const ordered = useMemo(() => sortModels(models.data?.models ?? []), [models.data?.models])
 
   return (
     <div className="space-y-5">
@@ -89,7 +113,7 @@ export function ModelsPanel() {
         <Panel flush>
           <PanelHeader
             title="Modelos registrados"
-            subtitle="Ordenados por fecha de entrenamiento, más reciente primero"
+            subtitle="Producción primero; dentro de cada modelo, el artefacto más reciente"
             actions={
               models.data ? (
                 <span className="nums text-[10px] text-fg-3">{models.data.count} artefactos</span>
@@ -117,29 +141,32 @@ export function ModelsPanel() {
                   <tr className="border-b border-line">
                     <th className="w-8 px-2 py-2" aria-label="Detalle" />
                     <th className="label px-4 py-2 text-left font-normal">Modelo</th>
-                    <th className="label px-4 py-2 text-left font-normal">Objetivo</th>
+                    <th className="label hidden px-4 py-2 text-left font-normal sm:table-cell">Objetivo</th>
                     <th className="label px-4 py-2 text-right font-normal">Horizonte</th>
-                    <th className="label px-4 py-2 text-right font-normal">RMSE</th>
-                    <th className="label px-4 py-2 text-right font-normal">MAE</th>
-                    <th className="label px-4 py-2 text-right font-normal">R²</th>
+                    <th className="label hidden px-4 py-2 text-right font-normal sm:table-cell">RMSE</th>
+                    <th className="label hidden px-4 py-2 text-right font-normal sm:table-cell">MAE</th>
+                    <th className="label hidden px-4 py-2 text-right font-normal sm:table-cell">R²</th>
                     <th className="label px-4 py-2 text-right font-normal" title="1 − rmse / persistencia; en lluvia 1 − brier / persistencia">
                       Skill
                     </th>
-                    <th className="label px-4 py-2 text-right font-normal" title="Fracción de residuos de test dentro del intervalo">
+                    <th
+                      className="label hidden px-4 py-2 text-right font-normal sm:table-cell"
+                      title="Fracción de residuos de test dentro del intervalo"
+                    >
                       Cobertura
                     </th>
                     <th
-                      className="label px-4 py-2 text-left font-normal"
+                      className="label hidden px-4 py-2 text-left font-normal sm:table-cell"
                       title="PSI de deriva train→test por feature (máximo); <0,1 estable, ≤0,25 aviso, >0,25 deriva"
                     >
                       Deriva
                     </th>
-                    <th className="label px-4 py-2 text-left font-normal">Entrenado</th>
+                    <th className="label hidden px-4 py-2 text-left font-normal sm:table-cell">Entrenado</th>
                     <th className="label px-4 py-2 text-left font-normal">Estado</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {models.data.models.map((model) => {
+                  {ordered.map((model) => {
                     const key = `${model.name}-${model.version}`
                     const open = expanded === key
                     const { metrics } = model
@@ -151,20 +178,25 @@ export function ModelsPanel() {
                         summary={
                           <>
                             <td className="px-4 py-2.5">
-                              <div className="font-medium text-fg">{model.name}</div>
+                              <div
+                                className="max-w-[9rem] truncate font-medium text-fg sm:max-w-none"
+                                title={model.name}
+                              >
+                                {model.name}
+                              </div>
                               <div className="nums text-[10px] text-fg-3">{model.version}</div>
                             </td>
-                            <td className="px-4 py-2.5 text-fg-2">{model.target}</td>
+                            <td className="hidden px-4 py-2.5 text-fg-2 sm:table-cell">{model.target}</td>
                             <td className="nums px-4 py-2.5 text-right text-fg-2">
                               +{model.horizon_hours} h
                             </td>
-                            <td className="nums px-4 py-2.5 text-right text-fg-2">
+                            <td className="nums hidden px-4 py-2.5 text-right text-fg-2 sm:table-cell">
                               {formatNumber(metrics.rmse ?? null, PRECISION.error)}
                             </td>
-                            <td className="nums px-4 py-2.5 text-right text-fg-2">
+                            <td className="nums hidden px-4 py-2.5 text-right text-fg-2 sm:table-cell">
                               {formatNumber(metrics.mae ?? null, PRECISION.error)}
                             </td>
-                            <td className="nums px-4 py-2.5 text-right text-fg-2">
+                            <td className="nums hidden px-4 py-2.5 text-right text-fg-2 sm:table-cell">
                               {formatNumber(metrics.r2 ?? null, PRECISION.skill)}
                             </td>
                             <td className="px-4 py-2.5 text-right">
@@ -172,7 +204,7 @@ export function ModelsPanel() {
                                 {formatNumber(metrics.skill_score ?? null, PRECISION.skill)}
                               </Badge>
                             </td>
-                            <td className="nums px-4 py-2.5 text-right text-fg-2">
+                            <td className="nums hidden px-4 py-2.5 text-right text-fg-2 sm:table-cell">
                               {formatPercent(
                                 isNum(metrics.coverage) ? metrics.coverage * 100 : null,
                                 PRECISION.percent,
@@ -186,10 +218,10 @@ export function ModelsPanel() {
                                 </span>
                               ) : null}
                             </td>
-                            <td className="px-4 py-2.5">
+                            <td className="hidden px-4 py-2.5 sm:table-cell">
                               <DriftBadge diagnostics={model.diagnostics} />
                             </td>
-                            <td className="nums px-4 py-2.5 text-fg-3">
+                            <td className="nums hidden px-4 py-2.5 text-fg-3 sm:table-cell">
                               {formatDateTime(model.created_at)}
                             </td>
                             <td className="px-4 py-2.5">

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useModels } from '@/features/models/queries'
-import { ModelsPanel, stageLabel } from '@/features/system/components/ModelsPanel'
+import { ModelsPanel, sortModels, stageLabel } from '@/features/system/components/ModelsPanel'
 
 /**
  * Finding 17: one precision authority. The row and the expander printed the same
@@ -164,5 +164,33 @@ describe('ModelsPanel has no manual refresh control', () => {
     } as unknown as ReturnType<typeof useModels>)
     render(<ModelsPanel />)
     expect(screen.getByRole('button', { name: 'Reintentar' })).toBeInTheDocument()
+  })
+})
+
+describe('ModelsPanel ordering', () => {
+  it('puts what is serving first, then candidates, then history', () => {
+    const sorted = sortModels([
+      { name: 'z_history', stage: 'superseded', created_at: '2026-12-01T00:00:00Z' },
+      { name: 'a_staging', stage: 'staging', created_at: '2026-12-02T00:00:00Z' },
+      { name: 'b_prod', stage: 'production', created_at: '2026-11-01T00:00:00Z' },
+    ])
+    expect(sorted.map((model) => model.name)).toEqual(['b_prod', 'a_staging', 'z_history'])
+  })
+
+  it('keeps the newest artefact first inside one model', () => {
+    const sorted = sortModels([
+      { name: 'temp_1h', stage: 'staging', created_at: '2026-12-01T00:00:00Z' },
+      { name: 'temp_1h', stage: 'staging', created_at: '2026-12-09T00:00:00Z' },
+    ])
+    expect(sorted[0].created_at).toBe('2026-12-09T00:00:00Z')
+  })
+
+  it('never mutates the array it is given', () => {
+    const input = [
+      { name: 'b', stage: 'staging' },
+      { name: 'a', stage: 'production' },
+    ]
+    sortModels(input)
+    expect(input.map((model) => model.name)).toEqual(['b', 'a'])
   })
 })
