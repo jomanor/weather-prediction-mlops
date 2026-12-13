@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 
-import { HOURS, buildDiurnalMatrix } from '@/features/analytics/transforms'
-import type { DiurnalCell } from '@/features/analytics/schemas'
+import type { DiurnalCell } from '@/api/schemas'
+import { HOURS, buildDiurnalMatrix } from '@/lib/analytics'
 import { cn } from '@/lib/cn'
 import { formatNumber, isNum } from '@/lib/format'
 import { RAMP_STEPS, rampColor, rampDomain, rampToken } from '@/lib/ramps'
@@ -29,7 +29,7 @@ export function DiurnalHeatmap({
       {/* `relative` keeps the sticky first column from leaking into the root
           scroll area (Chrome counts the 618 px table content as page overflow
           otherwise, so the whole app can pan horizontally at 390 px). */}
-      <table className="relative border-separate border-spacing-[3px] text-[10px]">
+      <table className="relative border-separate border-spacing-[3px] text-badge">
         <caption className="sr-only">
           Temperatura media por estación y hora local, en grados centígrados
         </caption>
@@ -88,7 +88,7 @@ export function DiurnalHeatmap({
         </tbody>
       </table>
 
-      <div className="mt-3 flex items-center gap-2 pl-1 text-[10px] text-fg-3">
+      <div className="mt-3 flex items-center gap-2 pl-1 text-badge text-fg-3">
         <span className="nums">{formatNumber(domain[0], 0)}°</span>
         <span className="flex" aria-hidden>
           {Array.from({ length: RAMP_STEPS.temp }, (_, step) => (

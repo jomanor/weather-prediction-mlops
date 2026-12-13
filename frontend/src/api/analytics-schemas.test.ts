@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { diurnalSchema, windRoseSchema } from '@/features/analytics/schemas'
+import { diurnalSchema, windRoseSchema } from '@/api/schemas'
 
 describe('windRoseSchema (/analytics/wind-rose)', () => {
   it('keeps a null mean speed instead of inventing one', () => {

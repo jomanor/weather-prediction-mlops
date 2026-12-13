@@ -1,8 +1,18 @@
 import { useQuery, type UseQueryOptions, type UseQueryResult } from '@tanstack/react-query'
 import { z } from 'zod'
 
+import { ANALYTICS_BOUNDS, clampDays } from '@/lib/analytics'
+
+import { CACHE_RETENTION, DEFAULT_STALE_TIME, FRESHNESS } from './cache'
 import { apiGet, apiGetWithDataAge, type DataAgeResponse } from './client'
-import { benchmarkSummarySchema, citySchema, weatherQualitySchema } from './schemas'
+import {
+  benchmarkSummarySchema,
+  citySchema,
+  diurnalSchema,
+  seriesResponseSchema,
+  weatherQualitySchema,
+  windRoseSchema,
+} from './schemas'
 
 /**
  * Shared query layer.
@@ -11,8 +21,6 @@ import { benchmarkSummarySchema, citySchema, weatherQualitySchema } from './sche
  * cache-key map and the hooks that more than one feature needs. Feature-scoped
  * hooks live in `features/<name>/queries.ts` and build on `useApiQuery`.
  */
-
-const MINUTE = 60_000
 
 export const queryKeys = {
   cities: ['cities'] as const,
@@ -24,6 +32,9 @@ export const queryKeys = {
   benchmarkSummary: ['benchmark', 'summary'] as const,
   models: ['models'] as const,
   quality: (days: number) => ['weather', 'quality', days] as const,
+  analyticsWindRose: (city: string, days: number) =>
+    ['analytics', 'wind-rose', city, days] as const,
+  analyticsDiurnal: (days: number) => ['analytics', 'diurnal', days] as const,
 }
 
 interface ApiQueryOptions<T> {
@@ -45,7 +56,8 @@ export function useApiQuery<T>(
   return useQuery<T, Error, T, readonly unknown[]>({
     queryKey: key,
     queryFn: ({ signal }) => apiGet(path, schema, { signal, allowNotFound }),
-    staleTime: MINUTE,
+    staleTime: DEFAULT_STALE_TIME,
+    gcTime: CACHE_RETENTION,
     retry: 1,
     ...rest,
   })
@@ -86,7 +98,8 @@ export function useApiQueryWithDataAge<T>(
   const query = useQuery<DataAgeResponse<T>, Error, DataAgeResponse<T>, readonly unknown[]>({
     queryKey: key,
     queryFn: ({ signal }) => apiGetWithDataAge(path, schema, { signal, allowNotFound }),
-    staleTime: MINUTE,
+    staleTime: DEFAULT_STALE_TIME,
+    gcTime: CACHE_RETENTION,
     retry: 1,
     ...rest,
   })
@@ -102,12 +115,14 @@ export function useApiQueryWithDataAge<T>(
 
 /** Station registry; used by the shell search, the overview and the charts. */
 export const useCities = () =>
-  useApiQuery(queryKeys.cities, '/cities', z.array(citySchema), { staleTime: 30 * MINUTE })
+  useApiQuery(queryKeys.cities, '/cities', z.array(citySchema), {
+    staleTime: FRESHNESS.registry,
+  })
 
 /** National MAE roll-up shared by the overview and the benchmark page. */
 export const useBenchmarkSummary = () =>
   useApiQuery(queryKeys.benchmarkSummary, '/benchmark', benchmarkSummarySchema, {
-    refetchInterval: 30 * MINUTE,
+    staleTime: FRESHNESS.pipeline,
   })
 
 /** Per-city data-quality meter; backend caches 300 s, so a 5 min staleTime fits. */
@@ -116,5 +131,80 @@ export const useWeatherQuality = (days = 7) =>
     queryKeys.quality(days),
     `/weather/quality?days=${days}`,
     weatherQualitySchema,
-    { staleTime: 5 * MINUTE },
+    { staleTime: FRESHNESS.quality },
   )
+
+/**
+ * Exactly the columns the station surface renders, as accepted by the backend's
+ * `FIELDS_QUERY` (it rejects anything outside `WEATHER_FIELDS` with a 422):
+ *
+ * - hero card: `temperature`, `apparent_temperature`, `humidity`, `pressure`,
+ *   `wind_speed`, `wind_direction`, `precipitation`, `cloud_cover`,
+ *   `weather_code`, `is_day` (the icon reads the station's own day flag);
+ * - chart: `temperature`, `precipitation`, `wind_speed`.
+ *
+ * The union is the whole contract today, so the projection saves nothing yet —
+ * it is pinned so an 11th `weather_data` column cannot start arriving in a
+ * payload nobody reads. `latitude`/`longitude`/`city`/`observed_at` are the
+ * identity columns and are always projected by the API.
+ */
+export const STATION_SERIES_FIELDS = [
+  'temperature',
+  'apparent_temperature',
+  'humidity',
+  'pressure',
+  'wind_speed',
+  'wind_direction',
+  'precipitation',
+  'cloud_cover',
+  'weather_code',
+  'is_day',
+] as const
+
+const stationSeriesPath = (city: string, hours: number) =>
+  `/weather/series?cities=${encodeURIComponent(city)}&hours=${hours}` +
+  `&fields=${STATION_SERIES_FIELDS.join(',')}`
+
+/**
+ * One bulk observation request per station instead of `/weather/current/{city}`
+ * + `/weather/history/{city}`: the newest point is the hero observation and the
+ * ordered points are the chart series, so the two can never disagree about what
+ * was observed.
+ *
+ * `step_hours` is left at the backend default (1 h = no downsampling), which is
+ * what keeps the point count identical to the `/history` call it replaces.
+ * Polling follows the old `useCurrentWeather` cadence (5 min): it is the
+ * station surface's live window, so it may re-read the same rows between ingest
+ * writes.
+ */
+export const useStationSeries = (city: string, hours = 24) =>
+  useApiQuery(queryKeys.series(city, hours), stationSeriesPath(city, hours), seriesResponseSchema, {
+    refetchInterval: FRESHNESS.series,
+    staleTime: FRESHNESS.series,
+    enabled: Boolean(city),
+  })
+
+/* Analytics hooks live here (not in a feature) because two surfaces consume
+   them: the station's climate dialog and the user-composable dashboard. */
+export function useAnalyticsWindRose(
+  city: string,
+  days: number = ANALYTICS_BOUNDS.windRose.default,
+) {
+  const bounded = clampDays(days, ANALYTICS_BOUNDS.windRose)
+  return useApiQuery(
+    queryKeys.analyticsWindRose(city, bounded),
+    `/analytics/wind-rose?city=${encodeURIComponent(city)}&days=${bounded}`,
+    windRoseSchema,
+    { enabled: Boolean(city), staleTime: FRESHNESS.pipeline },
+  )
+}
+
+export function useAnalyticsDiurnal(days: number = ANALYTICS_BOUNDS.diurnal.default) {
+  const bounded = clampDays(days, ANALYTICS_BOUNDS.diurnal)
+  return useApiQuery(
+    queryKeys.analyticsDiurnal(bounded),
+    `/analytics/diurnal?days=${bounded}`,
+    diurnalSchema,
+    { staleTime: FRESHNESS.pipeline },
+  )
+}

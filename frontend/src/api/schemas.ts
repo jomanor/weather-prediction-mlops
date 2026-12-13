@@ -344,3 +344,41 @@ export const citySchema = z.object({
   longitude: z.number(),
 })
 export type City = z.infer<typeof citySchema>
+
+/** Counts are never fabricated: a missing count is zero rows, not `null`. */
+const sampleCount = z
+  .number()
+  .nullish()
+  .transform((value) => value ?? 0)
+
+/** `GET /api/analytics/wind-rose` — 16 direction sectors, speed km/h. */
+export const windRoseSectorSchema = z.object({
+  sector: z.number(),
+  count: sampleCount,
+  mean_speed: nullableNumber,
+})
+export type WindRoseSector = z.infer<typeof windRoseSectorSchema>
+
+export const windRoseSchema = z.object({
+  city: z.string(),
+  days: z.number(),
+  generated_at: nullableString,
+  sectors: z.array(windRoseSectorSchema),
+})
+export type WindRose = z.infer<typeof windRoseSchema>
+
+/** `GET /api/analytics/diurnal` — every canonical city × local hour. */
+export const diurnalCellSchema = z.object({
+  city: z.string(),
+  hour: z.number(),
+  tmean: nullableNumber,
+  n: sampleCount,
+})
+export type DiurnalCell = z.infer<typeof diurnalCellSchema>
+
+export const diurnalSchema = z.object({
+  days: z.number(),
+  generated_at: nullableString,
+  cells: z.array(diurnalCellSchema),
+})
+export type Diurnal = z.infer<typeof diurnalSchema>

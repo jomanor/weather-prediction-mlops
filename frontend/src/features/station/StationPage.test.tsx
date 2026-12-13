@@ -34,14 +34,14 @@ vi.mock('@/api/queries', () => ({
       { name: 'Pasadena', latitude: 34.15, longitude: -118.14 },
     ],
   }),
-}))
-
-vi.mock('@/features/station/queries', () => ({
-  PREDICTION_HORIZONS: [1, 3, 6, 12, 24],
   useStationSeries: (city: string, hours: number) => {
     mocks.seriesArgs.push({ city, hours })
     return { ...mocks.series, refetch: vi.fn(), isFetching: false }
   },
+}))
+
+vi.mock('@/features/station/queries', () => ({
+  PREDICTION_HORIZONS: [1, 3, 6, 12, 24],
   usePredictions: () => mocks.predictions,
 }))
 

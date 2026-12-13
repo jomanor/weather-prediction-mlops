@@ -1,15 +1,14 @@
 import { ChartLine } from 'lucide-react'
 import { useMemo, type ComponentType, type ReactNode } from 'react'
 
+import { useAnalyticsDiurnal, useAnalyticsWindRose, useStationSeries } from '@/api/queries'
 import { usePreferences } from '@/app/preferences'
 import type { WeatherPoint } from '@/api/schemas'
+import { DiurnalHeatmap } from '@/components/charts/DiurnalHeatmap'
 import { HistoryChart } from '@/components/charts/HistoryChart'
+import { WindRose } from '@/components/charts/WindRose'
 import { Button } from '@/components/ui/Button'
 import { EmptyState, ErrorState, LoadingBlock } from '@/components/ui/Feedback'
-import { DiurnalHeatmap } from '@/features/analytics/components/DiurnalHeatmap'
-import { WindRose } from '@/features/analytics/components/WindRose'
-import { useAnalyticsDiurnal, useAnalyticsWindRose } from '@/features/analytics/queries'
-import { useStationSeries } from '@/features/station/queries'
 import {
   DAY_OPTIONS,
   HOUR_OPTIONS,

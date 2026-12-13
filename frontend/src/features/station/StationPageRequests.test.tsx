@@ -6,8 +6,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CurrentWeather, SeriesResponse } from '@/api/schemas'
 import { PreferencesProvider } from '@/app/preferences'
+import { STATION_SERIES_FIELDS } from '@/api/queries'
 import { StationPage } from '@/features/station/StationPage'
-import { STATION_SERIES_FIELDS } from '@/features/station/queries'
 import { StationSelectionProvider } from '@/hooks/useStationSelection'
 
 /**

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { driftLabel, driftTone, maxDriftPsi } from '@/features/models/diagnostics'
+import { driftLabel, driftTone, maxDriftPsi } from '@/lib/models'
 
 describe('maxDriftPsi', () => {
   it('returns null when no diagnostics or no finite PSI is present', () => {

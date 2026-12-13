@@ -39,7 +39,7 @@ export function AemetNotice({
 
   if (variant === 'inline') {
     return (
-      <div className="flex items-start gap-2 border-t border-line px-4 py-3 text-[11px] leading-relaxed">
+      <div className="flex items-start gap-2 border-t border-line px-4 py-3 text-label leading-relaxed">
         <Info className="mt-0.5 h-3 w-3 shrink-0 text-warn" />
         <div>
           <p className="font-medium text-fg">{title}</p>

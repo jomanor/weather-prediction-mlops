@@ -5,7 +5,7 @@ import {
   buildDiurnalMatrix,
   buildWindRose,
   clampDays,
-} from '@/features/analytics/transforms'
+} from '@/lib/analytics'
 
 describe('clampDays', () => {
   /* Only the two retained views have bounds now; `daily` went with the
