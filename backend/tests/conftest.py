@@ -214,8 +214,8 @@ def aemet(aemet_temps, now) -> FakeAemetService:
 def city_repo() -> FakeCityRepository:
     return FakeCityRepository(
         [
-            City(name="Madrid", latitude=40.4168, longitude=-3.7038),
-            City(name="Alicante", latitude=38.3452, longitude=-0.4810),
+            City(name="Madrid", country="ES", latitude=40.4168, longitude=-3.7038),
+            City(name="Alicante", country="ES", latitude=38.3452, longitude=-0.4810),
         ]
     )
 

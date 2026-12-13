@@ -20,8 +20,8 @@ async def test_list_cities_returns_objects_sorted(client):
 
     assert response.status_code == 200
     assert response.json() == [
-        {"name": "Alicante", "latitude": 38.3452, "longitude": -0.481},
-        {"name": "Madrid", "latitude": 40.4168, "longitude": -3.7038},
+        {"name": "Alicante", "country": "ES", "latitude": 38.3452, "longitude": -0.481},
+        {"name": "Madrid", "country": "ES", "latitude": 40.4168, "longitude": -3.7038},
     ]
 
 
@@ -29,11 +29,16 @@ async def test_create_city_trims_name_and_persists(client):
     response = await client.post(
         "/api/cities",
         headers=WRITE_AUTH,
-        json={"name": "  Sevilla ", "latitude": 37.3891, "longitude": -5.9845},
+        json={"name": "  Sevilla ", "country": "es", "latitude": 37.3891, "longitude": -5.9845},
     )
 
     assert response.status_code == 201
-    assert response.json() == {"name": "Sevilla", "latitude": 37.3891, "longitude": -5.9845}
+    assert response.json() == {
+        "name": "Sevilla",
+        "country": "ES",
+        "latitude": 37.3891,
+        "longitude": -5.9845,
+    }
     names = [city["name"] for city in (await client.get("/api/cities")).json()]
     assert names == ["Alicante", "Madrid", "Sevilla"]
 
@@ -42,25 +47,96 @@ async def test_create_duplicate_is_case_insensitive_409(client):
     response = await client.post(
         "/api/cities",
         headers=WRITE_AUTH,
-        json={"name": "madrid", "latitude": 1.0, "longitude": 2.0},
+        json={"name": "madrid", "country": "ES", "latitude": 1.0, "longitude": 2.0},
     )
 
     assert response.status_code == 409
     body = response.json()
     assert body["error"]["code"] == "conflict"
-    assert body["error"]["message"] == "City 'madrid' already exists"
+    assert body["error"]["message"] == "City 'madrid' already exists in ES"
     assert body["error"]["request_id"] == response.headers["x-request-id"]
+
+
+async def test_same_name_in_two_countries_coexists(client):
+    """The two-Springfields case: the key is (name_key, country), not the name."""
+    first = await client.post(
+        "/api/cities",
+        headers=WRITE_AUTH,
+        json={"name": "Springfield", "country": "US", "latitude": 39.8, "longitude": -89.65},
+    )
+    second = await client.post(
+        "/api/cities",
+        headers=WRITE_AUTH,
+        json={"name": "Springfield", "country": "GB", "latitude": 51.0, "longitude": 0.1},
+    )
+
+    assert first.status_code == second.status_code == 201
+    assert first.json()["country"] == "US"
+    assert second.json()["country"] == "GB"
+    assert [
+        (city["name"], city["country"]) for city in (await client.get("/api/cities")).json()
+    ] == [("Alicante", "ES"), ("Madrid", "ES"), ("Springfield", "GB"), ("Springfield", "US")]
+
+    # Same name *and* country is the only 409.
+    duplicate = await client.post(
+        "/api/cities",
+        headers=WRITE_AUTH,
+        json={"name": "springfield", "country": "us", "latitude": 1.0, "longitude": 2.0},
+    )
+    assert duplicate.status_code == 409
+    assert "already exists in US" in duplicate.json()["error"]["message"]
+
+
+async def test_delete_a_shared_name_requires_the_country(client):
+    for country in ("US", "GB"):
+        assert (
+            await client.post(
+                "/api/cities",
+                headers=WRITE_AUTH,
+                json={
+                    "name": "Springfield",
+                    "country": country,
+                    "latitude": 1.0,
+                    "longitude": 2.0,
+                },
+            )
+        ).status_code == 201
+
+    ambiguous = await client.delete("/api/cities/Springfield", headers=WRITE_AUTH)
+    assert ambiguous.status_code == 409
+    assert "?country=XX" in ambiguous.json()["error"]["message"]
+
+    assert (
+        await client.delete("/api/cities/Springfield?country=gb", headers=WRITE_AUTH)
+    ).status_code == 204
+    remaining = [
+        city["country"]
+        for city in (await client.get("/api/cities")).json()
+        if city["name"] == "Springfield"
+    ]
+    assert remaining == ["US"]
+
+
+@pytest.mark.parametrize("country", ["", "E", "ESP", "12", "E1"])
+async def test_create_with_an_invalid_country_is_422(client, country):
+    response = await client.post(
+        "/api/cities",
+        headers=WRITE_AUTH,
+        json={"name": "Sevilla", "country": country, "latitude": 1.0, "longitude": 2.0},
+    )
+
+    assert response.status_code == 422
 
 
 @pytest.mark.parametrize(
     "payload",
     [
-        {"name": "X", "latitude": 90.1, "longitude": 0.0},
-        {"name": "X", "latitude": -90.1, "longitude": 0.0},
-        {"name": "X", "latitude": 0.0, "longitude": 180.1},
-        {"name": "X", "latitude": 0.0, "longitude": -180.1},
-        {"name": "   ", "latitude": 0.0, "longitude": 0.0},
-        {"name": "X" * 101, "latitude": 0.0, "longitude": 0.0},
+        {"name": "X", "country": "ES", "latitude": 90.1, "longitude": 0.0},
+        {"name": "X", "country": "ES", "latitude": -90.1, "longitude": 0.0},
+        {"name": "X", "country": "ES", "latitude": 0.0, "longitude": 180.1},
+        {"name": "X", "country": "ES", "latitude": 0.0, "longitude": -180.1},
+        {"name": "   ", "country": "ES", "latitude": 0.0, "longitude": 0.0},
+        {"name": "X" * 101, "country": "ES", "latitude": 0.0, "longitude": 0.0},
     ],
 )
 async def test_create_invalid_payload_is_400(client, payload):
@@ -76,7 +152,7 @@ async def test_delete_city_is_204_and_registry_only(client):
     assert response.status_code == 204
     assert response.content == b""
     assert (await client.get("/api/cities")).json() == [
-        {"name": "Alicante", "latitude": 38.3452, "longitude": -0.481}
+        {"name": "Alicante", "country": "ES", "latitude": 38.3452, "longitude": -0.481}
     ]
 
 
@@ -101,7 +177,7 @@ def _unconfigured_client(city_repo) -> AsyncClient:
 
 @pytest.mark.parametrize("prefix", WRITE_PREFIXES)
 async def test_writes_are_503_when_no_token_is_configured(prefix, city_repo):
-    new_city = {"name": "Sevilla", "latitude": 37.3891, "longitude": -5.9845}
+    new_city = {"name": "Sevilla", "country": "ES", "latitude": 37.3891, "longitude": -5.9845}
     async with _unconfigured_client(city_repo) as unconfigured:
         created = await unconfigured.post(prefix, headers=WRITE_AUTH, json=new_city)
         deleted = await unconfigured.delete(f"{prefix}/Madrid", headers=WRITE_AUTH)
@@ -138,7 +214,7 @@ async def test_reads_are_unaffected_when_no_token_is_configured(prefix, city_rep
     ],
 )
 async def test_bad_token_is_401_on_both_writes(prefix, headers, client, city_repo):
-    new_city = {"name": "Sevilla", "latitude": 37.3891, "longitude": -5.9845}
+    new_city = {"name": "Sevilla", "country": "ES", "latitude": 37.3891, "longitude": -5.9845}
 
     created = await client.post(prefix, headers=headers, json=new_city)
     deleted = await client.delete(f"{prefix}/Madrid", headers=headers)
@@ -161,12 +237,17 @@ async def test_correct_token_allows_both_writes(prefix, client, city_repo):
     created = await client.post(
         prefix,
         headers=WRITE_AUTH,
-        json={"name": "Sevilla", "latitude": 37.3891, "longitude": -5.9845},
+        json={"name": "Sevilla", "country": "ES", "latitude": 37.3891, "longitude": -5.9845},
     )
     deleted = await client.delete(f"{prefix}/Madrid", headers=WRITE_AUTH)
 
     assert created.status_code == 201
-    assert created.json() == {"name": "Sevilla", "latitude": 37.3891, "longitude": -5.9845}
+    assert created.json() == {
+        "name": "Sevilla",
+        "country": "ES",
+        "latitude": 37.3891,
+        "longitude": -5.9845,
+    }
     assert deleted.status_code == 204
     assert deleted.content == b""
     assert city_repo.calls == ["get", "upsert", "delete"]
@@ -189,7 +270,7 @@ async def test_a_successful_create_invalidates_the_cached_list(client, city_repo
     created = await client.post(
         "/api/cities",
         headers=WRITE_AUTH,
-        json={"name": "Sevilla", "latitude": 37.3891, "longitude": -5.9845},
+        json={"name": "Sevilla", "country": "ES", "latitude": 37.3891, "longitude": -5.9845},
     )
     assert created.status_code == 201
 
@@ -219,13 +300,13 @@ async def test_a_rejected_write_keeps_the_cached_list(client, city_repo, status)
         rejected = await client.post(
             "/api/cities",
             headers={"Authorization": "Bearer wrong-token"},
-            json={"name": "Sevilla", "latitude": 37.3891, "longitude": -5.9845},
+            json={"name": "Sevilla", "country": "ES", "latitude": 37.3891, "longitude": -5.9845},
         )
     elif status == 409:  # validation fails before the write
         rejected = await client.post(
             "/api/cities",
             headers=WRITE_AUTH,
-            json={"name": "Madrid", "latitude": 40.4168, "longitude": -3.7038},
+            json={"name": "Madrid", "country": "ES", "latitude": 40.4168, "longitude": -3.7038},
         )
     else:  # nothing to delete
         rejected = await client.delete("/api/cities/Atlantis", headers=WRITE_AUTH)
@@ -242,7 +323,7 @@ async def test_a_503_disabled_write_keeps_the_cached_list(city_repo):
         first = await unconfigured.get("/api/cities")
         rejected = await unconfigured.post(
             "/api/cities",
-            json={"name": "Sevilla", "latitude": 37.3891, "longitude": -5.9845},
+            json={"name": "Sevilla", "country": "ES", "latitude": 37.3891, "longitude": -5.9845},
         )
         second = await unconfigured.get("/api/cities")
 
@@ -282,7 +363,7 @@ class _FakeDb:
 
 def test_default_cities_keep_the_producer_names_and_coordinates():
     assert len(DEFAULT_CITIES) == 14
-    assert ("Malaga", 36.7213, -4.4214) in DEFAULT_CITIES  # unaccented on purpose
+    assert ("Malaga", 36.7213, -4.4214, "ES") in DEFAULT_CITIES  # unaccented on purpose
 
 
 def test_default_cities_are_the_fourteen_spanish_stations():
@@ -293,7 +374,7 @@ def test_default_cities_are_the_fourteen_spanish_stations():
     monitors fall back to when the registry is unreadable, so its contents are
     a contract, not an implementation detail.
     """
-    names = [name for name, _, _ in DEFAULT_CITIES]
+    names = [name for name, _, _, _ in DEFAULT_CITIES]
 
     assert len(names) == 14, f"the registry is 14 stations, got {sorted(names)}"
     assert sorted(names) == sorted(
@@ -329,6 +410,7 @@ async def test_seed_inserts_defaults_when_empty():
     assert collection.inserted[0] == {
         "name": "El Ejido",
         "name_key": "el ejido",
+        "country": "ES",
         "latitude": 36.7756,
         "longitude": -2.8144,
     }
@@ -410,7 +492,7 @@ async def test_registry_names_falls_back_to_the_seed_list_when_empty():
     names = await registry_names(_FakeDb(_RegistryCollection()))
 
     assert len(names) == 14
-    assert names == sorted(name for name, _, _ in DEFAULT_CITIES)
+    assert names == sorted(name for name, _, _, _ in DEFAULT_CITIES)
     assert "Pasadena" not in names  # removed 2026-11-11 (audit finding 16)
 
 
@@ -419,7 +501,7 @@ async def test_registry_names_falls_back_without_raising_when_unreadable():
 
     names = await registry_names(_FakeDb(collection))
 
-    assert names == sorted(name for name, _, _ in DEFAULT_CITIES)
+    assert names == sorted(name for name, _, _, _ in DEFAULT_CITIES)
 
 
 async def test_registry_names_follows_additions_and_deletions():

@@ -209,11 +209,20 @@
       "City": {
         "description": "A station in the registry; the POST body uses the same shape.",
         "example": {
+          "country": "ES",
           "latitude": 40.4168,
           "longitude": -3.7038,
           "name": "Madrid"
         },
         "properties": {
+          "country": {
+            "description": "ISO 3166-1 alpha-2 code, normalised upper-case",
+            "maxLength": 2,
+            "minLength": 2,
+            "pattern": "^[A-Z]{2}$",
+            "title": "Country",
+            "type": "string"
+          },
           "latitude": {
             "title": "Latitude",
             "type": "number"
@@ -229,6 +238,7 @@
         },
         "required": [
           "name",
+          "country",
           "latitude",
           "longitude"
         ],
@@ -2201,6 +2211,24 @@
               "title": "Name",
               "type": "string"
             }
+          },
+          {
+            "description": "ISO 3166-1 alpha-2 code; required when the name is shared",
+            "in": "query",
+            "name": "country",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "ISO 3166-1 alpha-2 code; required when the name is shared",
+              "title": "Country"
+            }
           }
         ],
         "responses": {
@@ -2885,6 +2913,24 @@
             "schema": {
               "title": "Name",
               "type": "string"
+            }
+          },
+          {
+            "description": "ISO 3166-1 alpha-2 code; required when the name is shared",
+            "in": "query",
+            "name": "country",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "ISO 3166-1 alpha-2 code; required when the name is shared",
+              "title": "Country"
             }
           }
         ],

@@ -1,10 +1,11 @@
 """MongoDB access for the ``cities`` station registry.
 
 The registry is the source of truth for ingestion: the ingest and backfill
-scripts read it, the API exposes and manages it. ``name_key`` is the
-case-insensitive identity used by the unique index and by lookups, so names stay
-unique regardless of casing while the operator's original casing is preserved
-in ``name``.
+scripts read it, the API exposes and manages it. The identity of a station is
+``(name_key, country)``: ``name_key`` is the case-insensitive name, so casing
+never creates a second document, while two same-named cities in different
+countries are distinct stations. The operator's original casing is preserved in
+``name`` and the country is stored as an upper-case ISO 3166-1 alpha-2 code.
 """
 
 import logging
@@ -12,6 +13,7 @@ from typing import Any
 
 from fastapi import Depends
 from motor.motor_asyncio import AsyncIOMotorDatabase
+from pydantic import ValidationError
 
 from app.core.cities import DEFAULT_CITIES
 from app.core.coerce import to_float
@@ -21,24 +23,39 @@ from app.schemas.city import City
 logger = logging.getLogger(__name__)
 
 
+class AmbiguousCityError(Exception):
+    """A name matches more than one station and the caller did not pick a country."""
+
+
 def name_key(name: str) -> str:
     """Case-insensitive identity for a station name."""
     return name.strip().casefold()
 
 
+def country_key(country: str) -> str:
+    """Normalised ISO 3166-1 alpha-2 identity for a station country."""
+    return country.strip().upper()
+
+
 def city_from_doc(doc: dict[str, Any]) -> City | None:
     """``cities`` document -> City, or None when it cannot be trusted."""
     name = doc.get("name")
+    country = doc.get("country")
     latitude = to_float(doc.get("latitude"))
     longitude = to_float(doc.get("longitude"))
-    if not name or latitude is None or longitude is None:
+    if not name or not country or latitude is None or longitude is None:
         return None
-    return City(name=name, latitude=latitude, longitude=longitude)
+    try:
+        return City(name=name, country=country, latitude=latitude, longitude=longitude)
+    except ValidationError:
+        # A hand-edited or pre-migration document with a bad country is not a
+        # station the API can serve; the migration reports it instead of hiding it.
+        return None
 
 
 def _seed_names() -> list[str]:
     """Sorted names from the seed tuple: the registry's fallback set."""
-    return sorted({name for name, _, _ in DEFAULT_CITIES})
+    return sorted({name for name, _, _, _ in DEFAULT_CITIES})
 
 
 async def registry_names(db: AsyncIOMotorDatabase) -> list[str]:
@@ -78,22 +95,37 @@ class CityRepository:
         docs = [doc async for doc in cursor]
         return [city for city in (city_from_doc(doc) for doc in docs) if city is not None]
 
-    async def get(self, name: str) -> City | None:
-        doc = await self._collection.find_one({"name_key": name_key(name)})
+    async def get(self, name: str, country: str) -> City | None:
+        query = {"name_key": name_key(name), "country": country_key(country)}
+        doc = await self._collection.find_one(query)
         return city_from_doc(doc) if doc is not None else None
 
     async def upsert(self, city: City) -> City:
         doc = {
             "name": city.name,
             "name_key": name_key(city.name),
+            "country": country_key(city.country),
             "latitude": city.latitude,
             "longitude": city.longitude,
         }
-        await self._collection.replace_one({"name_key": doc["name_key"]}, doc, upsert=True)
+        identity = {"name_key": doc["name_key"], "country": doc["country"]}
+        await self._collection.replace_one(identity, doc, upsert=True)
         return city
 
-    async def delete(self, name: str) -> bool:
-        result = await self._collection.delete_one({"name_key": name_key(name)})
+    async def delete(self, name: str, country: str | None = None) -> bool:
+        """Delete one station. Raises ``AmbiguousCityError`` when the name is shared.
+
+        ``DELETE /cities/{name}`` predates the country key: with one match it
+        still works unchanged. Once the same name exists in two countries the
+        caller must name the country, otherwise deleting an arbitrary one of
+        them would be a data-loss surprise.
+        """
+        query: dict[str, Any] = {"name_key": name_key(name)}
+        if country is not None:
+            query["country"] = country_key(country)
+        elif await self._collection.count_documents(query) > 1:
+            raise AmbiguousCityError(name)
+        result = await self._collection.delete_one(query)
         return result.deleted_count > 0
 
 
@@ -109,8 +141,14 @@ async def seed_default_cities(db: AsyncIOMotorDatabase) -> bool:
             return False
         await collection.insert_many(
             [
-                {"name": name, "name_key": name_key(name), "latitude": lat, "longitude": lon}
-                for name, lat, lon in DEFAULT_CITIES
+                {
+                    "name": name,
+                    "name_key": name_key(name),
+                    "country": country,
+                    "latitude": lat,
+                    "longitude": lon,
+                }
+                for name, lat, lon, country in DEFAULT_CITIES
             ],
             ordered=False,
         )

@@ -120,7 +120,7 @@ BATCH_UPSERT_SIZE = 100  # MongoDB upsert batch size
 #: {name: (lat, lon)} for the seed stations, used only when the registry is
 #: empty or unreachable — the ``cities`` collection is the runtime source.
 FALLBACK_CITIES: dict[str, tuple[float, float]] = {
-    name: (latitude, longitude) for name, latitude, longitude in DEFAULT_CITIES
+    name: (latitude, longitude) for name, latitude, longitude, _country in DEFAULT_CITIES
 }
 
 # Hourly variables requested from the historical archive

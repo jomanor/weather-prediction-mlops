@@ -9,9 +9,9 @@ from starlette.responses import Response
 from app.core.cache import TTLCache, cached, etag_for
 from app.schemas.city import City
 
-MADRID = City(name="Madrid", latitude=40.4168, longitude=-3.7038)
-ALICANTE = City(name="Alicante", latitude=38.3452, longitude=-0.481)
-SEVILLA = City(name="Sevilla", latitude=37.3891, longitude=-5.9845)
+MADRID = City(name="Madrid", country="ES", latitude=40.4168, longitude=-3.7038)
+ALICANTE = City(name="Alicante", country="ES", latitude=38.3452, longitude=-0.481)
+SEVILLA = City(name="Sevilla", country="ES", latitude=37.3891, longitude=-5.9845)
 
 
 def _request() -> Request:

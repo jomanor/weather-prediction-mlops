@@ -969,12 +969,18 @@ export interface components {
          * City
          * @description A station in the registry; the POST body uses the same shape.
          * @example {
+         *       "country": "ES",
          *       "latitude": 40.4168,
          *       "longitude": -3.7038,
          *       "name": "Madrid"
          *     }
          */
         City: {
+            /**
+             * Country
+             * @description ISO 3166-1 alpha-2 code, normalised upper-case
+             */
+            country: string;
             /** Latitude */
             latitude: number;
             /** Longitude */
@@ -1766,7 +1772,10 @@ export interface operations {
     };
     delete_city_api_cities__name__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description ISO 3166-1 alpha-2 code; required when the name is shared */
+                country?: string | null;
+            };
             header?: never;
             path: {
                 name: string;
@@ -2238,7 +2247,10 @@ export interface operations {
     };
     delete_city_api_v1_cities__name__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description ISO 3166-1 alpha-2 code; required when the name is shared */
+                country?: string | null;
+            };
             header?: never;
             path: {
                 name: string;

@@ -598,16 +598,21 @@ registry drives ingestion, so deleting a station silently stops its ingestion
 and degrades the quality meter. The gate applies identically to `/api/cities`
 and `/api/v1/cities`.
 
-- `GET /api/cities` → array of `{ "name": string, "latitude": number, "longitude": number }`
+- `GET /api/cities` → array of
+  `{ "name": string, "country": string, "latitude": number, "longitude": number }`
   (the old bare string array is superseded; seeded with the 14 default Spanish
   stations on startup when the collection is empty; Pasadena, the only US
-  station, was removed from the registry on 2026-11-11).
-  Unauthenticated, never gated.
-- `POST /api/cities` body `{ "name", "latitude", "longitude" }` → 201 with the
-  stored city. 409 when the name already exists (case-insensitive), 400 for
-  invalid coordinates.
-- `DELETE /api/cities/{name}` → 204. Removes the station from the registry
-  only; historical documents in `raw_weather`/`weather_data` are kept.
+  station, was removed from the registry on 2026-11-11). `country` is the
+  upper-case ISO 3166-1 alpha-2 code. Unauthenticated, never gated.
+- `POST /api/cities` body `{ "name", "country", "latitude", "longitude" }` → 201
+  with the stored city (`country` is required, trimmed and upper-cased, and must
+  be two letters). 409 only when the same `(name, country)` pair already exists
+  (name case-insensitive): the same name in another country is a new station.
+  400 for invalid coordinates, 422 for a malformed/missing country.
+- `DELETE /api/cities/{name}?country=XX` → 204. Removes one station from the
+  registry only; historical documents in `raw_weather`/`weather_data` are kept.
+  `country` is optional while the name is unique; once the same name exists in
+  more than one country it is required (409 otherwise, naming both options).
 - Auth on both writes: `Authorization: Bearer <CITY_WRITES_TOKEN>`.
   - Token unset (also when the env var is empty) → **503**
     `city_writes_disabled`, message `City writes are disabled`.

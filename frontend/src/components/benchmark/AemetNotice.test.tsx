@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest'
 import type { City } from '@/api/schemas'
 import { AemetNotice, isOutsideAemetCoverage } from './AemetNotice'
 
-const PASADENA: City = { name: 'Pasadena', latitude: 34.15, longitude: -118.14 }
-const MADRID: City = { name: 'Madrid', latitude: 40.42, longitude: -3.7 }
+const PASADENA: City = { name: 'Pasadena', country: 'US', latitude: 34.15, longitude: -118.14 }
+const MADRID: City = { name: 'Madrid', country: 'ES', latitude: 40.42, longitude: -3.7 }
 
 describe('AemetNotice', () => {
   it('explains that AEMET does not cover US stations instead of showing a blank panel', () => {

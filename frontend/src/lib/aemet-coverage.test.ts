@@ -9,9 +9,9 @@ import {
 } from '@/lib/aemet-coverage'
 
 const REGISTRY: City[] = [
-  { name: 'Madrid', latitude: 40.42, longitude: -3.7 },
-  { name: 'Vigo', latitude: 42.24, longitude: -8.72 },
-  { name: 'Pasadena', latitude: 34.15, longitude: -118.14 },
+  { name: 'Madrid', country: 'ES', latitude: 40.42, longitude: -3.7 },
+  { name: 'Vigo', country: 'ES', latitude: 42.24, longitude: -8.72 },
+  { name: 'Pasadena', country: 'US', latitude: 34.15, longitude: -118.14 },
 ]
 
 describe('AEMET coverage rule', () => {

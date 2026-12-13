@@ -29,8 +29,14 @@ INDEXES: dict[str, list[list[tuple[str, int]]]] = {
 
 # collection -> list of index specs that must also be unique
 UNIQUE_INDEXES: dict[str, list[list[tuple[str, int]]]] = {
-    "cities": [[("name_key", 1)]],
+    "cities": [[("name_key", 1), ("country", 1)]],
 }
+
+#: Indexes a newer key replaced. ``ensure_indexes`` drops them when present so an
+#: existing deployment stops enforcing the old uniqueness rule even before the
+#: country migration has run (the compound index treats a missing country as
+#: null and so still rejects duplicate names until the backfill lands).
+OBSOLETE_INDEXES: dict[str, list[str]] = {"cities": ["name_key_1"]}
 
 # collection -> list of (field, expireAfterSeconds) TTL specs. The field must be
 # a BSON date; TTL deletes are irreversible, so these windows ARE the retention
@@ -64,6 +70,11 @@ async def ensure_indexes(db: AsyncIOMotorDatabase) -> None:
     for collection, specs in INDEXES.items():
         for spec in specs:
             await db[collection].create_index(spec)
+    for collection, names in OBSOLETE_INDEXES.items():
+        existing = await db[collection].index_information()
+        for name in names:
+            if name in existing:
+                await db[collection].drop_index(name)
     for collection, specs in UNIQUE_INDEXES.items():
         for spec in specs:
             await db[collection].create_index(spec, unique=True)

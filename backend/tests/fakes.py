@@ -6,6 +6,7 @@ Used through FastAPI dependency overrides, so the whole suite runs offline.
 import copy
 from datetime import datetime
 
+from app.repositories.city_repo import AmbiguousCityError
 from app.repositories.model_repo import max_drift_psi
 from app.repositories.weather_repo import _downsample_by_step
 from app.schemas.city import City, GeoResult
@@ -476,35 +477,44 @@ class FakeCityRepository:
         #: write never reached the repository.
         self.calls: list[str] = []
 
+    def _matching(self, name: str) -> list[City]:
+        key = name.strip().casefold()
+        return [city for city in self.cities if city.name.strip().casefold() == key]
+
     async def list(self) -> list[City]:
         self.calls.append("list")
-        return sorted(self.cities, key=lambda city: city.name)
+        return sorted(self.cities, key=lambda city: (city.name, city.country))
 
-    async def _find(self, name: str) -> City | None:
-        key = name.strip().casefold()
-        for city in self.cities:
-            if city.name.strip().casefold() == key:
+    async def _find(self, name: str, country: str) -> City | None:
+        country_key = country.strip().upper()
+        for city in self._matching(name):
+            if city.country.strip().upper() == country_key:
                 return city
         return None
 
-    async def get(self, name: str) -> City | None:
+    async def get(self, name: str, country: str) -> City | None:
         self.calls.append("get")
-        return await self._find(name)
+        return await self._find(name, country)
 
     async def upsert(self, city: City) -> City:
         self.calls.append("upsert")
-        existing = await self._find(city.name)
+        existing = await self._find(city.name, city.country)
         if existing is not None:
             self.cities.remove(existing)
         self.cities.append(city)
         return city
 
-    async def delete(self, name: str) -> bool:
+    async def delete(self, name: str, country: str | None = None) -> bool:
         self.calls.append("delete")
-        existing = await self._find(name)
-        if existing is None:
+        matches = self._matching(name)
+        if country is not None:
+            country_key = country.strip().upper()
+            matches = [city for city in matches if city.country.strip().upper() == country_key]
+        elif len(matches) > 1:
+            raise AmbiguousCityError(name)
+        if not matches:
             return False
-        self.cities.remove(existing)
+        self.cities.remove(matches[0])
         return True
 
 

@@ -375,6 +375,8 @@ export type SeriesResponse = z.infer<typeof seriesResponseSchema>
 /** Station registry entry, as served by the `cities` collection. */
 export const citySchema = z.object({
   name: z.string(),
+  /** ISO 3166-1 alpha-2, upper-case (the key is `(name, country)`). */
+  country: z.string().regex(/^[A-Z]{2}$/),
   latitude: z.number(),
   longitude: z.number(),
 })

@@ -167,10 +167,10 @@ relying on 24 h skill. Pruning happens on the next feature rebuild (nothing was 
 a shared DB); **the models must be retrained after that prune**, because retention now shortens
 the training read from 180 d to 120 d.
 
-Known issue, not a bug with a code fix: `cities` is keyed on `name_key(name)` with no country
-field, so two same-named cities in different countries cannot coexist (adding the second is
-rejected with 409, it is not "both added"). Supporting them is a schema decision (country in the
-key + a migration), not a silent change.
+Resolved: `cities` is now keyed on `(name_key, country)`, so two same-named cities in different
+countries coexist. `scripts/migrate_cities_country.py` backfills `country` on an existing
+registry from the seed lookup (refusing any document it cannot derive) and replaces the old
+unique index on `name_key` alone.
 
 **Deploy constraint while this ships:** Netlify build minutes are exhausted for the cycle, so the
 frontend changes above accumulate as local commits and land in ONE deploy when the quota resets;

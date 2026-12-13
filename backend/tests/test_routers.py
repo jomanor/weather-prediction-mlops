@@ -56,8 +56,8 @@ async def test_cities(client):
     response = await client.get("/api/cities")
     assert response.status_code == 200
     assert response.json() == [
-        {"name": "Alicante", "latitude": 38.3452, "longitude": -0.481},
-        {"name": "Madrid", "latitude": 40.4168, "longitude": -3.7038},
+        {"name": "Alicante", "country": "ES", "latitude": 38.3452, "longitude": -0.481},
+        {"name": "Madrid", "country": "ES", "latitude": 40.4168, "longitude": -3.7038},
     ]
 
 

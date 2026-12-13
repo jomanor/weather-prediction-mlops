@@ -13,8 +13,8 @@ from app.core.cache import TTLCache, cached_value, get_cache
 from app.core.config import Settings
 from app.core.errors import APIError
 from app.core.http_cache import conditional_json
-from app.repositories.city_repo import CityRepository, get_city_repo
-from app.schemas.city import City, GeoSearchResponse
+from app.repositories.city_repo import AmbiguousCityError, CityRepository, get_city_repo
+from app.schemas.city import COUNTRY_PATTERN, City, GeoSearchResponse
 from app.services.geo import GeocodingError, GeocodingService, get_geo_service
 
 router = APIRouter(tags=["cities"])
@@ -97,10 +97,19 @@ async def create_city(
     if not -180.0 <= city.longitude <= 180.0:
         raise HTTPException(status_code=400, detail="longitude must be between -180 and 180")
 
-    if await repo.get(name) is not None:
-        raise HTTPException(status_code=409, detail=f"City '{name}' already exists")
+    if await repo.get(name, city.country) is not None:
+        raise HTTPException(
+            status_code=409, detail=f"City '{name}' already exists in {city.country}"
+        )
 
-    created = await repo.upsert(City(name=name, latitude=city.latitude, longitude=city.longitude))
+    created = await repo.upsert(
+        City(
+            name=name,
+            country=city.country,
+            latitude=city.latitude,
+            longitude=city.longitude,
+        )
+    )
     # Only after the write landed: a 400/401/409/503 must leave the cached list
     # (and its in-flight load) alone, or it would be dropped for nothing.
     cache.delete(CITIES_CACHE_KEY)
@@ -114,10 +123,24 @@ async def create_city(
 )
 async def delete_city(
     name: str,
+    country: str | None = Query(
+        default=None, description="ISO 3166-1 alpha-2 code; required when the name is shared"
+    ),
     repo: CityRepository = Depends(get_city_repo),
     cache: TTLCache = Depends(get_cache),
 ) -> None:
-    if not await repo.delete(name):
+    if country is not None and not COUNTRY_PATTERN.fullmatch(country.strip().upper()):
+        raise HTTPException(
+            status_code=400, detail="country must be a two-letter ISO 3166-1 alpha-2 code"
+        )
+    try:
+        deleted = await repo.delete(name, country)
+    except AmbiguousCityError:
+        raise HTTPException(
+            status_code=409,
+            detail=f"City '{name}' exists in multiple countries; pass ?country=XX",
+        ) from None
+    if not deleted:
         raise HTTPException(status_code=404, detail=f"City '{name}' not found")
     # Invalidate after the delete, never before: a 404 leaves the list untouched.
     cache.delete(CITIES_CACHE_KEY)

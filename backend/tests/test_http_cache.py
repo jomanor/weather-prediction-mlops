@@ -9,7 +9,7 @@ from starlette.requests import Request
 from app.core.http_cache import ETAG_HEX_LENGTH, conditional_json, serialize_payload
 from app.schemas.city import City
 
-MADRID = City(name="Madrid", latitude=40.4168, longitude=-3.7038)
+MADRID = City(name="Madrid", country="ES", latitude=40.4168, longitude=-3.7038)
 
 
 def _request(headers: dict[str, str] | None = None) -> Request:

@@ -390,7 +390,7 @@ async def test_quality_report_per_city_queries_are_city_prefixed_and_sorted():
 
     # Seeded from the fixed 14-station registry, never ``distinct``: a city
     # with zero feature rows must still appear (see the outage test below).
-    expected_cities = sorted(name for name, _, _ in DEFAULT_CITIES)
+    expected_cities = sorted(name for name, _, _, _ in DEFAULT_CITIES)
     assert [city.city for city in report] == expected_cities
     assert len(expected_cities) == 14
     # One equality-prefixed query per city: ``city`` is pinned, so the

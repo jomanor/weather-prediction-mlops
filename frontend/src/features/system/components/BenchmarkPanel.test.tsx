@@ -16,9 +16,9 @@ import { StationSelectionProvider } from '@/hooks/useStationSelection'
  * Resumen and Estación.
  */
 const REGISTRY: City[] = [
-  { name: 'Madrid', latitude: 40.42, longitude: -3.7 },
-  { name: 'Sevilla', latitude: 37.39, longitude: -5.98 },
-  { name: 'Pasadena', latitude: 34.15, longitude: -118.14 },
+  { name: 'Madrid', country: 'ES', latitude: 40.42, longitude: -3.7 },
+  { name: 'Sevilla', country: 'ES', latitude: 37.39, longitude: -5.98 },
+  { name: 'Pasadena', country: 'US', latitude: 34.15, longitude: -118.14 },
 ]
 
 const SUMMARY = {

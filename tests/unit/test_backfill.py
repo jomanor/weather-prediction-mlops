@@ -833,7 +833,7 @@ class TestDryRunOffline:
         assert len(bh.FALLBACK_CITIES) == 14
         assert bh.FALLBACK_CITIES["Malaga"] == (36.7213, -4.4214)  # unaccented on purpose
         assert "Pasadena" not in bh.FALLBACK_CITIES  # removed 2026-11-11
-        assert set(bh.FALLBACK_CITIES) == {name for name, _, _ in bh.DEFAULT_CITIES}
+        assert set(bh.FALLBACK_CITIES) == {name for name, _, _, _ in bh.DEFAULT_CITIES}
 
     def test_unreachable_mongo_falls_back_to_the_seed_stations(self, monkeypatch, capsys):
         collection = FakeCollection()
