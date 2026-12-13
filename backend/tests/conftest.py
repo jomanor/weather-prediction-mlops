@@ -145,6 +145,7 @@ def model_infos(now: datetime) -> list[ModelInfo]:
                 persistence_rmse=3.05,
                 climatology_rmse=3.41,
                 skill_score=0.53,
+                skill_reference="persistence_rmse",
                 coverage=0.79,
             ),
             stage="production",

@@ -61,6 +61,7 @@ def test_model_exposes_honest_metrics_and_registry_blocks():
                 "persistence_rmse": 3.05,
                 "climatology_rmse": 3.41,
                 "skill_score": "0.53",
+                "skill_reference": "persistence_rmse",
                 "brier": None,
                 "persistence_brier": 0.14,
                 "prevalence": 0.18,
@@ -76,6 +77,7 @@ def test_model_exposes_honest_metrics_and_registry_blocks():
     assert model.metrics.persistence_rmse == 3.05
     assert model.metrics.climatology_rmse == 3.41
     assert model.metrics.skill_score == 0.53
+    assert model.metrics.skill_reference == "persistence_rmse"
     assert model.metrics.brier is None
     assert model.metrics.persistence_brier == 0.14
     assert model.metrics.prevalence == 0.18
@@ -83,6 +85,21 @@ def test_model_exposes_honest_metrics_and_registry_blocks():
     assert model.split == {"kind": "temporal", "test_start": "2026-09-19T00:00:00Z"}
     assert model.interval == {"level": 0.8, "lower_offset": -1.9, "upper_offset": 2.1}
     assert model.commit == "abc1234"
+
+
+def test_model_legacy_doc_keeps_skill_reference_null():
+    """A row trained under the old (unstated) definition: the score is kept and
+    the reference stays null rather than being assumed."""
+    model = model_from_doc(
+        {
+            "model_name": "rain_prediction_1h_RandomForest",
+            "metrics": {"brier": 0.0168, "prevalence": 0.18, "skill_score": 0.075},
+        }
+    )
+
+    assert model is not None and model.metrics is not None
+    assert model.metrics.skill_score == 0.075
+    assert model.metrics.skill_reference is None
 
 
 def test_model_missing_blocks_stay_none_never_invented():

@@ -88,6 +88,11 @@ def model_from_doc(doc: dict[str, Any]) -> ModelInfo | None:
             persistence_rmse=to_float(raw_metrics.get("persistence_rmse")),
             climatology_rmse=to_float(raw_metrics.get("climatology_rmse")),
             skill_score=to_float(raw_metrics.get("skill_score")),
+            skill_reference=(
+                raw_metrics["skill_reference"]
+                if isinstance(raw_metrics.get("skill_reference"), str)
+                else None
+            ),
             brier=to_float(raw_metrics.get("brier")),
             persistence_brier=to_float(raw_metrics.get("persistence_brier")),
             prevalence=to_float(raw_metrics.get("prevalence")),

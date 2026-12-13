@@ -359,6 +359,7 @@ async def test_models(client):
         "persistence_rmse": 3.05,
         "climatology_rmse": 3.41,
         "skill_score": 0.53,
+        "skill_reference": "persistence_rmse",
         "brier": None,
         "persistence_brier": None,
         "prevalence": None,

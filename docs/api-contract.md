@@ -256,7 +256,10 @@ MLflow/GridFS registry listing. `metrics` carries the honest-metrics block
 temperature and against the climatological base rate for rain, Brier,
 prevalence, interval coverage): every key is nullable and `null` when the registry document does
 not carry it — never invented. `split`, `interval` and `commit` are passed
-through from the registry document (also nullable).
+through from the registry document (also nullable). `skill_reference` names the
+forecast `skill_score` was computed against (`persistence_rmse` for
+temperature/humidity, `climatology_brier` for rain) and is `null` on rows written
+before the field existed, so a consumer must not assume a reference for those.
 
 ```json
 {
@@ -266,6 +269,7 @@ through from the registry document (also nullable).
       "target": "temperature", "horizon_hours": 1, "created_at": "2026-09-23T02:00:00Z",
       "metrics": { "rmse": 1.44, "mae": 1.12, "r2": 0.91,
                    "persistence_rmse": 3.05, "climatology_rmse": 3.41, "skill_score": 0.53,
+                   "skill_reference": "persistence_rmse",
                    "brier": null, "persistence_brier": null, "prevalence": null,
                    "coverage": 0.79 },
       "stage": "production",
