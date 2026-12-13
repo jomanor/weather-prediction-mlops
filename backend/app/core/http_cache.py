@@ -1,4 +1,8 @@
-"""Payload-stable JSON responses with a strong ETag and ``If-None-Match`` 304.
+"""HTTP caching helpers: payload-stable JSON with a strong ETag, 304, and HEAD.
+
+``HeadToGet`` exists because FastAPI's ``@router.get`` does not register HEAD,
+so ``curl -I /api/models`` answered 405 and a cache probing the validator could
+not see the ETag at all.
 
 Routes that already hold a cached payload (the in-process :mod:`app.core.cache`
 TTL cache) use :func:`conditional_json` to serialise it exactly once and reuse
@@ -11,10 +15,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import Request, Response
 from pydantic import BaseModel
+
+Message = dict[str, object]
+Send = Callable[[Message], Awaitable[None]]
+Scope = dict[str, object]
 
 #: ETag hex length. A 128-bit prefix of the SHA-256 keeps the header short while
 #: staying collision-free for this payload scale.
@@ -86,3 +95,37 @@ def conditional_json(request: Request, payload: Any, *, max_age: int = 0) -> Res
     if if_none_match(request, etag):
         return Response(status_code=304, headers=headers)
     return Response(content=body, media_type="application/json", headers=headers)
+
+
+class HeadToGet:
+    """Answer ``HEAD`` from the GET handler, as RFC 9110 §9.3.2 expects.
+
+    The method is rewritten before routing and the body dropped on the way out;
+    status, ``Content-Length`` and every other header (ETag, Cache-Control) come
+    from the real response, so a monitor or cache sees what a GET would return.
+    """
+
+    def __init__(self, app: Callable[..., Awaitable[None]]) -> None:
+        self.app = app
+
+    async def __call__(
+        self,
+        scope: Scope,
+        receive: Callable[..., Awaitable[object]],
+        send: Send,
+    ) -> None:
+        if scope.get("type") != "http" or scope.get("method") != "HEAD":
+            await self.app(scope, receive, send)
+            return
+
+        head_scope = dict(scope)
+        head_scope["method"] = "GET"
+
+        async def send_without_body(message: Message) -> None:
+            if message.get("type") == "http.response.body":
+                if message.get("more_body"):
+                    return
+                message = {**message, "body": b""}
+            await send(message)
+
+        await self.app(head_scope, receive, send_without_body)

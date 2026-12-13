@@ -79,3 +79,19 @@ def test_max_age_is_configurable() -> None:
     response = conditional_json(_request(), MADRID, max_age=300)
 
     assert response.headers["cache-control"] == "public, max-age=300, must-revalidate"
+
+
+async def test_head_returns_the_get_headers_and_no_body(client):
+    """A monitor probing ``curl -I`` must see what a GET returns, not 405.
+
+    FastAPI does not register HEAD for ``@router.get``; ``HeadToGet`` routes it
+    as GET and drops the body, keeping Content-Length and the validator.
+    """
+    get = await client.get("/api/models")
+    head = await client.head("/api/models")
+
+    assert get.status_code == 200
+    assert head.status_code == 200
+    assert head.content == b""
+    assert head.headers["content-length"] == get.headers["content-length"]
+    assert head.headers["etag"] == get.headers["etag"]

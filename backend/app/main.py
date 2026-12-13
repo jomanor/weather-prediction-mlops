@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.cache import TTLCache
 from app.core.config import Settings, get_settings
 from app.core.errors import register_error_handlers
+from app.core.http_cache import HeadToGet
 from app.core.logging import RequestContextMiddleware, configure_logging
 from app.core.metrics import RequestMetrics
 from app.db.mongo import create_client, ensure_indexes, ping
@@ -177,6 +178,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # CORS so that preflights are logged too and so the id/access line covers
     # every response. X-Request-Id is in ``expose_headers`` for the same reason
     # ETag is: the frontend is cross-origin and must be able to read it.
+    # Innermost: HEAD is routed as GET so ``curl -I`` and a cache probing the
+    # validator see the same headers a GET returns. Added before the others
+    # because the middleware added last is outermost, and the access log should
+    # keep naming the real method.
+    app.add_middleware(HeadToGet)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins_list,
