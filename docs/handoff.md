@@ -26,7 +26,7 @@ cannot load**.
 | Backend tests | `309 passed` | `cd backend && ../.venv/bin/python -m pytest tests -q` |
 | Frontend | `412 passed` / typecheck clean (labels now "GBT", not "Spark GBT") | `cd frontend && npm test && npm run typecheck` |
 | End-to-end smoke (local `mongo:6`, 2 synthetic cities × 30 days) | `features` 1 440 rows → `train` 31 s / 10 models → `inference` 10 rows; all 10 promoted; `prune_models` kept them; `/api/models` served the new registry docs and `/api/predictions/latest` served the new rows | `python -m pipeline.{features,train,inference}` + `curl` on a local uvicorn |
-| Atlas `weather_db` | 14 cities; `weather_predictions` 11 543; `model_registry` 45 | read-only counts |
+| Atlas `weather_db` | 14 cities; `weather_predictions` 11 753; `model_registry` 72; **storage re-measured 2026-12-13**: `dbStats.dataSize` 382.7 MiB + `indexSize` 11.7 MiB + GridFS 29.4 MiB = **~424 MiB of the 512 MB cap** (83 %). `weather_features` is 262.2 MiB of it: 65 800 docs x 4 185 B, and **71 % of each document is field names** (158 fields: 12 rolling columns x 4 aggregates x 3 windows + lags + targets); `raw_weather` 85.2 MiB | `dbStats` / `collStats` / `BSON.encode` of one document |
 
 The cutover rule, for the next time an artifact format changes: inference detects
 `artifact_format != "joblib-v1"`, logs a warning naming the model, and skips it, so **a train + promote
@@ -126,11 +126,20 @@ output; every item below has its before/after.
 - The Netlify **"Powered by Netlify" badge** is fixed bottom-right on phones and overlaps the fourth
   bottom-nav item (`Panel`) on `meteoml.netlify.app`. It is injected by the host, not by the app; it can
   be removed in the Netlify site settings when the plan allows it.
-- `GET /api/analytics/diurnal` measures **2.6–3.4 s warm** on the free instance (20 KB of JSON, 14
-  cities x 24 h over the 90-day window). It is `cached()` for 300 s and is the endpoint that delays the
-  station climate dialog. A single `$group` pipeline would return the same 336 cells without pulling
-  ~30k rows into the API process; not done because the test fakes' `$group` only supports `$first`
-  (extend `backend/tests/fakes.py` before changing it).
+- `GET /api/analytics/diurnal` was **2.6–3.4 s warm** (over the 2 s SLO) because it pulled ~30k feature
+  rows into the API process. `AnalyticsRepository.diurnal` is now one `$group` on `(city, hour)`:
+  **0.8–1.2 s** measured after the Render deploy, 336 cells, and a cell's mean matches a direct query
+  exactly (Madrid 12 h: n=94, 17.7723). `backend/tests/fakes.py`'s `$group` evaluates
+  `$avg`/`$sum`/`$cond`/`$ne` and dict `_id`s so the pipeline stays covered offline.
+
+**Storage is the next owner decision.** The 75 % budget that `tests/unit/test_storage_budget.py` models
+(384 MiB) is now exceeded by the live database (394 MiB data+index before GridFS), though the 512 MB cap
+still has ~88 MiB of headroom. The leverage is `weather_features`: 262 MiB because each of the ~158
+columns costs its name in every one of 65 800 documents. Options, cheapest first: (a) shorten
+`RETENTION_DAYS` in `pipeline/settings.py` (180 → 120 d saves ~87 MiB and needs a retrain to see the
+shortened window), (b) drop/rename feature columns (a retrain and a `data_snapshot.features` change),
+(c) raise the budget's ceiling and accept ~90 % utilisation. Do not silently change retention: the
+number is the model's training history.
 
 ## Traps that cost time (append-only)
 
