@@ -140,13 +140,13 @@ export function ModelsPanel() {
                 <thead>
                   <tr className="border-b border-line">
                     <th className="w-8 px-2 py-2" aria-label="Detalle" />
-                    <th className="label px-4 py-2 text-left font-normal">Modelo</th>
+                    <th className="label px-2 py-2 text-left font-normal sm:px-4">Modelo</th>
                     <th className="label hidden px-4 py-2 text-left font-normal sm:table-cell">Objetivo</th>
                     <th className="label hidden px-4 py-2 text-right font-normal sm:table-cell">Horizonte</th>
                     <th className="label hidden px-4 py-2 text-right font-normal sm:table-cell">RMSE</th>
                     <th className="label hidden px-4 py-2 text-right font-normal sm:table-cell">MAE</th>
                     <th className="label hidden px-4 py-2 text-right font-normal sm:table-cell">R²</th>
-                    <th className="label px-4 py-2 text-right font-normal" title="1 − rmse / persistencia; en lluvia 1 − brier / persistencia">
+                    <th className="label px-2 py-2 text-right font-normal sm:px-4" title="1 − rmse / persistencia; en lluvia 1 − brier / persistencia">
                       Skill
                     </th>
                     <th
@@ -162,7 +162,7 @@ export function ModelsPanel() {
                       Deriva
                     </th>
                     <th className="label hidden px-4 py-2 text-left font-normal sm:table-cell">Entrenado</th>
-                    <th className="label px-4 py-2 text-left font-normal">Estado</th>
+                    <th className="label px-2 py-2 text-left font-normal sm:px-4">Estado</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -179,7 +179,7 @@ export function ModelsPanel() {
                           <>
                             <td className="px-4 py-2.5">
                               <div
-                                className="max-w-[8rem] truncate font-medium text-fg sm:max-w-none"
+                                className="max-w-[7rem] truncate font-medium text-fg sm:max-w-none"
                                 title={model.name}
                               >
                                 {model.name}
@@ -204,7 +204,7 @@ export function ModelsPanel() {
                             <td className="nums hidden px-4 py-2.5 text-right text-fg-2 sm:table-cell">
                               {formatNumber(metrics.r2 ?? null, PRECISION.skill)}
                             </td>
-                            <td className="px-4 py-2.5 text-right">
+                            <td className="px-2 py-2.5 text-right sm:px-4">
                               <Badge tone={skillTone(metrics.skill_score)}>
                                 {formatNumber(metrics.skill_score ?? null, PRECISION.skill)}
                               </Badge>
@@ -229,7 +229,7 @@ export function ModelsPanel() {
                             <td className="nums hidden px-4 py-2.5 text-fg-3 sm:table-cell">
                               {formatDateTime(model.created_at)}
                             </td>
-                            <td className="px-4 py-2.5">
+                            <td className="px-2 py-2.5 sm:px-4">
                               <Badge tone={model.stage === 'production' ? 'ok' : 'neutral'}>
                                 {stageLabel(model.stage)}
                               </Badge>
