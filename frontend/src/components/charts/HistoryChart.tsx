@@ -50,7 +50,7 @@ type SeriesKey = 'temperature' | 'model' | 'precipitation' | 'band' | 'wind'
 /* Y-axis gutters. The same widths feed the pointer→time mapping, so a wheel
    notch zooms around the cursor instead of around the axis edge. */
 const AXIS_LEFT = 46
-const AXIS_RIGHT_RAIN = 42
+const AXIS_RIGHT_RAIN = 48
 
 interface HistoryChartProps {
   points: WeatherPoint[]
@@ -301,7 +301,10 @@ export function HistoryChart({
               scale="time"
               domain={view}
               allowDataOverflow
-              minTickGap={72}
+              /* Always keep a tick at each end: when Recharts drops the extremes
+                 it places the survivors mid-plot and their labels collide. */
+              interval="preserveStartEnd"
+              minTickGap={96}
               tickFormatter={(value: number) => formatTickDateTimeMs(value)}
               {...axisProps}
               /* Recharts centres every tick; the rightmost label then ran past
@@ -310,36 +313,47 @@ export function HistoryChart({
               tick={<EdgeAwareTick palette={palette} />}
             />
 
-            {variable === 'temperature' ? (
-              <>
-                <YAxis
-                  yAxisId="value"
-                  domain={temperatureDomain}
-                  width={AXIS_LEFT}
-                  tickFormatter={(value: number) => formatMetricTick(value, 'temperature')}
-                  label={chartAxisLabel(palette, unitLabel, 'insideLeft')}
-                  {...axisProps}
-                />
-                <YAxis
-                  yAxisId="rain"
-                  orientation="right"
-                  domain={[0, precipitationMax]}
-                  width={AXIS_RIGHT_RAIN}
-                  tickFormatter={(value: number) => formatMetricTick(value, 'precipitation')}
-                  label={chartAxisLabel(palette, metricUnit('precipitation'), 'insideRight')}
-                  {...axisProps}
-                />
-              </>
-            ) : (
-              <YAxis
-                yAxisId="value"
-                domain={variable === 'precipitation' ? [0, precipitationMax] : windDomain}
-                width={AXIS_LEFT}
-                tickFormatter={(value: number) => formatMetricTick(value, variable)}
-                label={chartAxisLabel(palette, metricUnit(variable, units), 'insideLeft')}
-                {...axisProps}
-              />
-            )}
+            {/* Axes must be direct children (or a flat array): Recharts 2 walks
+                its children without descending into a Fragment, and an axis in
+                one is silently dropped — the temperature view drew no scale at
+                all until this became an array. Pinned by axes.test.tsx. */}
+            {variable === 'temperature'
+              ? [
+                  <YAxis
+                    key="value"
+                    yAxisId="value"
+                    domain={temperatureDomain}
+                    width={AXIS_LEFT}
+                    tickFormatter={(value: number) => formatMetricTick(value, 'temperature')}
+                    label={chartAxisLabel(palette, unitLabel, 'insideLeft')}
+                    {...axisProps}
+                  />,
+                  <YAxis
+                    key="rain"
+                    yAxisId="rain"
+                    orientation="right"
+                    domain={[0, precipitationMax]}
+                    width={AXIS_RIGHT_RAIN}
+                    tickFormatter={(value: number) => formatMetricTick(value, 'precipitation')}
+                    label={chartAxisLabel(
+                      palette,
+                      metricUnit('precipitation'),
+                      'insideRight',
+                    )}
+                    {...axisProps}
+                  />,
+                ]
+              : [
+                  <YAxis
+                    key="value"
+                    yAxisId="value"
+                    domain={variable === 'precipitation' ? [0, precipitationMax] : windDomain}
+                    width={AXIS_LEFT}
+                    tickFormatter={(value: number) => formatMetricTick(value, variable)}
+                    label={chartAxisLabel(palette, metricUnit(variable, units), 'insideLeft')}
+                    {...axisProps}
+                  />,
+                ]}
 
             <Tooltip
               cursor={chartLineCursor(palette)}
