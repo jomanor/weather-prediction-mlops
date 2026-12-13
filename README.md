@@ -171,7 +171,7 @@ Backend tests are fully offline: routers run against dependency-overridden
 fakes and the AEMET client runs against `httpx.MockTransport`, including a real
 ISO-8859-15 fixture with missing hourly values. Measured 2026-11-11: backend
 `309 passed`; pipeline `468 passed, 7 skipped` (the 7 need a local `mongo:6`);
-frontend 50 files / `412 passed`; `ruff`/`black --check backend scripts pipeline` clean
+frontend 52 files / `423 passed`; `ruff`/`black --check backend scripts pipeline` clean
 (81 files).
 
 ---

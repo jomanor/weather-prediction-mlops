@@ -104,6 +104,22 @@ The step timestamps are the canonical recipe:
 (−1.5 % RMSE), temperature 3h (−1.2 %). The three temperature slots the block marked *worse*
 (6h, 12h, 24h) keep their incumbents — the gate is evidence, not "newest wins".
 
+## 2026-12-13 (later) — UI tranche: first-load bytes, phone layout, accessibility
+
+Measured on the live site with a headless Chromium (viewport 390 × 844 and 1440 × 900) and the built
+output; every item below has its before/after.
+
+| Item | Problem (observed) | Fix |
+| --- | --- | --- |
+| First-load JS | 240 kB gzip; `recharts` (110 kB gzip) was `modulepreload`ed on **every** page because `vite.config.ts` named it in `manualChunks` although only lazy chart routes import it; JetBrains Mono (40.7 kB) was fetched for numerals | `charts` entry removed (rollup still shares recharts between the lazy routes), `maplibre` got its own stable lazy chunk, the mono webfont is gone (system mono stack), the map chunk is warmed in `requestIdleCallback`. First load ≈ **134 kB gzip** plus the 48.5 kB Inter the first paint needs. `ci.yml` now fails the build if `index.html` preloads a lazy chunk, if it has more than two `modulepreload`s or if the entry chunk exceeds 320 kB |
+| Route transitions | a click waited for the route chunk (5-26 kB) plus, on Estación/Sistema, the 106 kB chart chunk | `NavItem.load` is the page's dynamic import; the shell warms it on pointer enter / focus |
+| Station table on a phone | 387 px min-width inside a 356 px scroller: the age column's long form ("hace 18 minutos") forced horizontal scrolling | `formatRelative` gained a `short` style ("hace 18 min"), the dense table uses it, mobile padding is `px-2`; measured 356 = 356 |
+| Models table on a phone | 12 columns → 1 202 px inside 356 px, and the subtitle claimed "más reciente primero" while the API groups by `model_name` | below `sm` the row keeps algorithm + skill + stage (target/horizon folded under the name); `sortModels` puts production first, then staging, then history, newest artefact first inside a slot (3 tests) |
+| Chart x-axis | the last tick ("14 dic, 03:…") was clipped, then two long labels collided at 68 px apart | `EdgeAwareTick` anchors the extremes; `formatTickDateTimeMs` ("12/12 12:00") plus `minTickGap=72` keeps them apart (2 tests) |
+| Chart hint on touch | "Rueda para zoom · doble clic" shown on phones | `useCoarsePointer` reads `(pointer: coarse)`; touch gets "Pellizca para zoom · usa Restablecer" (2 tests) |
+| Icon-only radios | the theme toggle's three buttons had only a `title`, so screen readers announced "radio" with no name; decorative weather icons were exposed | `aria-label={option.title}` on the radio, `aria-hidden` on the decorative SVGs; live sweep of every route: 0 nameless buttons, all radios named |
+| Free-tier cold start | the first request after Render's sleep can take ~30 s and looked like a hung page | `LoadingBlock` adds one line after 6 s (warm p95 is < 2 s) |
+
 ## Traps that cost time (append-only)
 
 - **Bare `pytest` at the repo root does not work** and `testpaths` does not fix it: both suites are
