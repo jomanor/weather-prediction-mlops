@@ -1,0 +1,41 @@
+name: Uptime
+
+# Availability monitor for the deployed read API, repo-local (no external
+# account, no secret beyond the automatic GITHUB_TOKEN).
+#
+# GREEN includes "the API is down": a failing probe opens/updates ONE issue
+# (matched by title) and the run still exits 0, because the issue is the health
+# signal. RED means the monitor itself is broken (missing token, GitHub API
+# error): investigate the monitor, not the API.
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  probe:
+    name: Probe readiness and data reads
+    runs-on: ubuntu-latest
+    # 2 endpoints x 2 attempts x 60 s curl + 10 s sleeps fits well inside this;
+    # the GitHub issue calls add <= 3 x 30 s each.
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      # curl only: no pip/npm install and nothing to cache. The script exits 0
+      # on probe failure and non-zero only when the GitHub API itself fails.
+      - name: Probe the public API and sync the uptime issue
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: bash scripts/uptime_monitor.sh
