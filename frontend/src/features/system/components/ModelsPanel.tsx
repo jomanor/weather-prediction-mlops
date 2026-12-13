@@ -142,7 +142,7 @@ export function ModelsPanel() {
                     <th className="w-8 px-2 py-2" aria-label="Detalle" />
                     <th className="label px-4 py-2 text-left font-normal">Modelo</th>
                     <th className="label hidden px-4 py-2 text-left font-normal sm:table-cell">Objetivo</th>
-                    <th className="label px-4 py-2 text-right font-normal">Horizonte</th>
+                    <th className="label hidden px-4 py-2 text-right font-normal sm:table-cell">Horizonte</th>
                     <th className="label hidden px-4 py-2 text-right font-normal sm:table-cell">RMSE</th>
                     <th className="label hidden px-4 py-2 text-right font-normal sm:table-cell">MAE</th>
                     <th className="label hidden px-4 py-2 text-right font-normal sm:table-cell">R²</th>
@@ -179,15 +179,20 @@ export function ModelsPanel() {
                           <>
                             <td className="px-4 py-2.5">
                               <div
-                                className="max-w-[9rem] truncate font-medium text-fg sm:max-w-none"
+                                className="max-w-[8rem] truncate font-medium text-fg sm:max-w-none"
                                 title={model.name}
                               >
                                 {model.name}
                               </div>
                               <div className="nums text-[10px] text-fg-3">{model.version}</div>
+                              {/* On a phone the horizon/target columns are hidden; keep the
+                                  fact under the name instead of losing it. */}
+                              <div className="text-[10px] text-fg-3 sm:hidden">
+                                {model.target} · +{model.horizon_hours} h
+                              </div>
                             </td>
                             <td className="hidden px-4 py-2.5 text-fg-2 sm:table-cell">{model.target}</td>
-                            <td className="nums px-4 py-2.5 text-right text-fg-2">
+                            <td className="nums hidden px-4 py-2.5 text-right text-fg-2 sm:table-cell">
                               +{model.horizon_hours} h
                             </td>
                             <td className="nums hidden px-4 py-2.5 text-right text-fg-2 sm:table-cell">
