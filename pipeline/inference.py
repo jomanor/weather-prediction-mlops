@@ -50,6 +50,7 @@ from pipeline.model_selection import STAGE_PRODUCTION, select_entry, shadow_entr
 from pipeline.mongo_retry import run_with_mongo_retries
 from pipeline.settings import (
     ARTIFACT_FORMAT,
+    CITIES_COLLECTION,
     DB_NAME,
     FEATURES_COLLECTION,
     FEATURES_CONFIG,
@@ -208,17 +209,35 @@ def latest_per_city(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def load_latest_features(db, columns=None) -> pd.DataFrame:
-    """Read ``weather_features`` and return only the newest row per city.
+    """Newest ``weather_features`` row per city, one index-backed read per city.
 
     *columns* is the projection: identity columns plus every feature any
-    selected artifact needs. Projecting keeps the Atlas read small — the table
-    is ~6 h of rolling/lag columns and inference uses a fraction of them.
+    selected artifact needs. The table has ~65k retained rows; reading it whole
+    (even projected) was most of the inference step. The
+    ``{city:1,timestamp:-1}`` index answers ``find_one({city}, sort=-timestamp)``
+    directly, so this is one small read per station instead of a full scan.
     """
     wanted = set(IDENTITY_COLUMNS)
     wanted.update(columns or ())
     projection = {column: 1 for column in sorted(wanted)}
 
-    docs = list(db[FEATURES_COLLECTION].find({}, projection=projection))
+    features = db[FEATURES_COLLECTION]
+    cities = [
+        document.get("name")
+        for document in db[CITIES_COLLECTION].find({}, projection={"name": 1})
+        if document.get("name")
+    ]
+    if not cities:
+        cities = sorted(features.distinct("city"))
+
+    docs = []
+    for city in cities:
+        document = features.find_one(
+            {"city": city}, projection=projection, sort=[("timestamp", -1)]
+        )
+        if document is not None:
+            docs.append(document)
+
     if not docs:
         logger.warning("No feature rows found in %s.", FEATURES_COLLECTION)
         return pd.DataFrame()

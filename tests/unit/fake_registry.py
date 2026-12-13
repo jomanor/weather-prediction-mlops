@@ -69,13 +69,27 @@ class FakeRegistryCollection:
             )
         return ordered
 
-    def find_one(self, query: dict, sort=None, **kwargs):
-        matches = self._sorted([doc for doc in self.docs if _matches(doc, query)], sort)
-        return copy.deepcopy(matches[0]) if matches else None
+    @staticmethod
+    def _project(doc: dict, projection: dict | None) -> dict:
+        """Apply a pymongo inclusion projection (``_id`` stays unless excluded)."""
+        if not projection:
+            return copy.deepcopy(doc)
+        included = {key for key, value in projection.items() if value and key != "_id"}
+        projected = {key: copy.deepcopy(value) for key, value in doc.items() if key in included}
+        if projection.get("_id", 1):
+            projected.setdefault("_id", copy.deepcopy(doc.get("_id")))
+        return projected
 
-    def find(self, query: dict | None = None, sort=None, **kwargs):
+    def find_one(self, query: dict, projection: dict | None = None, sort=None, **kwargs):
+        matches = self._sorted([doc for doc in self.docs if _matches(doc, query)], sort)
+        return self._project(matches[0], projection) if matches else None
+
+    def find(self, query: dict | None = None, projection: dict | None = None, sort=None, **kwargs):
         matches = self._sorted([doc for doc in self.docs if _matches(doc, query or {})], sort)
-        return [copy.deepcopy(doc) for doc in matches]
+        return [self._project(doc, projection) for doc in matches]
+
+    def distinct(self, field: str) -> list:
+        return sorted({doc[field] for doc in self.docs if field in doc})
 
     # -- writes --------------------------------------------------------
     def _find_ref(self, query: dict) -> dict | None:

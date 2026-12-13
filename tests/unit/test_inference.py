@@ -297,6 +297,45 @@ class TestLatestPerCity:
     def test_empty_features_returns_an_empty_frame(self):
         assert inference.load_latest_features(FakeDb()).empty
 
+    def test_reads_one_indexed_query_per_city_instead_of_scanning_the_table(self):
+        """The table is ~65k rows; the `{city:1,timestamp:-1}` index answers this."""
+        db = FakeDb(
+            {
+                "cities": FakeRegistryCollection([{"name": "Madrid"}, {"name": "Palma"}]),
+                "weather_features": FakeRegistryCollection(
+                    [
+                        {
+                            "city": "Madrid",
+                            "timestamp": datetime(2026, 6, 29, 6),
+                            "temperature": 18.0,
+                        },
+                        {
+                            "city": "Madrid",
+                            "timestamp": datetime(2026, 6, 29, 12),
+                            "temperature": 20.0,
+                        },
+                        {
+                            "city": "Palma",
+                            "timestamp": datetime(2026, 6, 29, 11),
+                            "temperature": 26.0,
+                        },
+                    ]
+                ),
+            }
+        )
+        collection = db["weather_features"]
+
+        def _scan(*args, **kwargs):  # pragma: no cover - must not be reached
+            raise AssertionError("load_latest_features scanned the whole feature table")
+
+        collection.find = _scan
+
+        out = inference.load_latest_features(db, {"temperature"})
+
+        assert sorted(out["city"]) == ["Madrid", "Palma"]
+        assert out.set_index("city").loc["Madrid", "temperature"] == 20.0
+        assert out.set_index("city").loc["Palma", "temperature"] == 26.0
+
 
 # ---------------------------------------------------------------------------
 # Output contract
