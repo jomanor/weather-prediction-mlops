@@ -12,6 +12,7 @@ import {
 
 import type { SeriesPoint } from '@/api/schemas'
 import { ChartTooltip } from '@/components/charts/ChartTooltip'
+import { EdgeAwareTick } from '@/components/charts/EdgeAwareTick'
 import { usePreferences } from '@/app/preferences'
 import { useChartSync } from '@/hooks/useChartSync'
 import { EmptyState } from '@/components/ui/Feedback'
@@ -25,6 +26,7 @@ import {
 } from '@/lib/chart-theme'
 import {
   formatDateTimeMs,
+  formatTickDateTimeMs,
   formatError,
   formatSigned,
   isNum,
@@ -95,9 +97,10 @@ export function ResidualChart({ points, height = 160, palette }: ResidualChartPr
           type="number"
           scale="time"
           domain={xDomain}
-          minTickGap={48}
-          tickFormatter={(value: number) => formatDateTimeMs(value)}
+          minTickGap={72}
+          tickFormatter={(value: number) => formatTickDateTimeMs(value)}
           {...axisProps}
+          tick={<EdgeAwareTick palette={palette} />}
         />
         <YAxis
           domain={[-bound, bound]}

@@ -12,6 +12,7 @@ import {
 import type { SeriesPoint } from '@/api/schemas'
 import { ChartBrush } from '@/components/charts/ChartBrush'
 import { ChartTooltip } from '@/components/charts/ChartTooltip'
+import { EdgeAwareTick } from '@/components/charts/EdgeAwareTick'
 import { usePreferences } from '@/app/preferences'
 import { useChartSync } from '@/hooks/useChartSync'
 import { EmptyState } from '@/components/ui/Feedback'
@@ -27,6 +28,7 @@ import {
 import {
   convertTemperature,
   formatDateTimeMs,
+  formatTickDateTimeMs,
   formatMetric,
   formatMetricTick,
   isNum,
@@ -93,9 +95,10 @@ export function BenchmarkChart({ points, height = 280, palette }: BenchmarkChart
           type="number"
           scale="time"
           domain={xDomain}
-          minTickGap={40}
-          tickFormatter={(value: number) => formatDateTimeMs(value)}
+          minTickGap={72}
+          tickFormatter={(value: number) => formatTickDateTimeMs(value)}
           {...axisProps}
+          tick={<EdgeAwareTick palette={palette} />}
         />
         <YAxis
           domain={valueDomain}

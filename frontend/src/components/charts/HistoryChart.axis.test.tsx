@@ -1,7 +1,7 @@
 import { render } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
-import { EdgeAwareTick } from '@/components/charts/HistoryChart'
+import { EdgeAwareTick } from '@/components/charts/EdgeAwareTick'
 import { readChartPalette } from '@/lib/chart-theme'
 
 const TS = new Date('2026-12-13T03:00:00Z').getTime()
