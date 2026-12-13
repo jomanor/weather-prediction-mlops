@@ -92,10 +92,17 @@ down from **52m32s**.
 | feature engineering | 7m14s | **19 s** (incremental: 1 190 rows written instead of 65 748) |
 | train | 36m45s | **4m06s** |
 | prune + summaries | 45 s | ~16 s |
-| inference | 4 s | 36 s (reads ten joblib artifacts from GridFS; the feature read was then a 65k-row scan and is now one index-backed `find_one` per city — 30 254 docs / 68 ms vs 14 docs / 5 ms locally) |
+| inference | 4 s | **10 s** (was 36 s: the feature read was a 65k-row scan and is now one index-backed `find_one` per city — 30 254 docs / 68 ms vs 14 docs / 5 ms locally — plus bulk prediction writes and concurrent GridFS artifact loads) |
 
 The step timestamps are the canonical recipe:
 `gh api repos/.../actions/jobs/<job_id> -q '.steps[]|"\(.number) \(.name): \(.started_at) -> \(.completed_at)"'`.
+
+**Promotion after the run.** `scripts/pipeline_summary.py` now prints a *promotion candidates* block
+(newest staging vs the production incumbent, honest test metric, `better`/`worse`/`within 1 %`). On
+2026-12-13 that block showed five slots better, and those five were promoted (rollback is
+`--rollback`): rain 3h (+2.6 % AUC-PR), rain 6h (+1.6 %), rain 24h (+15.6 %), temperature 1h
+(−1.5 % RMSE), temperature 3h (−1.2 %). The three temperature slots the block marked *worse*
+(6h, 12h, 24h) keep their incumbents — the gate is evidence, not "newest wins".
 
 ## Traps that cost time (append-only)
 
