@@ -2,8 +2,9 @@
 
 Prints a short markdown block (``weather_features`` freshness, the latest
 ``model_registry`` entry, the newest prediction age, the per-model top drifting
-features, and any model whose test ``skill_score`` has fallen to (or below) the
-persistence baseline) so a failed or partial run still leaves a diagnosable
+features, and any model whose test ``skill_score`` has fallen to (or below) its
+reference forecast — persistence for temperature, the climatological base rate
+for rain) so a failed or partial run still leaves a diagnosable
 trace in the job summary. Uses ``pymongo`` only; nothing here writes, and it
 never raises — any error is printed as a single line so the caller can keep the
 pipeline moving. Drift is advisory: it emits a ``::warning`` on stderr and never
@@ -17,7 +18,7 @@ the summer→September seasonal pressure rise — measured 2026-09-28, spread
 0.505–0.518 across 11 models × 5 horizons, while temperature is ~0.26 and every
 other feature is <0.19. A ``maxDriftPsi`` ceiling cannot separate that seasonal
 shift from a genuine break, so the actionable ``::warning`` keys on skill
-degradation instead: a model no better than "predict today".
+degradation instead: a model no better than its naive reference forecast.
 """
 
 from __future__ import annotations
@@ -50,9 +51,11 @@ from app.core.thresholds import (  # noqa: E402 - path is set just above
 DB_NAME = "weather_db"
 
 #: M4: a model's test ``metrics.skill_score`` at or below this value is flagged.
-#: ``skill_score = 1 - model/baseline`` (persistence for both temperature and
-#: rain), so ``<= 0.0`` means the model is no better than the "predict the
-#: current observation" baseline — always actionable (roll back / retrain).
+#: ``skill_score = 1 - model/baseline``, where the reference is persistence for
+#: temperature (RMSE) and the climatological base rate for rain (Brier): a 0/1
+#: "it rains now" forecast is not comparable with a probability under a proper
+#: score, so ``<= 0.0`` means the model is no better than its naive reference
+#: forecast — always actionable (roll back / retrain).
 #: This replaces the old ``maxDriftPsi > 0.25`` blanket warning, which fired on
 #: every run because the equal-width-binned ``pressure`` PSI saturates at ~0.51
 #: for every model and horizon as the split crosses the summer→September
@@ -161,8 +164,9 @@ def drift_report(models) -> tuple[list[str], str | None]:
     PSI is reported per model (top features), never warned: the equal-width
     ``pressure`` PSI sits at ~0.51 for every model, so a ceiling cannot
     discriminate. The ``::warning`` fires only when a model's test
-    ``skill_score`` has fallen to (or below) the persistence baseline — the one
-    condition that maps to a concrete action.
+    ``skill_score`` has fallen to (or below) its reference forecast (persistence
+    for temperature, the climatological base rate for rain) — the one condition
+    that maps to a concrete action.
     """
     scored = []
     degraded = []
@@ -189,11 +193,11 @@ def drift_report(models) -> tuple[list[str], str | None]:
         )
         lines.append(
             f"- `model_registry` skill warning: {len(ordered)} model(s) at or below "
-            "the persistence baseline"
+            "its reference forecast"
         )
         warning = (
             f"model skill_score <= {SKILL_SCORE_WARN_THRESHOLD:.0f} "
-            f"(no better than persistence baseline): {listing}"
+            f"(no better than its reference forecast): {listing}"
         )
     return lines, warning
 

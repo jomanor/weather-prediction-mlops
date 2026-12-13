@@ -606,6 +606,12 @@ def split():
     return frame, train_df, val_df, test_df
 
 
+@pytest.fixture(scope="module")
+def rain_trained(split):
+    frame, train_df, val_df, test_df = split
+    return train.train_rain_prediction_model(frame, train_df, val_df, test_df, 1)
+
+
 class TestTrainersEndToEnd:
     def test_temperature_trainer_reports_honest_metrics(self, split):
         frame, train_df, val_df, test_df = split
@@ -640,12 +646,9 @@ class TestTrainersEndToEnd:
             "drift_psi",
         }
 
-    def test_rain_trainer_reports_honest_metrics(self, split):
+    def test_rain_trainer_reports_honest_metrics(self, split, rain_trained):
         frame, train_df, val_df, test_df = split
-
-        model, name, _important, metrics, params, interval, features, diagnostics = (
-            train.train_rain_prediction_model(frame, train_df, val_df, test_df, 1)
-        )
+        model, name, _important, metrics, params, interval, features, diagnostics = rain_trained
 
         assert name in {"HistGradientBoostingClassifier", "RandomForestClassifier"}
         assert metrics["n_test"] == len(test_df)
@@ -653,15 +656,6 @@ class TestTrainersEndToEnd:
         assert 0.0 <= metrics["auc_pr"] <= 1.0
         assert 0.0 <= metrics["brier"] <= 1.0
         assert metrics["prevalence"] == pytest.approx(test_df["target_will_rain_1h"].mean())
-        # The skill denominator is the base-rate (climatology) Brier, not the
-        # persistence Brier. On this frame persistence reproduces the label
-        # exactly (persistence_brier == 0, which yields no skill), so the two
-        # references are numerically distinguishable.
-        assert metrics["persistence_brier"] == pytest.approx(0.0)
-        prevalence = metrics["prevalence"]
-        assert metrics["skill_score"] == pytest.approx(
-            1.0 - metrics["brier"] / (prevalence * (1.0 - prevalence))
-        )
         assert interval is None
         assert params
         probability = model.predict_proba(test_df[features])[:, 1]
@@ -672,6 +666,22 @@ class TestTrainersEndToEnd:
             "by_rain_bucket",
             "drift_psi",
         }
+
+
+class TestRainSkillDefinition:
+    """Pins the rain skill's reference forecast: the climatology (base rate)."""
+
+    def test_rain_skill_denominator_is_the_climatology_brier(self, rain_trained):
+        _model, _name, _important, metrics, *_ = rain_trained
+
+        prevalence = metrics["prevalence"]
+        # The fixture's label equals the current rain state, so persistence
+        # scores a perfect 0 there: a persistence denominator would leave
+        # skill_score undefined, which makes the two references distinguishable.
+        assert metrics["persistence_brier"] == pytest.approx(0.0)
+        assert metrics["skill_score"] == pytest.approx(
+            1.0 - metrics["brier"] / (prevalence * (1.0 - prevalence))
+        )
 
 
 # ---------------------------------------------------------------------------
