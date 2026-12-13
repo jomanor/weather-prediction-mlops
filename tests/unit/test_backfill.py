@@ -1031,3 +1031,45 @@ class TestCityFilter:
         assert args.recent == 0
         assert args.chunk_days == 180
         assert args.start and args.end
+
+
+class TestProviderCircuitBreaker:
+    """A mass stall must cost seconds, not the whole step's timeout budget."""
+
+    @pytest.mark.parametrize(
+        "best_effort,code", [(False, 1), (True, 0)], ids=["strict", "best-effort"]
+    )
+    def test_consecutive_failures_stop_fetching_further_rounds(
+        self, monkeypatch, capsys, best_effort, code
+    ):
+        collection = FakeCollection()
+        fetched: list[str] = []
+
+        def _fetch(city, *args, **kwargs):
+            fetched.append(city)
+            return None
+
+        monkeypatch.setattr(bh, "MAX_CONSECUTIVE_FETCH_FAILURES", len(TWO_CITIES))
+        argv = [
+            "prog",
+            "--start",
+            "2026-01-01",
+            "--end",
+            "2026-01-03",
+            "--chunk-days",
+            "1",
+            "--mongo-url",
+            "mongodb://fake",
+            *(["--best-effort"] if best_effort else []),
+        ]
+        _patch_main(monkeypatch, collection, _fetch, argv=argv, cities=TWO_CITIES)
+
+        with pytest.raises(SystemExit) as raised:
+            bh.main()
+
+        assert raised.value.code == code
+        out = capsys.readouterr().out
+        assert "consecutive fetch failures; stopping the run" in out
+        # Only the first round was fetched; the two remaining rounds were skipped.
+        assert fetched == ["Madrid", "Pasadena"]
+        assert collection.calls == []

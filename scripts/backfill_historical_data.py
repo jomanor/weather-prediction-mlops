@@ -111,6 +111,10 @@ REQUEST_DELAY_SECONDS = 0.5  # Be polite to the free API
 #: magnitude more calls than this pipeline makes; the point is to overlap the
 #: stalled ones, not to hammer the API.
 BACKFILL_WORKERS = 5
+#: Give up on the provider after this many consecutive fetch failures. A mass
+#: stall (GitHub's egress vs Open-Meteo) used to burn 30 minutes of a pipeline
+#: run on retries; the step is a density top-up, so it reports and stops.
+MAX_CONSECUTIVE_FETCH_FAILURES = 5
 BATCH_UPSERT_SIZE = 100  # MongoDB upsert batch size
 
 #: {name: (lat, lon)} for the seed stations, used only when the registry is
@@ -667,6 +671,7 @@ def main():
     api_failures = 0  # the API did not serve a chunk/city
     write_failures = 0  # our writes are suspect: never downgraded
     aborted = False
+    consecutive_failures = 0
 
     # Fetch in bounded parallel rounds: the CI step used to spend 7m36s on 28
     # requests because GitHub's egress stalls a handful of them at the full
@@ -698,7 +703,9 @@ def main():
             if payload is None:
                 print("FAILED — skipping chunk")
                 api_failures += 1
+                consecutive_failures += 1
                 continue
+            consecutive_failures = 0
 
             docs = build_documents(city, payload)
             print(f"{len(docs)} hourly records … ", end="", flush=True)
@@ -732,10 +739,16 @@ def main():
 
         if aborted:
             break
+        if consecutive_failures >= MAX_CONSECUTIVE_FETCH_FAILURES:
+            print(
+                f"::warning title=Backfill provider unreachable::"
+                f"{consecutive_failures} consecutive fetch failures; stopping the run."
+            )
+            break
         time.sleep(REQUEST_DELAY_SECONDS)
 
     # The archive lags real time by a few days; fill the window the UI charts.
-    if args.recent > 0 and not aborted:
+    if args.recent > 0 and not aborted and consecutive_failures < MAX_CONSECUTIVE_FETCH_FAILURES:
         now = datetime.now(tz=timezone.utc)
         print(f"\n── Recent fill (last {args.recent} days, forecast API)")
         recent_tasks = [(city, lat, lon, args.recent) for city, (lat, lon) in cities.items()]
@@ -746,7 +759,9 @@ def main():
             if payload is None:
                 print("FAILED — skipping")
                 api_failures += 1
+                consecutive_failures += 1
                 continue
+            consecutive_failures = 0
 
             # The response also carries tomorrow's forecast; keep only what
             # has already happened.
