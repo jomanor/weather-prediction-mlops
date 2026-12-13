@@ -39,7 +39,7 @@ UNIQUE_INDEXES: dict[str, list[list[tuple[str, int]]]] = {
 # ``weather_data`` (legacy current-conditions snapshot, no live writer since the
 # ingest path replaced it); ``prediction_timestamp`` is written by the inference stage.
 TTL_INDEXES: dict[str, list[tuple[str, int]]] = {
-    "raw_weather": [("timestamp", 180 * 86400)],
+    "raw_weather": [("timestamp", 120 * 86400)],
     "weather_predictions": [("prediction_timestamp", 90 * 86400)],
     "weather_data": [("timestamp", 30 * 86400)],
 }
