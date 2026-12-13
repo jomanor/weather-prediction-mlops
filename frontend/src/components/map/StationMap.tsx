@@ -7,18 +7,25 @@ import type {
   RasterTileSource,
   StyleSpecification,
 } from 'maplibre-gl'
-import { useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import type { StationCollection } from '@/api/schemas'
 import { usePreferences, type BasemapId } from '@/app/preferences'
 import { MAP_PAINT } from '@/lib/chart-theme'
 import { cn } from '@/lib/cn'
+import { clamp } from '@/lib/format'
 import { RAMP_DOMAINS, rampBreaks, rampHex, type RampName } from '@/lib/ramps'
 
-import { MapLayersPanel, MobileMapLayers, type LayerKey } from './MapLayersControl'
+import {
+  MAP_WIND_DOMAIN,
+  MapLayersPanel,
+  MobileMapLayers,
+  type LayerKey,
+} from './MapLayersControl'
 import { RadarControls } from './RadarControls'
 import { radarTileUrl, useRadar } from './radar'
 import { stationSourceSpec, toStationGeoJSON } from './station-geojson'
+import { StationPopup } from './StationPopup'
 import { WEATHER_IMAGE_PREFIX, WIND_ARROW_IMAGE, ensureMapIcons } from './weather-icons'
 
 import 'maplibre-gl/dist/maplibre-gl.css'
@@ -97,13 +104,36 @@ function motionDuration(ms: number): number {
 }
 
 /** Data-driven `['step', …]` expression straight from the token ramp. */
-function rampStepExpression(name: RampName, property: string): PropertyValueSpecification<string> {
+function rampStepExpression(
+  name: RampName,
+  property: string,
+  domain: readonly [number, number] = RAMP_DOMAINS[name],
+): PropertyValueSpecification<string> {
   const values: Array<string | number> = [rampHex(name, 0)]
-  rampBreaks(name, RAMP_DOMAINS[name]).forEach((threshold, index) => {
+  rampBreaks(name, domain).forEach((threshold, index) => {
     values.push(threshold, rampHex(name, index + 1))
   })
   return ['step', ['get', property], ...values] as unknown as PropertyValueSpecification<string>
 }
+
+/**
+ * RainViewer only serves tiles to zoom 7. Above that the tile server answers
+ * with a 256 px "Zoom Level Not Supported" image, which used to be drawn across
+ * the whole map. `maxzoom: 7` makes MapLibre overzoom the last real tile and
+ * the opacity ramp fades the (now blurry) layer out before that becomes noise.
+ */
+const RADAR_MAX_ZOOM = 7
+const RADAR_OPACITY: PropertyValueSpecification<number> = [
+  'interpolate',
+  ['linear'],
+  ['zoom'],
+  RADAR_MAX_ZOOM,
+  0.7,
+  RADAR_MAX_ZOOM + 2,
+  0.45,
+  RADAR_MAX_ZOOM + 3.5,
+  0,
+]
 
 interface StationMapProps {
   collection: StationCollection | null
@@ -115,21 +145,31 @@ interface StationMapProps {
 export function StationMap({ collection, selectedCity, onSelect, className }: StationMapProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<maplibregl.Map | null>(null)
-  const { isDark, palette, mapLayers, setMapLayers, basemap, setBasemap } = usePreferences()
+  const { isDark, palette, mapLayers, setMapLayers, basemap, setBasemap, units } = usePreferences()
   const radar = useRadar(mapLayers.radar)
 
   const geoJson = useMemo(() => toStationGeoJSON(collection), [collection])
 
+  /* UI-01: a pin opens this station's popover instead of navigating away. The
+     zoom, active layers and preferences are untouched; `onSelect` only runs
+     when its "Abrir estación" button is pressed. */
+  const [activeCity, setActiveCity] = useState<string | null>(null)
+  const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null)
+  const popupRef = useRef<HTMLDivElement>(null)
+  const activeFeature = useMemo(
+    () =>
+      activeCity
+        ? (geoJson.features.find((feature) => feature.properties.city === activeCity) ?? null)
+        : null,
+    [activeCity, geoJson],
+  )
+
   /* Latest props/state for callbacks bound once at map creation. */
-  const onSelectRef = useRef(onSelect)
   const selectedCityRef = useRef(selectedCity)
   const geoJsonRef = useRef(geoJson)
   const basemapRef = useRef(basemap)
   const radarUrlRef = useRef<string | null>(null)
 
-  useEffect(() => {
-    onSelectRef.current = onSelect
-  }, [onSelect])
   useEffect(() => {
     selectedCityRef.current = selectedCity
   }, [selectedCity])
@@ -161,6 +201,7 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
     /* One delegated handler per event; layer ids are checked at event time so
        it survives style swaps and StrictMode remounts. */
     const handleClick = (event: MapMouseEvent) => {
+      setActiveCity(null)
       const clusterLayers = [CLUSTERS_LAYER].filter((id) => map.getLayer(id))
       if (clusterLayers.length) {
         const feature = map.queryRenderedFeatures(event.point, { layers: clusterLayers })[0]
@@ -199,7 +240,7 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
         distance(candidate) < distance(best) ? candidate : best,
       )
       const city = nearest.properties?.city
-      if (typeof city === 'string') onSelectRef.current(city)
+      if (typeof city === 'string') setActiveCity(city)
     }
 
     const handleMove = (event: MapMouseEvent) => {
@@ -370,27 +411,35 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
               // Meteorological direction is where the wind comes from.
               'icon-rotate': ['+', ['get', 'wind_direction'], 180],
               'icon-rotation-alignment': 'map',
+              /* The SDF image is 64 px at pixelRatio 2, so `icon-size` is
+                 relative to 32 CSS px: the weather glyph is 0.42 → 13 px. The
+                 old arrow (0.45–0.57 → 14–18 px) sat centred under that glyph
+                 and disappeared. Offset it clear of the glyph and keep it
+                 ≥ 15 px. */
+              'icon-offset': [14, -14],
               'icon-size': [
                 'interpolate',
                 ['linear'],
                 ['get', 'wind_speed'],
-                0, 0.45,
-                15, 0.6,
-                40, 0.8,
+                0, 0.46,
+                10, 0.58,
+                MAP_WIND_DOMAIN[1], 0.7,
               ],
               'icon-allow-overlap': true,
               'icon-ignore-placement': true,
             },
             paint: {
-              'icon-color': rampStepExpression('wind', 'wind_speed'),
+              'icon-color': rampStepExpression('wind', 'wind_speed', MAP_WIND_DOMAIN),
+              /* The first wind token is a light grey; the dark halo keeps the
+                 arrow legible over pale basemaps at every ramp step. */
               'icon-halo-color': fg,
-              'icon-halo-width': 0.4,
+              'icon-halo-width': 1.4,
               'icon-opacity': [
                 'interpolate',
                 ['linear'],
                 ['get', 'wind_speed'],
-                0, 0.35,
-                30, 0.85,
+                0, 0.8,
+                MAP_WIND_DOMAIN[1], 1,
               ],
             },
           })
@@ -460,6 +509,81 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
     })
   }, [selectedCity, geoJson])
 
+  /* Keep the popover pinned to its station while the map pans or zooms. The
+     layer/preference state is never touched, so zoom and overlays survive. */
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !activeFeature) {
+      setAnchor(null)
+      return
+    }
+    const update = () => {
+      const projected = map.project(activeFeature.geometry.coordinates as [number, number])
+      setAnchor((previous) =>
+        previous && previous.x === projected.x && previous.y === projected.y
+          ? previous
+          : { x: projected.x, y: projected.y },
+      )
+    }
+    update()
+    map.on('move', update)
+    map.on('resize', update)
+    return () => {
+      map.off('move', update)
+      map.off('resize', update)
+    }
+  }, [activeFeature])
+
+  /* A click outside the popover — another control or the page around the map —
+     dismisses it. Clicks on the map itself are handled by `handleClick`, so a
+     drag or the zoom pair never closes it by accident. */
+  useEffect(() => {
+    if (!activeCity) return
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      if (popupRef.current?.contains(target)) return
+      if (containerRef.current?.contains(target)) return
+      setActiveCity(null)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => document.removeEventListener('pointerdown', onPointerDown)
+  }, [activeCity])
+
+  /* Focus moves into the popover (so its close button is the next Tab stop)
+     and returns to whatever had focus when it closes. */
+  const closePopup = useCallback(() => setActiveCity(null), [])
+  useEffect(() => {
+    if (!activeCity) return
+    const returnTo = document.activeElement as HTMLElement | null
+    popupRef.current?.focus()
+    return () => returnTo?.focus?.()
+  }, [activeCity])
+
+  /* Measure the popover, keep it inside the map box and flip it below the pin
+     when there is no room above. One frame at opacity 0 avoids a jump. */
+  const [popupBox, setPopupBox] = useState<{ left: number; top: number } | null>(null)
+  useLayoutEffect(() => {
+    const container = containerRef.current
+    const popup = popupRef.current
+    if (!activeFeature || !anchor || !container || !popup) {
+      setPopupBox(null)
+      return
+    }
+    const width = popup.offsetWidth
+    const height = popup.offsetHeight
+    if (!width || !height) return
+    const boxWidth = container.clientWidth
+    const boxHeight = container.clientHeight
+    const left = clamp(anchor.x - width / 2, 8, Math.max(8, boxWidth - width - 8))
+    let top = anchor.y - height - 14
+    if (top < 8) top = anchor.y + 16
+    top = clamp(top, 8, Math.max(8, boxHeight - height - 8))
+    setPopupBox((previous) =>
+      previous && previous.left === left && previous.top === top ? previous : { left, top },
+    )
+  }, [activeFeature, anchor, units])
+
   /* Radar frame changes swap the raster tiles in place. */
   useEffect(() => {
     const map = mapRef.current
@@ -502,6 +626,17 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
       <MapLayersPanel {...layerControlProps} />
       <MobileMapLayers {...layerControlProps} />
 
+      {activeFeature ? (
+        <StationPopup
+          station={activeFeature.properties}
+          units={units}
+          style={popupBox ? { left: popupBox.left, top: popupBox.top } : null}
+          containerRef={popupRef}
+          onClose={closePopup}
+          onOpenStation={onSelect}
+        />
+      ) : null}
+
       {mapLayers.radar ? (
         <RadarControls
           frames={radar.frames}
@@ -526,7 +661,7 @@ function applyRadar(map: maplibregl.Map, tileUrl: string): void {
         type: 'raster',
         tiles: [tileUrl],
         tileSize: 256,
-        maxzoom: 10,
+        maxzoom: RADAR_MAX_ZOOM,
         attribution: 'Radar: RainViewer',
       })
     } else {
@@ -537,7 +672,7 @@ function applyRadar(map: maplibregl.Map, tileUrl: string): void {
         id: RADAR_LAYER,
         type: 'raster',
         source: RADAR_SOURCE,
-        paint: { 'raster-opacity': 0.7 },
+        paint: { 'raster-opacity': RADAR_OPACITY },
       })
     } else {
       map.setLayoutProperty(RADAR_LAYER, 'visibility', 'visible')

@@ -1,11 +1,27 @@
-import { Layers, X } from 'lucide-react'
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { ChevronDown, Layers, X } from 'lucide-react'
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react'
 
 import type { BasemapId, MapLayers } from '@/app/preferences'
 import { cn } from '@/lib/cn'
 import { RAMP_DOMAINS, RAMP_STEPS, rampToken, type RampName } from '@/lib/ramps'
 
 export const SHEET_ID = 'map-layers-sheet'
+
+/**
+ * The map encodes wind over the range the network actually reports. The shared
+ * 0–60 km/h token domain put every observation (1.8–12.2 km/h on the live API)
+ * in its first step, so all arrows came out the same flat grey. The arrow size
+ * and colour share this domain, and so does the legend below, so the ramp and
+ * the layer cannot drift apart. Values above the top clamp to the last step,
+ * which the legend spells as `20+ km/h`.
+ */
+export const MAP_WIND_DOMAIN: readonly [number, number] = [0, 20]
 
 export const LAYER_OPTIONS = [
   { key: 'hillshade', label: 'Relieve' },
@@ -58,6 +74,16 @@ function LayerSettings({
         ))}
       </div>
 
+      {/* RainViewer stops at zoom 7: asking above it returns its own
+          "Zoom Level Not Supported" tile, which tiled the map out. The layer
+          clamps to 7 and fades out; this line says so without covering the
+          map. */}
+      {mapLayers.radar ? (
+        <p className={cn('leading-tight text-fg-3', touch ? 'mt-2 text-[11px]' : 'mt-1 text-[10px]')}>
+          El radar llega al zoom 7 y se amplía por encima.
+        </p>
+      ) : null}
+
       <label className={cn('label block', touch ? 'mt-3' : 'mt-2.5')} htmlFor={`${idPrefix}-basemap`}>
         Base
       </label>
@@ -66,7 +92,10 @@ function LayerSettings({
         value={basemap}
         onChange={(event) => onBasemapChange(event.target.value as BasemapId)}
         className={cn(
-          'mt-1 h-7 w-full rounded-[3px] border border-line bg-panel-2 px-1.5 text-[16px] leading-none text-fg-2 focus:border-accent focus:outline-none',
+          /* `pr-7` keeps the longest option ("Relieve (OpenTopoMap)", 135.9 px
+             at 12 px) clear of the UA dropdown chevron instead of running
+             under it. */
+          'mt-1 h-7 w-full truncate rounded-[3px] border border-line bg-panel-2 py-0 pl-1.5 pr-7 text-[16px] leading-none text-fg-2 focus:border-accent focus:outline-none',
           /* 16 px on touch keeps iOS from zooming the viewport on focus. */
           !touch && 'sm:text-xs',
           /* 16 px stays: anything smaller makes iOS zoom on focus. */
@@ -78,7 +107,43 @@ function LayerSettings({
         <option value="topo">Relieve (OpenTopoMap)</option>
       </select>
 
-      <div className={cn('border-t border-line', touch ? 'mt-3 pt-3' : 'mt-2.5 pt-2')}>
+      <RampLegends touch={touch} defaultOpen={!touch} />
+
+      {radarUnavailable ? (
+        <p className="mt-1.5 text-[10px] leading-tight text-warn">Radar no disponible ahora.</p>
+      ) : null}
+    </>
+  )
+}
+
+/**
+ * The legends take ~150 px of the layers sheet, which is most of a 390 px
+ * phone screen once the controls are in. They collapse behind a keyboard-
+ * reachable header: closed on the phone sheet, open in the desktop panel.
+ */
+function RampLegends({ touch, defaultOpen }: { touch: boolean; defaultOpen: boolean }) {
+  const [open, setOpen] = useState(defaultOpen)
+  const contentId = useId()
+  return (
+    <div className={cn('border-t border-line', touch ? 'mt-3 pt-1' : 'mt-2.5 pt-2')}>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={contentId}
+        onClick={() => setOpen((value) => !value)}
+        className={cn(
+          'flex w-full items-center justify-between gap-2 text-left text-fg-2 hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
+          touch ? 'min-h-11' : 'min-h-7',
+        )}
+      >
+        <span className="label truncate">Leyenda</span>
+        <ChevronDown
+          aria-hidden
+          className={cn('h-3.5 w-3.5 shrink-0 transition-transform', !open && '-rotate-90')}
+        />
+      </button>
+
+      <div id={contentId} hidden={!open} className={cn(open && 'pt-1')}>
         <RampLegend
           name="temp"
           title="Temperatura"
@@ -89,15 +154,12 @@ function LayerSettings({
           name="wind"
           title="Viento (flecha)"
           hint="tamaño = vel."
-          format={(value, index) => (index === 0 ? '0' : `${value} km/h`)}
+          domain={MAP_WIND_DOMAIN}
+          format={(value, index) => (index === 0 ? '0' : `${value}+ km/h`)}
           className="mt-2"
         />
       </div>
-
-      {radarUnavailable ? (
-        <p className="mt-1.5 text-[10px] leading-tight text-warn">Radar no disponible ahora.</p>
-      ) : null}
-    </>
+    </div>
   )
 }
 
@@ -107,15 +169,16 @@ function RampLegend({
   title,
   hint,
   format,
+  domain = RAMP_DOMAINS[name],
   className,
 }: {
   name: RampName
   title: string
   hint: string
   format: (value: number, index: number) => string
+  domain?: readonly [number, number]
   className?: string
 }) {
-  const domain = RAMP_DOMAINS[name]
   const steps = RAMP_STEPS[name]
   return (
     <div className={className}>
@@ -125,10 +188,12 @@ function RampLegend({
           <span key={step} className="flex-1" style={{ background: rampToken(name, step) }} />
         ))}
       </div>
-      <div className="nums mt-0.5 flex justify-between text-[9px] text-fg-3">
-        <span>{format(domain[0], 0)}</span>
-        <span>{hint}</span>
-        <span>{format(domain[1], 1)}</span>
+      {/* Three columns with minmax(0,1fr) for the hint: the labels can never
+          run into each other, and the hint truncates rather than overflow. */}
+      <div className="nums mt-0.5 grid grid-cols-[auto_minmax(0,1fr)_auto] items-baseline gap-1 text-[9px] text-fg-3">
+        <span className="whitespace-nowrap">{format(domain[0], 0)}</span>
+        <span className="truncate text-center">{hint}</span>
+        <span className="whitespace-nowrap">{format(domain[1], 1)}</span>
       </div>
     </div>
   )

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -11,6 +11,8 @@ import { StationMap } from '@/components/map/StationMap'
 const mocks = vi.hoisted(() => ({
   addSource: vi.fn(),
   addLayer: vi.fn(),
+  maps: [] as unknown[],
+  queryResult: [] as unknown[],
 }))
 
 vi.mock('@/components/map/weather-icons', () => ({
@@ -23,10 +25,23 @@ vi.mock('maplibre-gl', () => {
   class FakeMap {
     layers = new Set<string>()
     sources = new Map<string, unknown>()
-    constructor(_options: unknown) {}
+    handlers = new Map<string, Array<(event: unknown) => void>>()
+    constructor(_options: unknown) {
+      mocks.maps.push(this)
+    }
     addControl() {}
-    on() {}
-    off() {}
+    on(event: string, callback: (event: unknown) => void) {
+      const list = this.handlers.get(event) ?? []
+      list.push(callback)
+      this.handlers.set(event, list)
+    }
+    off(event: string, callback: (event: unknown) => void) {
+      const list = this.handlers.get(event)
+      if (list) this.handlers.set(event, list.filter((entry) => entry !== callback))
+    }
+    emit(event: string, payload: unknown) {
+      for (const callback of this.handlers.get(event) ?? []) callback(payload)
+    }
     once(event: string, callback: () => void) {
       if (event === 'style.load') queueMicrotask(callback)
     }
@@ -60,7 +75,10 @@ vi.mock('maplibre-gl', () => {
       return 5
     }
     queryRenderedFeatures() {
-      return []
+      return mocks.queryResult
+    }
+    project() {
+      return { x: 120, y: 90 }
     }
     getCanvas() {
       return { style: {}, setAttribute: () => {} }
@@ -115,6 +133,8 @@ class ResizeObserverStub {
 beforeEach(() => {
   mocks.addSource.mockClear()
   mocks.addLayer.mockClear()
+  mocks.maps.length = 0
+  mocks.queryResult = []
   vi.stubGlobal('ResizeObserver', ResizeObserverStub)
 })
 
@@ -177,6 +197,75 @@ describe('StationMap cluster source (U5)', () => {
     expect(serialised).toContain('["!=",["get","wind_direction"],null]')
     expect(serialised).not.toContain('"has","wind_speed"')
   })
+
+  it('draws the wind arrow off the weather glyph and on its own 20 km/h ramp', async () => {
+    renderMap()
+    await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
+
+    const wind = mocks.addLayer.mock.calls
+      .map(([layer]) => layer as { id: string; layout?: Record<string, unknown>; paint?: Record<string, unknown> })
+      .find((layer) => layer.id === 'meteoml-stations-wind')
+    /* The old layer was centred under the weather glyph, where nobody could
+       see it. The offset is the user-visible fix. */
+    expect(wind?.layout?.['icon-offset']).toEqual([14, -14])
+    expect(JSON.stringify(wind?.layout?.['icon-size'])).toContain('"wind_speed"')
+    /* Ramp steps at 0–20 km/h (5/10/15), not the shared 0–60 token domain. */
+    expect(wind?.paint?.['icon-color']).toEqual([
+      'step',
+      ['get', 'wind_speed'],
+      expect.any(String),
+      5,
+      expect.any(String),
+      10,
+      expect.any(String),
+      15,
+      expect.any(String),
+    ])
+  })
+})
+
+/* UI-05a: RainViewer only serves zoom <= 7; the source used to ask for 10, so
+   MapLibre tiled the map with the server's "Zoom Level Not Supported" image. */
+describe('StationMap radar layer', () => {
+  beforeEach(() => localStorage.clear())
+  afterEach(() => {
+    localStorage.clear()
+    vi.unstubAllGlobals()
+  })
+
+  it('clamps the radar source to zoom 7 and fades it instead of tiling an error image', async () => {
+    localStorage.setItem('meteoml.map', JSON.stringify({ hillshade: false, radar: true }))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          host: 'https://tilecache.rainviewer.com',
+          radar: { past: [{ time: 1000, path: '/v2/radar/frame' }] },
+        }),
+      })),
+    )
+
+    renderMap()
+
+    await waitFor(() =>
+      expect(mocks.addSource.mock.calls.some(([id]) => id === 'meteoml-radar')).toBe(true),
+    )
+    const spec = mocks.addSource.mock.calls.find(([id]) => id === 'meteoml-radar')?.[1] as {
+      maxzoom?: number
+      tiles?: string[]
+    }
+    expect(spec.maxzoom).toBe(7)
+    expect(String(spec.tiles?.[0])).toContain('/256/{z}/{x}/{y}/')
+
+    const layer = mocks.addLayer.mock.calls
+      .map(([candidate]) => candidate as { id: string; paint?: Record<string, unknown> })
+      .find((candidate) => candidate.id === 'meteoml-radar')
+    const opacity = JSON.stringify(layer?.paint?.['raster-opacity'])
+    expect(opacity).toContain('"zoom"')
+    /* Zero at 10.5: the layer is out of range, not an opaque error tile. */
+    expect(opacity).toContain('10.5,0')
+  })
 })
 
 describe('StationMap layer controls on a phone', () => {
@@ -219,6 +308,66 @@ describe('StationMap layer controls on a phone', () => {
     /* Closed sheet: only the desktop panel's content is mounted. */
     expect(screen.getAllByLabelText('Radar de lluvia')).toHaveLength(1)
     expect(screen.getAllByLabelText('Base')).toHaveLength(1)
+  })
+})
+
+/* UI-01: a pin opens that station's popover instead of navigating away. The
+   map instance is untouched, so zoom/overlays/filters survive. */
+describe('StationMap station popover', () => {
+  it('opens on a pin tap, keeps the zoom and only navigates from "Abrir estación"', async () => {
+    mocks.queryResult = [
+      {
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [-3.7, 40.4] },
+        properties: { city: 'Madrid' },
+      },
+    ]
+    const onSelect = vi.fn()
+    render(
+      <PreferencesProvider>
+        <StationMap collection={COLLECTION} selectedCity={null} onSelect={onSelect} />
+      </PreferencesProvider>,
+    )
+
+    const map = mocks.maps[0] as {
+      emit: (event: string, payload: unknown) => void
+      handlers: Map<string, unknown[]>
+      getZoom: () => number
+    }
+    await waitFor(() => expect(map.handlers.get('click')?.length).toBe(1))
+    const zoomBefore = map.getZoom()
+
+    act(() => map.emit('click', { point: { x: 120, y: 90 } }))
+
+    expect(await screen.findByRole('dialog', { name: 'Madrid' })).toBeInTheDocument()
+    expect(screen.getByText('24,3°')).toBeInTheDocument()
+    expect(screen.getByText('12,0 km/h SSO')).toBeInTheDocument()
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(map.getZoom()).toBe(zoomBefore)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Abrir estación' }))
+    expect(onSelect).toHaveBeenCalledWith('Madrid')
+  })
+
+  it('closes the popover when the map is clicked away from every station', async () => {
+    mocks.queryResult = [
+      {
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [-3.7, 40.4] },
+        properties: { city: 'Madrid' },
+      },
+    ]
+    renderMap()
+    const map = mocks.maps[0] as { emit: (event: string, payload: unknown) => void; handlers: Map<string, unknown[]> }
+    await waitFor(() => expect(map.handlers.get('click')?.length).toBe(1))
+
+    act(() => map.emit('click', { point: { x: 120, y: 90 } }))
+    expect(await screen.findByRole('dialog', { name: 'Madrid' })).toBeInTheDocument()
+
+    mocks.queryResult = []
+    act(() => map.emit('click', { point: { x: 10, y: 10 } }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 })
 

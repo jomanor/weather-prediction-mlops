@@ -23,7 +23,8 @@ const StationMap = lazy(() =>
  * `/weather/current`, `/map/stations`); quality, models, benchmark and the
  * per-city predictions live in Sistema and Estación.
  *
- * A pin or a row opens Estación; there is no sheet and no in-page selection.
+ * A pin opens that station's popover; its "Abrir estación" button and a row
+ * both open Estación. There is no sheet and no in-page selection.
  *
  * There is no refresh button: every request here polls every 300 s and the
  * browser refetches on focus (`main.tsx`), so a manual button only moved the

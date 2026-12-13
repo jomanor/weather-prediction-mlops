@@ -44,7 +44,31 @@ describe('MapLayersPanel (>= sm)', () => {
     expect(screen.getByText('40°')).toBeInTheDocument()
     expect(screen.getByText('tamaño = vel.')).toBeInTheDocument()
     expect(screen.getByText('0')).toBeInTheDocument()
-    expect(screen.getByText('60 km/h')).toBeInTheDocument()
+    /* UI-10: the wind legend shares the map's 0–20 km/h domain. */
+    expect(screen.getByText('20+ km/h')).toBeInTheDocument()
+    /* UI-09: the desktop panel starts with the legend open... */
+    const legend = screen.getByRole('button', { name: /^leyenda$/i })
+    expect(legend).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('collapses and expands the legend from a keyboard-reachable header', async () => {
+    render(<MapLayersPanel {...props()} />)
+
+    const legend = screen.getByRole('button', { name: /^leyenda$/i })
+    await userEvent.click(legend)
+    expect(legend).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByText('Temperatura').closest('[hidden]')).not.toBeNull()
+
+    await userEvent.click(legend)
+    expect(legend).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('explains the radar overzoom inline, without a modal', () => {
+    render(<MapLayersPanel {...props({ mapLayers: { hillshade: false, radar: true } })} />)
+
+    expect(
+      screen.getByText('El radar llega al zoom 7 y se amplía por encima.'),
+    ).toBeInTheDocument()
   })
 
   it('reports a layer toggle with its key', async () => {
@@ -88,6 +112,16 @@ describe('MobileMapLayers (< sm)', () => {
     expect(select).toHaveValue('positron')
     /* 16 px on touch so focusing the select does not zoom the page. */
     expect(select.className).toContain('text-[16px]')
+    /* UI-05b: the chevron owns the right padding, so no text can run under it. */
+    expect(select.className).toContain('pr-7')
+
+    /* UI-09: the phone sheet starts with the legend collapsed; the toggle is a
+       44 px row and expands to both legends. */
+    const legend = within(sheet).getByRole('button', { name: /^leyenda$/i })
+    expect(legend).toHaveAttribute('aria-expanded', 'false')
+    expect(legend.className).toContain('min-h-11')
+    await userEvent.click(legend)
+    expect(legend).toHaveAttribute('aria-expanded', 'true')
     expect(within(sheet).getByText('Temperatura')).toBeInTheDocument()
     expect(within(sheet).getByText('Viento (flecha)')).toBeInTheDocument()
   })
@@ -160,7 +194,7 @@ describe('MobileMapLayers (< sm)', () => {
     render(<MobileMapLayers {...props()} />)
     await userEvent.click(screen.getByRole('button', { name: /^capas$/i }))
 
-    await userEvent.click(screen.getByText('Temperatura'))
+    await userEvent.click(screen.getByLabelText('Relieve'))
     expect(screen.getByRole('dialog')).toBeInTheDocument()
 
     const backdrop = screen.getByRole('dialog').parentElement as HTMLElement
