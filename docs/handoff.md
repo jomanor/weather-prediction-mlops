@@ -104,6 +104,15 @@ The step timestamps are the canonical recipe:
 (−1.5 % RMSE), temperature 3h (−1.2 %). The three temperature slots the block marked *worse*
 (6h, 12h, 24h) keep their incumbents — the gate is evidence, not "newest wins".
 
+## 2026-12-13 (dawn) — third tranche: one unit system, HEAD, and the parallel grid measured on CI
+
+| Area | What was wrong | Fix |
+| --- | --- | --- |
+| Units | Imperial showed `in` in the hero but `mm` on the chart axis, `km/h` in the wind rose and "grados centígrados" in the diurnal heatmap | `convertPrecipitation` / `convertWind` are the single factors (used by `formatPrecipitation`, chart rows and both widgets); the °C scale ticks every 5 and °F every 10, the domain rounding follows the unit, the rain axis labels `0,00–0,12 in` at a 0.1 in floor; ramps stay in base units, only the labels convert |
+| HEAD | `curl -I /api/models` → **405**: FastAPI registers only GET, so monitors and cache probes never saw the ETag | `HeadToGet` (innermost middleware) routes HEAD as GET and drops the body; the scope is mutated, not copied, so the access log still says HEAD and the metrics keep the route template. Local: HEAD 200 with ETag + Content-Length, HEAD and GET conditional → 304 |
+| Train | The parallel grid was measured on 4 vCPU CI for the first time | `4 workers x 1 threads`, families in parallel internally: **4m09s** vs 4m20s serial (1.04× — the child's 1.3–1.46× microbench assumed family sizes ≥ 4; the HGB family has 2 combos). Identical params/scores/predictions; kept for the multi-core case, not claimed as a win |
+| Layout | Nothing checked that the layers stayed separate | `docs/architecture.md` + `tests/unit/test_layout.py` (no `backend/app → pipeline|scripts`, no offline job past `app.core`, no frontend → Python import); frontend boundaries were already guarded by `architecture.test.ts` |
+
 ## 2026-12-13 (night) — second optimizations tranche: charts that had no scale, cached queries, one deploy per tranche
 
 | Area | What was wrong | Fix |
