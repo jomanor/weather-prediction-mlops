@@ -953,6 +953,12 @@ def train_temperature_prediction_model(df, train_df, val_df, test_df, horizon=1)
         best_name,
         important_features,
         {
+            # Classification-only metrics. ``None`` on a regression slot: the
+            # UI renders the AUC rows for every target, and an absent key is
+            # indistinguishable from an old document that predates the field —
+            # one shape for both kinds, no value invented.
+            "auc_roc": None,
+            "auc_pr": None,
             "rmse": test_rmse,
             "mae": test_mae,
             "r2": test_r2,

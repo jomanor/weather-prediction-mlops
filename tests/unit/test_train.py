@@ -629,6 +629,10 @@ class TestTrainersEndToEnd:
         assert features and not any(c.startswith("target_") for c in features)
         assert important and all(name in features for name, _ in important)
         assert set(metrics) == {
+            # Classification-only metrics, carried as ``None`` on a regression
+            # slot so the block's shape does not depend on the target.
+            "auc_roc",
+            "auc_pr",
             "rmse",
             "mae",
             "r2",
@@ -639,6 +643,8 @@ class TestTrainersEndToEnd:
             "coverage",
             "n_test",
         }
+        assert metrics["auc_roc"] is None
+        assert metrics["auc_pr"] is None
         assert metrics["skill_reference"] == "persistence_rmse"
         assert metrics["n_test"] == len(test_df)
         # The held-out split is the future of the frame; predictions must be finite.

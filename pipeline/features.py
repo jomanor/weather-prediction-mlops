@@ -38,6 +38,11 @@ Write / retention design
   deploy. Prune and index repair are both non-fatal: the data is already
   written, and a failure there is logged as a warning rather than failing a
   rebuild whose write succeeded.
+- The same run ensures the ``prediction_errors`` lookup indexes (``city`` /
+  ``horizon_hours`` + ``target_timestamp``, :func:`ensure_prediction_errors_indexes`):
+  that collection is written by ``pipeline.verify`` and has no backend startup
+  hook of its own. No TTL is created — it is the audit trail, see
+  :data:`PREDICTION_ERRORS_INDEXES`.
 
 Rolling-window standard deviations (zero means "no observed variation")
 -----------------------------------------------------------------------
@@ -175,6 +180,24 @@ ZERO_FILLED_STD_WINDOW_HOURS = (6,)
 #: Every Mongo sort must be city-prefixed; a global ``{timestamp:-1}`` index is
 #: deliberately never created here.
 FEATURES_SORT_INDEX = [("city", 1), ("timestamp", -1)]
+
+#: ``prediction_errors`` is the audit trail of served predictions scored
+#: against the observed weather (``pipeline.verify``). It had no index at all,
+#: so every lookup was a collection scan while it grows by ~36k rows per
+#: backfill window. These two are the shapes its readers use: one row per
+#: ``(city, horizon)`` per source hour, newest target first.
+#:
+#: There is deliberately **no TTL**: the collection *is* the audit trail for
+#: model quality (rolling MAE / skill per horizon in ``pipeline.verify``), and a
+#: TTL would silently delete the history those numbers are computed from. The
+#: growth is bounded by the predictions themselves (one row per scored
+#: city × horizon × source hour), and the upstream ``raw_weather`` TTL already
+#: caps what can ever be re-derived, so retention is a pruning decision to take
+#: explicitly, not an expiry that runs unseen.
+PREDICTION_ERRORS_INDEXES = (
+    [("city", 1), ("target_timestamp", -1)],
+    [("horizon_hours", 1), ("target_timestamp", -1)],
+)
 
 #: Documents per ``bulk_write``. Bounds the request size (and the retry unit)
 #: during a full rebuild without making a ~30k-doc write chatty.
@@ -676,6 +699,30 @@ def ensure_features_index(collection) -> str:
     return name
 
 
+def ensure_prediction_errors_indexes(collection) -> list[str]:
+    """Idempotently create the ``prediction_errors`` lookup indexes.
+
+    Same contract as :func:`ensure_features_index`: ``create_index`` is a no-op
+    for an existing equivalent index, and the call is wrapped in the shared
+    transient-fault retry so an Atlas blip cannot fail a rebuild whose feature
+    write already succeeded. Returns the index names (existing or created).
+    """
+    names = [
+        run_with_mongo_retries(
+            lambda keys=keys: collection.create_index(keys),
+            label=f"{settings.PREDICTION_ERRORS_COLLECTION} index",
+        )
+        for keys in PREDICTION_ERRORS_INDEXES
+    ]
+    logger.info(
+        "Ensured %s indexes on %s: %s",
+        list(PREDICTION_ERRORS_INDEXES),
+        settings.PREDICTION_ERRORS_COLLECTION,
+        names,
+    )
+    return names
+
+
 def save_features_to_mongodb(
     frame: pd.DataFrame,
     collection,
@@ -835,6 +882,22 @@ def main(argv=None) -> None:
 
         frame_final = save_features_to_mongodb(frame, features, since_by_city=starts)
         logger.info("Feature rebuild summary: %s", _summary(frame_final))
+
+        # The scored-prediction audit trail has no backend startup hook, so the
+        # rebuild is where its indexes get ensured. Non-fatal like the features
+        # index: the rows are already durable and the next rebuild repairs it.
+        try:
+            ensure_prediction_errors_indexes(database[settings.PREDICTION_ERRORS_COLLECTION])
+        except Exception as exc:
+            logger.warning(
+                "Could not ensure the %s indexes (%s: %s); lookups keep scanning "
+                "until the next rebuild."
+                % (
+                    settings.PREDICTION_ERRORS_COLLECTION,
+                    type(exc).__name__,
+                    exc,
+                )
+            )
     finally:
         client.close()
 
