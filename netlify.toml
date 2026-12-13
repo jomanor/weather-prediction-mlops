@@ -2,9 +2,14 @@
   base = "frontend"
   publish = "dist"
   command = "npm ci && npm run build"
-  # Deploys re-enabled 2026-11-11 on the owner's go-ahead (Batch F). The
-  # `ignore = "exit 0"` pause from 2026-10-31 is gone, so a push to `main`
-  # publishes. To pause again, restore that line.
+  # Deploys stay enabled, but only when the site actually changes: a push
+  # that touches nothing under frontend/ (backend, pipeline, scripts, docs,
+  # workflows) skips the build. Netlify skips when this command exits 0.
+  # `netlify.toml` is in the pathspec so a change to this rule always builds.
+  # An empty CACHED_COMMIT_REF (first build, cache miss) exits 1: fail open,
+  # build rather than silently go stale. To pause deploys entirely, set this
+  # to "exit 0".
+  ignore = '''d=$PWD; while [ "$d" != / ] && [ ! -e "$d/.git" ]; do d=$(dirname "$d"); done; [ -e "$d/.git" ] || exit 1; cd "$d" || exit 1; [ -n "$CACHED_COMMIT_REF" ] || exit 1; [ -n "$COMMIT_REF" ] || exit 1; if git diff --quiet "$CACHED_COMMIT_REF" "$COMMIT_REF" -- frontend netlify.toml; then exit 0; else exit 1; fi'''
 
 [build.environment]
   NODE_VERSION = "22"

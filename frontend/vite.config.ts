@@ -4,22 +4,23 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vitest/config'
 
+// Dev and preview both forward /api so the app keeps the relative base URL it
+// uses in production. `vite preview` runs the production bundle, which is the
+// only way to check a build without spending a Netlify deploy.
+const API_PROXY = {
+  '/api': {
+    target: process.env.VITE_API_PROXY ?? 'http://localhost:8000',
+    changeOrigin: true,
+  },
+}
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: { '@': path.resolve(import.meta.dirname, 'src') },
   },
-  server: {
-    port: 5173,
-    proxy: {
-      // Dev: forward /api to the local FastAPI service so the app uses the
-      // same relative base URL it will use in production.
-      '/api': {
-        target: process.env.VITE_API_PROXY ?? 'http://localhost:8000',
-        changeOrigin: true,
-      },
-    },
-  },
+  server: { port: 5173, proxy: API_PROXY },
+  preview: { port: 4319, proxy: API_PROXY },
   build: {
     outDir: 'dist',
     sourcemap: false,
