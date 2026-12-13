@@ -122,6 +122,9 @@ export function useChartZoom({
     /* Primary button / single touch only: a right click or a second finger
        must not start a pan. */
     if (!view || event.button !== 0 || !event.isPrimary) return
+    /* The brush drags its own handles; panning the plot underneath it would
+       move the window twice per gesture. */
+    if ((event.target as Element | null)?.closest?.('.recharts-brush')) return
     if (!(plotWidth(event.currentTarget) > 0)) return
     drag.current = { pointerId: event.pointerId, clientX: event.clientX, origin: view, moved: false }
   }

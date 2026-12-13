@@ -95,7 +95,7 @@ export function StationPage() {
       : null
 
   /* Share the observed window with the benchmark charts on the same time axis. */
-  const { brushed, resetWindow } = useChartWindow(hours, observation?.observed_at)
+  const { resetWindow } = useChartWindow(hours, observation?.observed_at)
 
   return (
     <div className="space-y-5 pb-8">
@@ -190,19 +190,12 @@ export function StationPage() {
                 title="Evolución observada"
                 subtitle={`Últimas ${hours} horas · modelo a +${horizon} h`}
                 actions={
-                  <>
-                    {brushed ? (
-                      <Button size="sm" onClick={resetWindow}>
-                        Restablecer zoom
-                      </Button>
-                    ) : null}
-                    <Segmented
-                      value={variable}
-                      onChange={(value) => setState({ var: value }, { replace: false })}
-                      options={VARIABLES}
-                      label="Variable"
-                    />
-                  </>
+                  <Segmented
+                    value={variable}
+                    onChange={(value) => setState({ var: value }, { replace: false })}
+                    options={VARIABLES}
+                    label="Variable"
+                  />
                 }
               />
               <div className="p-3">
@@ -217,6 +210,7 @@ export function StationPage() {
                     palette={palette}
                     variable={variable}
                     intervalLevel={intervalLevel}
+                    onReset={resetWindow}
                   />
                 )}
               </div>

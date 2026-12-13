@@ -1,34 +1,22 @@
 import { useMemo } from 'react'
-import {
-  CartesianGrid,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
 
 import type { SeriesPoint } from '@/api/schemas'
-import { ChartBrush } from '@/components/charts/ChartBrush'
-import { ChartTooltip } from '@/components/charts/ChartTooltip'
-import { EdgeAwareTick } from '@/components/charts/EdgeAwareTick'
+import {
+  TimeSeriesChart,
+  type TimeSeriesAxis,
+  type TimeSeriesSeries,
+} from '@/components/charts/TimeSeriesChart'
 import { usePreferences } from '@/app/preferences'
-import { useChartSync } from '@/hooks/useChartSync'
 import { EmptyState } from '@/components/ui/Feedback'
 import {
-  CHART_MARGIN,
-  chartAxisLabel,
-  chartAxisProps,
-  chartGridProps,
-  chartLineCursor,
-  seriesStyle,
+  SERIES_DASH,
+  SERIES_LABELS,
+  SERIES_WIDTH,
   type ChartPalette,
 } from '@/lib/chart-theme'
 import {
   convertTemperature,
   formatDateTimeMs,
-  formatTickDateTimeMs,
   formatMetric,
   formatMetricTick,
   isNum,
@@ -39,15 +27,26 @@ interface BenchmarkChartProps {
   points: SeriesPoint[]
   height?: number
   palette: ChartPalette
+  /** Restores the page window; the chart's own zoom reset forwards to it. */
+  onReset?: () => void
 }
 
-/** Observed vs GBT vs AEMET, on one temperature axis. */
-export function BenchmarkChart({ points, height = 280, palette }: BenchmarkChartProps) {
+/**
+ * Observed vs GBT vs AEMET on one temperature axis, through the same
+ * `TimeSeriesChart` as the station history: one zoom toolbar, one brush, one
+ * tooltip and one interactive legend.
+ *
+ * The series are drawn with monotone interpolation and connect across missing
+ * samples. AEMET publishes on a coarser grid than the hourly observations, so a
+ * broken line there reads as missing data at every second hour; the tooltip
+ * still shows "—" on a row without a value, so the join is visible without
+ * pretending the sample exists.
+ */
+export function BenchmarkChart({ points, height = 280, palette, onReset }: BenchmarkChartProps) {
   const { units } = usePreferences()
-  const { domain } = useChartSync()
 
-  const { data, valueDomain, hasValues } = useMemo(() => {
-    const rows = points
+  const { rows, valueDomain, hasValues } = useMemo(() => {
+    const mapped = points
       .map((point) => ({
         ts: new Date(point.timestamp).getTime(),
         observed: isNum(point.observed) ? convertTemperature(point.observed, units) : null,
@@ -56,24 +55,75 @@ export function BenchmarkChart({ points, height = 280, palette }: BenchmarkChart
       }))
       .filter((row) => Number.isFinite(row.ts))
 
-    const values = rows.flatMap((row) =>
+    const values = mapped.flatMap((row) =>
       [row.observed, row.model, row.aemet].filter((value): value is number => value !== null),
     )
-    if (!values.length) return { data: rows, valueDomain: [0, 1] as [number, number], hasValues: false }
+    if (!values.length) {
+      return { rows: mapped, valueDomain: [0, 1] as [number, number], hasValues: false }
+    }
 
     const min = Math.min(...values)
     const max = Math.max(...values)
     const pad = Math.max((max - min) * 0.15, 1)
     return {
-      data: rows,
+      rows: mapped,
       valueDomain: [Math.floor(min - pad), Math.ceil(max + pad)] as [number, number],
       hasValues: true,
     }
   }, [points, units])
 
-  const unitLabel = metricUnit('temperature', units)
-  const xDomain: [number, number] | ['dataMin', 'dataMax'] = domain ?? ['dataMin', 'dataMax']
-  const axisProps = chartAxisProps(palette)
+  const series = useMemo<TimeSeriesSeries[]>(() => {
+    const entries: TimeSeriesSeries[] = [
+      {
+        key: 'observed',
+        toggle: 'observed',
+        dataKey: 'observed',
+        name: SERIES_LABELS.observed,
+        kind: 'line',
+        color: palette.observed,
+        dash: SERIES_DASH.observed,
+        strokeWidth: SERIES_WIDTH,
+      },
+      {
+        key: 'model',
+        toggle: 'model',
+        dataKey: 'model',
+        name: SERIES_LABELS.model,
+        kind: 'line',
+        color: palette.model,
+        dash: SERIES_DASH.model,
+        strokeWidth: SERIES_WIDTH,
+      },
+    ]
+    /* The API labels AEMET coverage in `aemet.available`; a series with no
+       values at all would only add a dead legend entry. */
+    if (rows.some((row) => row.aemet !== null)) {
+      entries.push({
+        key: 'aemet',
+        toggle: 'aemet',
+        dataKey: 'aemet',
+        name: SERIES_LABELS.aemet,
+        kind: 'line',
+        color: palette.aemet,
+        dash: SERIES_DASH.aemet,
+        strokeWidth: SERIES_WIDTH,
+      })
+    }
+    return entries
+  }, [rows, palette])
+
+  const axes = useMemo<TimeSeriesAxis[]>(
+    () => [
+      {
+        id: 'value',
+        width: 46,
+        domain: valueDomain,
+        tickFormatter: (value: number) => formatMetricTick(value, 'temperature'),
+        label: metricUnit('temperature', units),
+      },
+    ],
+    [valueDomain, units],
+  )
 
   if (!hasValues) {
     return (
@@ -87,68 +137,30 @@ export function BenchmarkChart({ points, height = 280, palette }: BenchmarkChart
   }
 
   return (
-    <ResponsiveContainer width="100%" height={height}>
-      <LineChart data={data} margin={CHART_MARGIN}>
-        <CartesianGrid {...chartGridProps(palette)} />
-        <XAxis
-          dataKey="ts"
-          type="number"
-          scale="time"
-          domain={xDomain}
-          minTickGap={72}
-          tickFormatter={(value: number) => formatTickDateTimeMs(value)}
-          {...axisProps}
-          tick={<EdgeAwareTick palette={palette} />}
+    <TimeSeriesChart
+      rows={rows}
+      palette={palette}
+      axes={axes}
+      series={series}
+      height={height}
+      seriesKey="benchmark"
+      connectNulls
+      xTickFormatter={(value: number) => formatDateTimeMs(Number(value))}
+      tooltip={{
+        title: (label) => formatDateTimeMs(Number(label)),
+        format: (entry) =>
+          entry.value === null
+            ? '—'
+            : formatMetric(entry.value as number, 'temperature', units),
+      }}
+      empty={
+        <EmptyState
+          title="Sin datos comparables"
+          description="No hay observaciones ni predicciones con temperatura en esta ventana temporal."
         />
-        <YAxis
-          domain={valueDomain}
-          width={46}
-          tickFormatter={(value: number) => formatMetricTick(value, 'temperature')}
-          label={chartAxisLabel(palette, unitLabel, 'insideLeft')}
-          {...axisProps}
-        />
-        <Tooltip
-          content={
-            <ChartTooltip
-              title={(label) => formatDateTimeMs(Number(label))}
-              format={(entry) =>
-                entry.value === null
-                  ? '—'
-                  : formatMetric(entry.value as number, 'temperature', units)
-              }
-            />
-          }
-          cursor={chartLineCursor(palette)}
-        />
-        <Line
-          type="linear"
-          dataKey="observed"
-          name="Observado"
-          {...seriesStyle('observed', palette)}
-          dot={false}
-          connectNulls={false}
-          isAnimationActive={false}
-        />
-        <Line
-          type="linear"
-          dataKey="model"
-          name="GBT"
-          {...seriesStyle('model', palette)}
-          dot={false}
-          connectNulls={false}
-          isAnimationActive={false}
-        />
-        <Line
-          type="linear"
-          dataKey="aemet"
-          name="AEMET"
-          {...seriesStyle('aemet', palette)}
-          dot={false}
-          connectNulls={false}
-          isAnimationActive={false}
-        />
-        <ChartBrush rows={data} palette={palette} />
-      </LineChart>
-    </ResponsiveContainer>
+      }
+      onReset={onReset}
+      legendLabel="Series del benchmark"
+    />
   )
 }

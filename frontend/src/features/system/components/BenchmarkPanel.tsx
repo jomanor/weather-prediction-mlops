@@ -5,8 +5,6 @@ import { useBenchmarkSummary, useCities } from '@/api/queries'
 import { usePreferences } from '@/app/preferences'
 import { BenchmarkChart } from '@/components/charts/BenchmarkChart'
 import { ResidualChart } from '@/components/charts/ResidualChart'
-import { SeriesLegend } from '@/components/charts/SeriesLegend'
-import { Button } from '@/components/ui/Button'
 import { EmptyState, ErrorState, LoadingBlock, ChartSkeleton } from '@/components/ui/Feedback'
 import { Panel, PanelHeader } from '@/components/ui/Panel'
 import { Segmented } from '@/components/ui/Segmented'
@@ -61,8 +59,7 @@ export function BenchmarkPanel() {
   const summary = useBenchmarkSummary()
 
   /* Align the benchmark and residual charts on the observed series' time window. */
-  const { brushed, resetWindow } = useChartWindow(hours, benchmark.data?.series.at(-1)?.timestamp)
-
+  const { resetWindow } = useChartWindow(hours, benchmark.data?.series.at(-1)?.timestamp)
 
   const verdict = useMemo(() => {
     const modelMae = benchmark.data?.metrics.model.mae
@@ -153,31 +150,16 @@ export function BenchmarkPanel() {
               <PanelHeader
                 title="Temperatura: observado vs modelos"
                 subtitle={city ? `Estación ${city} · ventana ${hours} h` : undefined}
-                actions={
-                  <>
-                    {brushed ? (
-                      <Button size="sm" onClick={resetWindow}>
-                        Restablecer zoom
-                      </Button>
-                    ) : null}
-                    <SeriesLegend
-                      className="hidden sm:flex"
-                      items={[
-                        { label: 'Observado', color: palette.observed },
-                        { label: 'GBT', color: palette.model, dash: '6 3' },
-                        ...(benchmark.data && !benchmark.data.aemet.available
-                          ? []
-                          : [{ label: 'AEMET', color: palette.aemet, dash: '2 3' }]),
-                      ]}
-                    />
-                  </>
-                }
               />
               <div className="p-3">
                 {benchmark.isLoading ? (
                   <ChartSkeleton height={280} />
                 ) : hasSeries ? (
-                  <BenchmarkChart points={benchmark.data!.series} palette={palette} />
+                  <BenchmarkChart
+                    points={benchmark.data!.series}
+                    palette={palette}
+                    onReset={resetWindow}
+                  />
                 ) : (
                   <EmptyState
                     title="Sin datos comparables"

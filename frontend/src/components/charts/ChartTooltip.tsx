@@ -16,8 +16,6 @@ export interface TooltipContentProps {
   payload?: TooltipEntry[]
   format?: (entry: TooltipEntry) => ReactNode
   title?: (label: string | number | undefined) => ReactNode
-  /** Extra rows below the series list, e.g. the interval band. */
-  extra?: (payload: TooltipEntry[]) => ReactNode
 }
 
 /**
@@ -25,11 +23,8 @@ export interface TooltipContentProps {
  * `label` style, values in tabular numerals. Every chart uses it, so hovering
  * any plot looks the same.
  */
-export function ChartTooltip({ active, label, payload, format, title, extra }: TooltipContentProps) {
+export function ChartTooltip({ active, label, payload, format, title }: TooltipContentProps) {
   if (!active || !payload?.length) return null
-
-  /* Only draw the divider when the chart actually produced extra content. */
-  const extraContent = extra?.(payload)
 
   return (
     <div className="shadow-ui min-w-36 rounded-control border border-line bg-panel px-3 py-2">
@@ -54,9 +49,6 @@ export function ChartTooltip({ active, label, payload, format, title, extra }: T
           </li>
         ))}
       </ul>
-      {extraContent ? (
-        <div className="mt-2 border-t border-line pt-2">{extraContent}</div>
-      ) : null}
     </div>
   )
 }
