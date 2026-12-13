@@ -184,8 +184,11 @@ FEATURES_SORT_INDEX = [("city", 1), ("timestamp", -1)]
 #: ``prediction_errors`` is the audit trail of served predictions scored
 #: against the observed weather (``pipeline.verify``). It had no index at all,
 #: so every lookup was a collection scan while it grows by ~36k rows per
-#: backfill window. These two are the shapes its readers use: one row per
-#: ``(city, horizon)`` per source hour, newest target first.
+#: backfill window. The first two are the shapes its lookups use: one row per
+#: ``(city, horizon)`` per source hour, newest target first. The third serves
+#: ``verify.aggregate_errors``: the newest-target probe and the rolling-window
+#: scan (``target_timestamp > newest - max(window_days)``) without reading the
+#: whole audit trail into memory.
 #:
 #: There is deliberately **no TTL**: the collection *is* the audit trail for
 #: model quality (rolling MAE / skill per horizon in ``pipeline.verify``), and a
@@ -197,6 +200,7 @@ FEATURES_SORT_INDEX = [("city", 1), ("timestamp", -1)]
 PREDICTION_ERRORS_INDEXES = (
     [("city", 1), ("target_timestamp", -1)],
     [("horizon_hours", 1), ("target_timestamp", -1)],
+    [("target_timestamp", -1)],
 )
 
 #: Documents per ``bulk_write``. Bounds the request size (and the retry unit)

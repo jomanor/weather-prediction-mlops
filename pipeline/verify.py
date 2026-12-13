@@ -456,10 +456,29 @@ def aggregate_errors(db, now=None, windows=ROLLING_WINDOWS_DAYS) -> dict:
 
     The one entry point other stages/scripts should call: it owns the query and
     delegates the arithmetic to the pure ``aggregate_error_docs``.
+
+    Only the rows inside the widest requested window are read: the audit trail
+    grows by ~36k rows per backfill and the 7/30-day report does not need the
+    history before it. The probe and the scan both use the standalone
+    ``{target_timestamp: -1}`` index (``pipeline.features``), so neither is a
+    collection scan. A collection with no rows returns an empty report rather
+    than raising.
     """
     now = utc_datetime(now) or datetime.now(timezone.utc)
+    collection = db[PREDICTION_ERRORS_COLLECTION]
+    newest_doc = run_with_mongo_retries(
+        lambda: collection.find_one({}, {"target_timestamp": 1}, sort=[("target_timestamp", -1)]),
+        label=f"{PREDICTION_ERRORS_COLLECTION} newest read",
+    )
+    newest = utc_datetime((newest_doc or {}).get("target_timestamp"))
+    if newest is None:
+        return aggregate_error_docs([], now=now, windows=windows)
+    # ``aggregate_error_docs`` filters future targets and anchors its windows to
+    # the newest *past* target, so the query cutoff must be no later than that;
+    # anchoring to ``min(newest, now)`` keeps it a superset of every window.
+    cutoff = min(newest, now) - timedelta(days=max(windows) if windows else 0)
     documents = run_with_mongo_retries(
-        lambda: list(db[PREDICTION_ERRORS_COLLECTION].find({}, ERROR_PROJECTION)),
+        lambda: list(collection.find({"target_timestamp": {"$gt": cutoff}}, ERROR_PROJECTION)),
         label=f"{PREDICTION_ERRORS_COLLECTION} read",
     )
     return aggregate_error_docs(documents, now=now, windows=windows)
