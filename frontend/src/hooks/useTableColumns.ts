@@ -156,6 +156,14 @@ export function useTableColumns<Row>(
   const clearFilters = useCallback(() => setFilters({}), [])
 
   const visible = useMemo(() => state.columns.filter((column) => column.visible), [state.columns])
+  // Only filters on *visible* columns narrow the rows (`filterRows` skips a
+  // hidden column's filter), so the indicator must follow the same rule: a
+  // filtered-then-hidden column leaves every row visible and must not claim
+  // the table is filtered.
+  const filtersActive = useMemo(
+    () => visible.some((column) => hasActiveFilters({ [column.id]: filters[column.id] ?? "" })),
+    [visible, filters],
+  )
   const isVisible = useCallback(
     (id: string) => state.columns.some((column) => column.id === id && column.visible),
     [state.columns],
@@ -171,7 +179,7 @@ export function useTableColumns<Row>(
     resize,
     reset,
     filters,
-    filtersActive: hasActiveFilters(filters),
+    filtersActive,
     setFilter,
     clearFilters,
   }

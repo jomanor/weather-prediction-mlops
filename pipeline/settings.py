@@ -24,6 +24,12 @@ CITIES_COLLECTION = "cities"
 #: with ``raw_weather``'s 180-day TTL (``backend/app/db/mongo.py``).
 RETENTION_DAYS = 180
 
+#: How many days of ``weather_features`` training reads. ``0``/unset means the
+#: whole collection (retention then decides the horizon). Set it to measure a
+#: shorter window -- e.g. the 120-vs-180-day retention question -- without
+#: pruning anything: the read is filtered, nothing is deleted.
+TRAIN_WINDOW_DAYS = int(os.getenv("PIPELINE_TRAIN_WINDOW_DAYS", "0")) or None
+
 #: Marker stored on every registry document whose artifact is a joblib payload.
 #: Inference refuses anything else: the old artifacts are zipped Spark
 #: ``PipelineModel`` directories and cannot be loaded without pyspark.

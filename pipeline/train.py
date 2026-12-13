@@ -79,6 +79,7 @@ from pipeline.settings import (
     FEATURES_CONFIG,
     ML_CONFIG,
     REGISTRY_COLLECTION,
+    TRAIN_WINDOW_DAYS,
     mongo_uri,
 )
 
@@ -115,6 +116,23 @@ def load_features(db) -> pd.DataFrame:
     if frame.empty:
         raise ValueError(
             f"{FEATURES_COLLECTION} has no complete observation rows; nothing to train."
+        )
+
+    # Optional read window (``PIPELINE_TRAIN_WINDOW_DAYS``). Anchored to the
+    # newest observation in the collection, not to ``now``, so a stale table
+    # still trains on its own recent data instead of reading nothing.
+    window_days = TRAIN_WINDOW_DAYS
+    if window_days:
+        ts = pd.to_datetime(frame["timestamp"], utc=True, format="mixed")
+        cutoff = ts.max() - pd.Timedelta(days=window_days)
+        frame = frame[ts > cutoff]
+        if frame.empty:
+            raise ValueError(
+                f"TRAIN_WINDOW_DAYS={window_days} left no rows in {FEATURES_COLLECTION}."
+            )
+        print(
+            f"Training window: last {window_days} days "
+            f"({len(frame)} rows, since {cutoff.isoformat()})"
         )
     return frame
 

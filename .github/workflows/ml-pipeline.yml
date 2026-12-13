@@ -32,6 +32,10 @@ on:
         description: Rebuild every feature row instead of the recent window
         type: boolean
         default: false
+      train_window_days:
+        description: Read only the last N days of weather_features (0 = whole table). Used to measure a retention change without pruning.
+        type: string
+        default: "0"
 
 concurrency:
   group: ml-pipeline
@@ -97,6 +101,7 @@ jobs:
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 300 || 120 }}
     env:
       MONGO_URI: ${{ secrets.MONGO_URI }}
+      PIPELINE_TRAIN_WINDOW_DAYS: ${{ inputs.train_window_days || '0' }}
       # No MLFLOW_TRACKING_URI here on purpose. This job used to export
       # file://$GITHUB_WORKSPACE/mlruns, a throwaway directory destroyed with
       # the runner — it was being read as a model registry. GridFS (artifact) +
@@ -193,6 +198,14 @@ jobs:
       - name: Score latest features
         if: needs.resolve.outputs.inference == '1'
         run: python -m pipeline.inference
+
+      - name: Verify served predictions against observations
+        # The rolling production MAE is the only external-accuracy signal this
+        # project has, and it only exists if something runs the verifier after
+        # inference. Non-fatal: an observation gap must not fail the scoring
+        # run, and the stage already reports what it could not match.
+        if: ${{ always() && needs.resolve.outputs.inference == '1' }}
+        run: python -m pipeline.verify || true
 
       - name: Pipeline summary (inference)
         # Surfaces prediction coverage (rows/cities per horizon, oldest source
