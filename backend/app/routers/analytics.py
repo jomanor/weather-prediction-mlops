@@ -13,7 +13,8 @@ from typing import TypeVar
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
-from app.core.cache import CACHE_TTL_AGGREGATE_SECONDS, TTLCache, cached, get_cache
+from app.core.cache import CACHE_TTL_AGGREGATE_SECONDS, TTLCache, cached_value, get_cache
+from app.core.http_cache import conditional_json
 from app.repositories.analytics_repo import AnalyticsRepository, get_analytics_repo
 from app.routers.cities import MAX_NAME_LENGTH
 from app.schemas.analytics import DiurnalResponse, WindRoseResponse
@@ -44,39 +45,37 @@ DIURNAL_DAYS_QUERY = Query(default=90, ge=7, le=365, description="Lookback windo
 @router.get("/wind-rose", response_model=WindRoseResponse)
 async def analytics_wind_rose(
     request: Request,
-    response: Response,
     city: str = CITY_QUERY,
     days: int = WIND_DAYS_QUERY,
     repo: AnalyticsRepository = Depends(get_analytics_repo),
     cache: TTLCache = Depends(get_cache),
-) -> WindRoseResponse | Response:
+) -> Response:
     """16-sector wind rose, count and mean speed in km/h."""
     now = datetime.now(timezone.utc)
-    return await cached(
+    payload = await cached_value(
         request,
-        response,
         cache,
         f"analytics:wind-rose:{city}:{days}",
         CACHE_TTL_AGGREGATE_SECONDS,
         lambda: _bounded(repo.wind_rose(city, days, now)),
     )
+    return conditional_json(request, payload, max_age=CACHE_TTL_AGGREGATE_SECONDS)
 
 
 @router.get("/diurnal", response_model=DiurnalResponse)
 async def analytics_diurnal(
     request: Request,
-    response: Response,
     days: int = DIURNAL_DAYS_QUERY,
     repo: AnalyticsRepository = Depends(get_analytics_repo),
     cache: TTLCache = Depends(get_cache),
-) -> DiurnalResponse | Response:
+) -> Response:
     """All canonical cities x local hour 0..23 mean temperature."""
     now = datetime.now(timezone.utc)
-    return await cached(
+    payload = await cached_value(
         request,
-        response,
         cache,
         f"analytics:diurnal:{days}",
         CACHE_TTL_AGGREGATE_SECONDS,
         lambda: _bounded(repo.diurnal(days, now)),
     )
+    return conditional_json(request, payload, max_age=CACHE_TTL_AGGREGATE_SECONDS)

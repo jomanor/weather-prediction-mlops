@@ -393,6 +393,26 @@ async def test_models(client):
     assert body["models"][1]["diagnostics"] is None
 
 
+async def test_models_conditional_get_is_byte_stable_and_revalidates(client):
+    first = await client.get("/api/models")
+    second = await client.get("/api/models")
+
+    assert first.status_code == second.status_code == 200
+    assert first.content == second.content
+    etag = first.headers["etag"]
+    assert len(etag) == 34  # quoted 32-char sha256 prefix
+    assert "must-revalidate" in first.headers["cache-control"]
+
+    revalidated = await client.get("/api/models", headers={"If-None-Match": etag})
+    assert revalidated.status_code == 304
+    assert revalidated.content == b""
+    assert revalidated.headers["etag"] == etag
+
+    unmatched = await client.get("/api/models", headers={"If-None-Match": '"other"'})
+    assert unmatched.status_code == 200
+    assert unmatched.content == first.content
+
+
 async def test_benchmark_without_aemet_key_still_returns_series(client, app):
     app.dependency_overrides[get_aemet_service] = lambda: FakeAemetService(
         configured=False, error="AEMET_API_KEY is not configured"
@@ -728,6 +748,26 @@ async def test_quality_accepts_boundary_days(client, weather_repo):
         response = await client.get("/api/weather/quality", params={"days": days})
         assert response.status_code == 200, days
         assert weather_repo.last_quality_window[0] == days
+
+
+async def test_quality_conditional_get_is_byte_stable_and_revalidates(client, weather_repo):
+    first = await client.get("/api/weather/quality", params={"days": 7})
+    second = await client.get("/api/weather/quality", params={"days": 7})
+
+    assert first.status_code == second.status_code == 200
+    assert first.content == second.content
+    etag = first.headers["etag"]
+    assert len(etag) == 34
+    assert "max-age=300" in first.headers["cache-control"]
+    assert "must-revalidate" in first.headers["cache-control"]
+
+    revalidated = await client.get(
+        "/api/weather/quality", params={"days": 7}, headers={"If-None-Match": etag}
+    )
+    assert revalidated.status_code == 304
+    assert revalidated.content == b""
+    assert revalidated.headers["etag"] == etag
+    assert weather_repo.calls.count("quality_report") == 1
 
 
 # ---------------------------------------------------------------------------

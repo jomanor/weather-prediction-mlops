@@ -9,8 +9,10 @@ from app.core.cache import (
     CACHE_TTL_LIVE_SECONDS,
     TTLCache,
     cached,
+    cached_value,
     get_cache,
 )
+from app.core.http_cache import conditional_json
 from app.repositories.weather_repo import WeatherRepository, get_weather_repo
 from app.routers.cities import MAX_NAME_LENGTH
 from app.schemas.quality import WeatherQuality
@@ -214,11 +216,10 @@ def _city_series(name: str, points: list[WeatherPoint]) -> CitySeries:
 @router.get("/quality", response_model=WeatherQuality)
 async def weather_quality(
     request: Request,
-    response: Response,
     days: int = DAYS_QUERY,
     repo: WeatherRepository = Depends(get_weather_repo),
     cache: TTLCache = Depends(get_cache),
-) -> WeatherQuality | Response:
+) -> Response:
     """Per-city completeness/gap/null/age meter over ``weather_features``.
 
     Cached with the shared helper so it gets an ETag and ``Cache-Control`` like
@@ -233,6 +234,7 @@ async def weather_quality(
             cities=await repo.quality_report(days, now),
         )
 
-    return await cached(
-        request, response, cache, f"weather:quality:{days}", CACHE_TTL_AGGREGATE_SECONDS, load
+    payload = await cached_value(
+        request, cache, f"weather:quality:{days}", CACHE_TTL_AGGREGATE_SECONDS, load
     )
+    return conditional_json(request, payload, max_age=CACHE_TTL_AGGREGATE_SECONDS)

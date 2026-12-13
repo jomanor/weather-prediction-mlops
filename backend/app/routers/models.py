@@ -2,7 +2,8 @@
 
 from fastapi import APIRouter, Depends, Request, Response
 
-from app.core.cache import TTLCache, cached, get_cache
+from app.core.cache import TTLCache, cached_value, get_cache
+from app.core.http_cache import conditional_json
 from app.repositories.model_repo import ModelRepository, get_model_repo
 from app.schemas.models import ModelsResponse
 
@@ -14,12 +15,12 @@ MODELS_TTL_SECONDS = 300
 @router.get("", response_model=ModelsResponse)
 async def list_models(
     request: Request,
-    response: Response,
     repo: ModelRepository = Depends(get_model_repo),
     cache: TTLCache = Depends(get_cache),
-) -> ModelsResponse | Response:
+) -> Response:
     async def load() -> ModelsResponse:
         models = await repo.list_models()
         return ModelsResponse(count=len(models), models=models)
 
-    return await cached(request, response, cache, "models:list", MODELS_TTL_SECONDS, load)
+    payload = await cached_value(request, cache, "models:list", MODELS_TTL_SECONDS, load)
+    return conditional_json(request, payload, max_age=MODELS_TTL_SECONDS)
