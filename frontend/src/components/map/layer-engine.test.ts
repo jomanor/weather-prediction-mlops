@@ -1,0 +1,105 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  LAYER_CATALOG,
+  defaultLayerPrefs,
+  layerById,
+  type LayerPref,
+  type MapLayerSpec,
+} from '@/components/map/layer-catalog'
+import {
+  failingLayerId,
+  layerSpecFor,
+  loadedLayerId,
+  opacityExpression,
+  orderedLayerPrefs,
+  overlayLayerId,
+  overlaySourceId,
+  resolveTiles,
+  sourceSpecFor,
+} from '@/components/map/layer-engine'
+
+const RADAR_URL = 'https://tilecache.rainviewer.com/v2/radar/abc/256/{z}/{x}/{y}/2/1_1.png'
+
+function pref(id: string, overrides: Partial<LayerPref> = {}): LayerPref {
+  const spec = layerById(id)!
+  return { id, visible: spec.defaultVisible, opacity: spec.defaultOpacity, ...overrides }
+}
+
+describe('layer engine sources', () => {
+  it('resolves every raster template and defers radar until the frame exists', () => {
+    expect(sourceSpecFor(layerById('topo-relief')!, null)?.tiles).toEqual([
+      'https://tile.opentopomap.org/{z}/{x}/{y}.png',
+    ])
+    expect(resolveTiles(layerById('radar')!, null)).toBeNull()
+    expect(resolveTiles(layerById('radar')!, RADAR_URL)).toEqual([RADAR_URL])
+  })
+
+  it('passes a bad URL through to MapLibre instead of hiding it', () => {
+    const broken: MapLayerSpec = {
+      ...layerById('topo-relief')!,
+      id: 'broken',
+      source: {
+        type: 'raster',
+        tiles: ['https://broken.invalid/{z}/{x}/{y}.png'],
+        attribution: 'Test',
+      },
+    }
+    expect(sourceSpecFor(broken, null)?.tiles).toEqual(['https://broken.invalid/{z}/{x}/{y}.png'])
+    /* MapLibre reports the failed source by id; that maps back to one row. */
+    expect(failingLayerId({ sourceId: overlaySourceId('broken') }, [broken])).toBe('broken')
+    expect(failingLayerId({ sourceId: 'carto-basemap' }, [broken])).toBeNull()
+    expect(failingLayerId({ error: new Error('tile 404') }, [broken])).toBeNull()
+  })
+
+  it('clears an inline error when the same source eventually loads', () => {
+    const event = { sourceId: overlaySourceId('radar'), isSourceLoaded: true }
+    expect(loadedLayerId(event, LAYER_CATALOG)).toBe('radar')
+    expect(loadedLayerId({ ...event, isSourceLoaded: false }, LAYER_CATALOG)).toBeNull()
+    expect(loadedLayerId({ sourceId: 'other', isSourceLoaded: true }, LAYER_CATALOG)).toBeNull()
+  })
+})
+
+describe('layer engine paint and stack', () => {
+  it('maps user opacity per renderer and fades radar out before its ceiling', () => {
+    const raster = layerSpecFor(layerById('topo-relief')!, pref('topo-relief', { opacity: 0.4 }), '#000')
+    if (raster?.type !== 'raster') throw new Error('expected a raster layer')
+    expect(raster.paint?.['raster-opacity']).toBe(0.4)
+    expect(raster.minzoom).toBe(0)
+    expect(raster.maxzoom).toBe(17)
+
+    const hillshade = layerSpecFor(layerById('hillshade')!, pref('hillshade', { opacity: 0.5 }), '#111')
+    if (hillshade?.type !== 'hillshade') throw new Error('expected a hillshade layer')
+    expect(hillshade.paint?.['hillshade-exaggeration']).toBe(0.5)
+    expect(hillshade.paint?.['hillshade-shadow-color']).toBe('#111')
+
+    const fade = opacityExpression(layerById('radar')!, 0.7) as unknown[]
+    expect(fade[0]).toBe('interpolate')
+    expect(fade[fade.length - 2]).toBe(10.5)
+    expect(fade[fade.length - 1]).toBe(0)
+    expect(opacityExpression(layerById('hillshade')!, 0.35)).toBe(0.35)
+  })
+
+  it('applies visibility and hides the station entry from the overlay stack', () => {
+    const hidden = layerSpecFor(layerById('radar')!, pref('radar', { visible: false }), '#000')
+    expect(hidden?.layout?.visibility).toBe('none')
+    expect(layerSpecFor(layerById('stations')!, pref('stations'), '#000')).toBeNull()
+    expect(overlayLayerId('radar')).toBe('meteoml-layer-radar')
+    expect(overlaySourceId('radar')).toBe('meteoml-source-radar')
+  })
+
+  it('returns the stored bottom → top order without the station layer', () => {
+    const prefs = defaultLayerPrefs()
+    expect(orderedLayerPrefs(prefs, LAYER_CATALOG).map(({ spec }) => spec.id)).toEqual([
+      'hillshade',
+      'topo-relief',
+      'radar',
+    ])
+    const moved = [prefs[0], prefs[2], prefs[1]]
+    expect(orderedLayerPrefs(moved, LAYER_CATALOG).map(({ spec }) => spec.id)).toEqual([
+      'hillshade',
+      'radar',
+      'topo-relief',
+    ])
+  })
+})

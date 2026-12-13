@@ -1,4 +1,4 @@
-import { ChevronDown, Layers, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronDown, Layers, X } from 'lucide-react'
 import {
   useEffect,
   useId,
@@ -7,82 +7,155 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
 
-import type { BasemapId, MapLayers } from '@/app/preferences'
+import type { BasemapId } from '@/app/preferences'
 import { cn } from '@/lib/cn'
-import { RAMP_DOMAINS, RAMP_STEPS, rampToken, type RampName } from '@/lib/ramps'
+import { RAMP_DOMAINS, RAMP_STEPS, rampToken } from '@/lib/ramps'
+
+import {
+  LAYER_CATALOG,
+  layerById,
+  type LayerLegendSpec,
+  type LayerPref,
+  type MapLayerSpec,
+} from './layer-catalog'
 
 export const SHEET_ID = 'map-layers-sheet'
 
-/**
- * The map encodes wind over the range the network actually reports. The shared
- * 0–60 km/h token domain put every observation (1.8–12.2 km/h on the live API)
- * in its first step, so all arrows came out the same flat grey. The arrow size
- * and colour share this domain, and so does the legend below, so the ramp and
- * the layer cannot drift apart. Values above the top clamp to the last step,
- * which the legend spells as `20+ km/h`.
- */
-export const MAP_WIND_DOMAIN: readonly [number, number] = [0, 20]
-
-export const LAYER_OPTIONS = [
-  { key: 'hillshade', label: 'Relieve' },
-  { key: 'radar', label: 'Radar de lluvia' },
-] as const
-
-export type LayerKey = (typeof LAYER_OPTIONS)[number]['key']
-
-interface MapLayersControlProps {
-  mapLayers: MapLayers
-  onLayerChange: (key: LayerKey, checked: boolean) => void
+export interface MapLayersControlProps {
+  layers: readonly LayerPref[]
+  catalog?: readonly MapLayerSpec[]
+  onVisibleChange: (id: string, visible: boolean) => void
+  onOpacityChange: (id: string, opacity: number) => void
+  onMove: (id: string, direction: 'up' | 'down') => void
   basemap: BasemapId
   onBasemapChange: (basemap: BasemapId) => void
-  radarUnavailable: boolean
+  /** Per-layer notices, keyed by catalogue id (e.g. a feed that is down). */
+  unavailable?: Readonly<Record<string, string>>
+  /** Per-layer load failures, keyed by catalogue id. */
+  errors?: Readonly<Record<string, string>>
+}
+
+function legendValue(legend: LayerLegendSpec, value: number, index: number): string {
+  if (legend.format === 'temperature') return `${value}°`
+  return index === 0 ? '0' : `${value}+ km/h`
 }
 
 /**
- * The layer controls, once. `touch` swaps the desktop panel's 14 px rows for
- * 44 px tap rows; the content (both overlays, basemap and both legends) is the
- * same, so the phone never shows a different set of controls than the desktop.
+ * The layer controls, once. `touch` swaps the desktop panel's compact rows for
+ * 44 px tap rows; the content comes from the catalogue, so a new layer needs
+ * no JSX here.
  */
 function LayerSettings({
   idPrefix,
-  mapLayers,
-  onLayerChange,
+  layers,
+  catalog = LAYER_CATALOG,
+  onVisibleChange,
+  onOpacityChange,
+  onMove,
   basemap,
   onBasemapChange,
-  radarUnavailable,
+  unavailable = {},
+  errors = {},
   touch = false,
 }: MapLayersControlProps & { idPrefix: string; touch?: boolean }) {
+  /* The stored array is bottom → top; the control shows the top layer first. */
+  const visibleOrder = [...layers].reverse()
+  const legends = catalog.flatMap((layer) => layer.legend ?? [])
+
   return (
     <>
-      <div className="flex flex-col gap-1">
-        {LAYER_OPTIONS.map((option) => (
-          <label
-            key={option.key}
-            className={cn(
-              'flex cursor-pointer items-center gap-2 text-xs text-fg-2 hover:text-fg',
-              touch && 'min-h-11 text-title',
-            )}
-          >
-            <input
-              type="checkbox"
-              className={cn('accent-[var(--accent)]', touch ? 'h-4 w-4' : 'h-3.5 w-3.5')}
-              checked={mapLayers[option.key]}
-              onChange={(event) => onLayerChange(option.key, event.target.checked)}
-            />
-            {option.label}
-          </label>
-        ))}
-      </div>
+      <div className="flex flex-col gap-2">
+        {visibleOrder.map((pref, displayIndex) => {
+          const layer = layerById(pref.id, catalog)
+          if (!layer) return null
+          const error = errors[layer.id]
+          const canMoveUp = displayIndex > 0
+          const canMoveDown = displayIndex < visibleOrder.length - 1
+          const percent = Math.round(pref.opacity * 100)
+          return (
+            <div key={layer.id} className="flex flex-col gap-0.5">
+              <label
+                htmlFor={`${idPrefix}-layer-${layer.id}`}
+                className={cn(
+                  'flex min-w-0 cursor-pointer items-center gap-2 text-xs text-fg-2 hover:text-fg',
+                  touch && 'min-h-11 text-title',
+                )}
+              >
+                <input
+                  id={`${idPrefix}-layer-${layer.id}`}
+                  type="checkbox"
+                  className={cn('accent-[var(--accent)]', touch ? 'h-4 w-4' : 'h-3.5 w-3.5')}
+                  checked={pref.visible}
+                  onChange={(event) => onVisibleChange(layer.id, event.target.checked)}
+                />
+                <span className="truncate">{layer.label}</span>
+              </label>
 
-      {/* RainViewer stops at zoom 7: asking above it returns its own
-          "Zoom Level Not Supported" tile, which tiled the map out. The layer
-          clamps to 7 and fades out; this line says so without covering the
-          map. */}
-      {mapLayers.radar ? (
-        <p className={cn('leading-tight text-fg-3', touch ? 'mt-2 text-[11px]' : 'mt-1 text-[10px]')}>
-          El radar llega al zoom 7 y se amplía por encima.
-        </p>
-      ) : null}
+              <div className="flex items-center gap-1 pl-5 sm:pl-5">
+                <button
+                  type="button"
+                  onClick={() => onMove(layer.id, 'up')}
+                  disabled={!canMoveUp}
+                  aria-label={`Subir ${layer.label}`}
+                  className={cn(
+                    'inline-flex shrink-0 items-center justify-center rounded text-fg-3 hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-30',
+                    touch ? 'h-11 w-11' : 'h-5 w-5',
+                  )}
+                >
+                  <ArrowUp aria-hidden className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onMove(layer.id, 'down')}
+                  disabled={!canMoveDown}
+                  aria-label={`Bajar ${layer.label}`}
+                  className={cn(
+                    'inline-flex shrink-0 items-center justify-center rounded text-fg-3 hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-30',
+                    touch ? 'h-11 w-11' : 'h-5 w-5',
+                  )}
+                >
+                  <ArrowDown aria-hidden className="h-3 w-3" />
+                </button>
+
+                <label className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <span className="sr-only">Opacidad de {layer.label}</span>
+                  <span className="label shrink-0">Op.</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={percent}
+                    onChange={(event) => onOpacityChange(layer.id, Number(event.target.value) / 100)}
+                    aria-label={`Opacidad de ${layer.label}`}
+                    aria-valuetext={`${percent} %`}
+                    className={cn(
+                      'min-w-0 flex-1 cursor-pointer accent-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
+                      touch ? 'h-11' : 'h-4',
+                    )}
+                  />
+                </label>
+              </div>
+
+              {layer.note && pref.visible ? (
+                <p className={cn('pl-5 leading-tight text-fg-3', touch ? 'text-[11px]' : 'text-[10px]')}>
+                  {layer.note}
+                </p>
+              ) : null}
+              {pref.visible && unavailable[layer.id] ? (
+                <p className={cn('pl-5 leading-tight text-warn', touch ? 'text-[11px]' : 'text-[10px]')}>
+                  {unavailable[layer.id]}
+                </p>
+              ) : null}
+              {error ? (
+                <p role="status" className={cn('pl-5 leading-tight text-warn', touch ? 'text-[11px]' : 'text-[10px]')}>
+                  {error}
+                </p>
+              ) : null}
+            </div>
+          )
+        })}
+      </div>
 
       <label className={cn('label block', touch ? 'mt-3' : 'mt-2.5')} htmlFor={`${idPrefix}-basemap`}>
         Base
@@ -107,21 +180,25 @@ function LayerSettings({
         <option value="topo">Relieve (OpenTopoMap)</option>
       </select>
 
-      <RampLegends touch={touch} defaultOpen={!touch} />
-
-      {radarUnavailable ? (
-        <p className="mt-1.5 text-[10px] leading-tight text-warn">Radar no disponible ahora.</p>
-      ) : null}
+      {legends.length ? <RampLegends legends={legends} touch={touch} defaultOpen={!touch} /> : null}
     </>
   )
 }
 
 /**
- * The legends take ~150 px of the layers sheet, which is most of a 390 px
- * phone screen once the controls are in. They collapse behind a keyboard-
- * reachable header: closed on the phone sheet, open in the desktop panel.
+ * Legends are declared by their layer in the catalogue. They collapse behind a
+ * keyboard-reachable header: closed on the phone sheet, open in the desktop
+ * panel, so the map keeps its space at 360–390 px.
  */
-function RampLegends({ touch, defaultOpen }: { touch: boolean; defaultOpen: boolean }) {
+function RampLegends({
+  legends,
+  touch,
+  defaultOpen,
+}: {
+  legends: readonly LayerLegendSpec[]
+  touch: boolean
+  defaultOpen: boolean
+}) {
   const [open, setOpen] = useState(defaultOpen)
   const contentId = useId()
   return (
@@ -144,62 +221,38 @@ function RampLegends({ touch, defaultOpen }: { touch: boolean; defaultOpen: bool
       </button>
 
       <div id={contentId} hidden={!open} className={cn(open && 'pt-1')}>
-        <RampLegend
-          name="temp"
-          title="Temperatura"
-          hint="icono = temp."
-          format={(value) => `${value}°`}
-        />
-        <RampLegend
-          name="wind"
-          title="Viento (flecha)"
-          hint="tamaño = vel."
-          domain={MAP_WIND_DOMAIN}
-          format={(value, index) => (index === 0 ? '0' : `${value}+ km/h`)}
-          className="mt-2"
-        />
+        {legends.map((legend) => (
+          <RampLegend key={`${legend.ramp}-${legend.title}`} legend={legend} className="mt-2 first:mt-0" />
+        ))}
       </div>
     </div>
   )
 }
 
 /** One data ramp as a four-step strip with its ends labelled. */
-function RampLegend({
-  name,
-  title,
-  hint,
-  format,
-  domain = RAMP_DOMAINS[name],
-  className,
-}: {
-  name: RampName
-  title: string
-  hint: string
-  format: (value: number, index: number) => string
-  domain?: readonly [number, number]
-  className?: string
-}) {
-  const steps = RAMP_STEPS[name]
+function RampLegend({ legend, className }: { legend: LayerLegendSpec; className?: string }) {
+  const domain = legend.domain ?? RAMP_DOMAINS[legend.ramp]
+  const steps = RAMP_STEPS[legend.ramp]
   return (
     <div className={className}>
-      <div className="label mb-1">{title}</div>
+      <div className="label mb-1">{legend.title}</div>
       <div className="flex h-2 overflow-hidden rounded-[2px]" aria-hidden="true">
         {Array.from({ length: steps }, (_, step) => (
-          <span key={step} className="flex-1" style={{ background: rampToken(name, step) }} />
+          <span key={step} className="flex-1" style={{ background: rampToken(legend.ramp, step) }} />
         ))}
       </div>
-      {/* Three columns with minmax(0,1fr) for the hint: the labels can never
-          run into each other, and the hint truncates rather than overflow. */}
+      {/* Three columns with minmax(0,1fr) for the hint: labels can never run
+          into each other, and the hint truncates rather than overflow. */}
       <div className="nums mt-0.5 grid grid-cols-[auto_minmax(0,1fr)_auto] items-baseline gap-1 text-[9px] text-fg-3">
-        <span className="whitespace-nowrap">{format(domain[0], 0)}</span>
-        <span className="truncate text-center">{hint}</span>
-        <span className="whitespace-nowrap">{format(domain[1], 1)}</span>
+        <span className="whitespace-nowrap">{legendValue(legend, domain[0], 0)}</span>
+        <span className="truncate text-center">{legend.hint}</span>
+        <span className="whitespace-nowrap">{legendValue(legend, domain[1], 1)}</span>
       </div>
     </div>
   )
 }
 
-/** Desktop (>= `sm`): the fixed panel, unchanged. */
+/** Desktop (>= `sm`): the fixed panel. */
 export function MapLayersPanel(props: MapLayersControlProps) {
   return (
     <div className="absolute right-2 top-2 z-10 hidden w-44 rounded-[3px] border border-line bg-panel p-2.5 sm:block">
@@ -220,21 +273,15 @@ export function MapLayersPanel(props: MapLayersControlProps) {
  * hidden one out of the tab order, so no control is ever unreachable and no
  * media query has to run before the first paint.
  */
-export function MobileMapLayers({
-  mapLayers,
-  onLayerChange,
-  basemap,
-  onBasemapChange,
-  radarUnavailable,
-}: MapLayersControlProps) {
+export function MobileMapLayers(props: MapLayersControlProps) {
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const sheetRef = useRef<HTMLDivElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
 
-  /* Escape closes from anywhere, focus lands on the close button (a visible
-     focus ring, not an invisible dialog root) and goes back to the button that
-     opened the sheet, so the next Tab does not restart at the top of the page. */
+  /* Escape closes from anywhere, focus lands on the close button and goes back
+     to the button that opened the sheet, so the next Tab does not restart at
+     the top of the page. */
   useEffect(() => {
     if (!open) return
     const onKeyDown = (event: KeyboardEvent) => {
@@ -303,8 +350,7 @@ export function MobileMapLayers({
             aria-label="Capas del mapa"
             onKeyDown={onSheetKeyDown}
             className="animate-in w-full overflow-y-auto rounded-t-[var(--radius-panel)] border-t border-line bg-panel px-4 pt-3 pb-3 shadow-sheet"
-            /* Clear of the fixed bottom nav and the iOS home indicator: the nav
-               already owns `--safe-bottom`, so the sheet ends where it starts. */
+            /* Clear of the fixed bottom nav and the iOS home indicator. */
             style={{
               marginBottom: 'calc(var(--nav-h) + var(--safe-bottom))',
               maxHeight: 'calc(100svh - var(--nav-h) - var(--safe-bottom) - 3.5rem)',
@@ -326,13 +372,7 @@ export function MobileMapLayers({
             <LayerSettings
               idPrefix="layers-sheet"
               touch
-              mapLayers={mapLayers}
-              /* A toggle leaves the sheet open: the map is behind it, and the
-                 next change is usually the other check or the basemap. */
-              onLayerChange={onLayerChange}
-              basemap={basemap}
-              onBasemapChange={onBasemapChange}
-              radarUnavailable={radarUnavailable}
+              {...props}
             />
           </div>
         </div>

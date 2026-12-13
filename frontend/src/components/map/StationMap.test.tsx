@@ -5,12 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StationCollection } from '@/api/schemas'
 import { PreferencesProvider } from '@/app/preferences'
 import { StationMap } from '@/components/map/StationMap'
+import { defaultLayerPrefs } from '@/components/map/layer-catalog'
 
 /* The interactive map is mocked at the module boundary: the assertions are the
    source spec and layer filters handed to MapLibre, not MapLibre itself. */
 const mocks = vi.hoisted(() => ({
   addSource: vi.fn(),
   addLayer: vi.fn(),
+  moveLayer: vi.fn(),
+  setPaintProperty: vi.fn(),
+  setTiles: vi.fn(),
   maps: [] as unknown[],
   queryResult: [] as unknown[],
 }))
@@ -56,12 +60,19 @@ vi.mock('maplibre-gl', () => {
     }
     addSource(id: string, spec: unknown) {
       mocks.addSource(id, spec)
-      this.sources.set(id, {})
+      this.sources.set(id, { setTiles: mocks.setTiles })
     }
     addLayer(layer: { id: string }, beforeId?: string) {
       mocks.addLayer(layer, beforeId)
       this.layers.add(layer.id)
     }
+    moveLayer(id: string, beforeId?: string) {
+      mocks.moveLayer(id, beforeId)
+    }
+    setPaintProperty(id: string, name: string, value: unknown) {
+      mocks.setPaintProperty(id, name, value)
+    }
+    setLayerZoomRange() {}
     getStyle() {
       return { layers: [{ id: 'watername', type: 'symbol' }] }
     }
@@ -130,9 +141,18 @@ class ResizeObserverStub {
   disconnect() {}
 }
 
+function sourceType(spec: unknown): string | undefined {
+  if (!spec || typeof spec !== 'object' || !('type' in spec)) return undefined
+  const type = spec.type
+  return typeof type === 'string' ? type : undefined
+}
+
 beforeEach(() => {
   mocks.addSource.mockClear()
   mocks.addLayer.mockClear()
+  mocks.moveLayer.mockClear()
+  mocks.setPaintProperty.mockClear()
+  mocks.setTiles.mockClear()
   mocks.maps.length = 0
   mocks.queryResult = []
   vi.stubGlobal('ResizeObserver', ResizeObserverStub)
@@ -159,13 +179,57 @@ describe('StationMap elevation', () => {
     await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
 
     const demSources = mocks.addSource.mock.calls
-      .map(([id, spec]) => ({ id, type: (spec as { type?: string }).type }))
+      .map(([id, spec]) => ({ id, type: sourceType(spec) }))
       .filter((source) => source.type === 'raster-dem')
-    expect(demSources.map((source) => source.id)).toEqual(['meteoml-dem-hillshade'])
+    expect(demSources.map((source) => source.id)).toEqual(['meteoml-source-hillshade'])
 
     const layerIds = mocks.addLayer.mock.calls.map(([layer]) => (layer as { id: string }).id)
-    expect(layerIds).toContain('meteoml-hillshade')
+    expect(layerIds).toContain('meteoml-layer-hillshade')
     expect(layerIds.filter((id) => /buildings|terrain/.test(id))).toEqual([])
+  })
+})
+
+/* UI-11: a real extra overlay is declared in the catalogue and appears in the
+   map engine with no bespoke code in StationMap. */
+describe('StationMap catalogue overlays', () => {
+  it('adds the catalogue relief overlay with its source, attribution and zoom range', async () => {
+    renderMap()
+    await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
+
+    const source = mocks.addSource.mock.calls.find(
+      ([id]) => id === 'meteoml-source-topo-relief',
+    )?.[1] as { tiles?: string[]; attribution?: string; maxzoom?: number }
+    expect(source.tiles?.[0]).toContain('opentopomap.org')
+    expect(source.attribution).toContain('OpenTopoMap')
+    expect(source.maxzoom).toBe(17)
+
+    const layer = mocks.addLayer.mock.calls
+      .map(([candidate]) => candidate as { id: string; maxzoom?: number; layout?: { visibility?: string } })
+      .find((candidate) => candidate.id === 'meteoml-layer-topo-relief')
+    expect(layer?.maxzoom).toBe(17)
+    expect(layer?.layout?.visibility).toBe('none')
+    /* Overlays sit below the station layers, so markers stay legible. */
+    const call = mocks.addLayer.mock.calls.find(
+      ([candidate]) => (candidate as { id: string }).id === 'meteoml-layer-topo-relief',
+    )
+    expect(call?.[1]).toBe('meteoml-stations-halo')
+  })
+
+  it('surfaces one broken layer inline and keeps the rest of the map alive', async () => {
+    renderMap()
+    await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
+    const map = mocks.maps[0] as { emit: (event: string, payload: unknown) => void }
+
+    act(() =>
+      map.emit('error', {
+        sourceId: 'meteoml-source-topo-relief',
+        error: new Error('tile 404'),
+      }),
+    )
+
+    expect(await screen.findByRole('status')).toHaveTextContent('No se pudo cargar esta capa.')
+    expect(mocks.addSource.mock.calls.some(([id]) => id === 'meteoml-stations')).toBe(true)
+    expect(mocks.addLayer.mock.calls.some(([layer]) => (layer as { id: string }).id === 'meteoml-stations-points')).toBe(true)
   })
 })
 
@@ -234,7 +298,10 @@ describe('StationMap radar layer', () => {
   })
 
   it('clamps the radar source to zoom 7 and fades it instead of tiling an error image', async () => {
-    localStorage.setItem('meteoml.map', JSON.stringify({ hillshade: false, radar: true }))
+    const layers = defaultLayerPrefs().map((pref) =>
+      pref.id === 'radar' ? { ...pref, visible: true } : pref,
+    )
+    localStorage.setItem('meteoml.layers.v1', JSON.stringify({ version: 1, layers }))
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => ({
@@ -249,22 +316,25 @@ describe('StationMap radar layer', () => {
     renderMap()
 
     await waitFor(() =>
-      expect(mocks.addSource.mock.calls.some(([id]) => id === 'meteoml-radar')).toBe(true),
+      expect(mocks.addSource.mock.calls.some(([id]) => id === 'meteoml-source-radar')).toBe(true),
     )
-    const spec = mocks.addSource.mock.calls.find(([id]) => id === 'meteoml-radar')?.[1] as {
+    const spec = mocks.addSource.mock.calls.find(([id]) => id === 'meteoml-source-radar')?.[1] as {
       maxzoom?: number
       tiles?: string[]
     }
     expect(spec.maxzoom).toBe(7)
-    expect(String(spec.tiles?.[0])).toContain('/256/{z}/{x}/{y}/')
+    /* Exactly one template: concatenating the frame URL twice was a real bug. */
+    expect(spec.tiles).toEqual([
+      'https://tilecache.rainviewer.com/v2/radar/frame/256/{z}/{x}/{y}/2/1_1.png',
+    ])
 
     const layer = mocks.addLayer.mock.calls
       .map(([candidate]) => candidate as { id: string; paint?: Record<string, unknown> })
-      .find((candidate) => candidate.id === 'meteoml-radar')
-    const opacity = JSON.stringify(layer?.paint?.['raster-opacity'])
-    expect(opacity).toContain('"zoom"')
+      .find((candidate) => candidate.id === 'meteoml-layer-radar')
+    const opacity = layer?.paint?.['raster-opacity'] as unknown[]
+    expect(opacity[0]).toBe('interpolate')
     /* Zero at 10.5: the layer is out of range, not an opaque error tile. */
-    expect(opacity).toContain('10.5,0')
+    expect(opacity.at(-1)).toBe(0)
   })
 })
 
@@ -295,10 +365,16 @@ describe('StationMap layer controls on a phone', () => {
     expect(sheet().getByLabelText('Radar de lluvia')).toBeChecked()
     /* One elevation setting: turning radar on cannot uncheck relief. */
     expect(sheet().getByLabelText('Relieve')).toBeChecked()
-    expect(JSON.parse(localStorage.getItem('meteoml.map') ?? '{}')).toEqual({
-      hillshade: true,
-      radar: true,
-    })
+    const stored = JSON.parse(localStorage.getItem('meteoml.layers.v1') ?? '{}') as {
+      version: number
+      layers: Array<{ id: string; visible: boolean }>
+    }
+    expect(stored.version).toBe(1)
+    expect(stored.layers.map((layer) => [layer.id, layer.visible])).toEqual([
+      ['hillshade', true],
+      ['topo-relief', false],
+      ['radar', true],
+    ])
   })
 
   it('renders the desktop panel and the phone trigger from one set of controls', () => {

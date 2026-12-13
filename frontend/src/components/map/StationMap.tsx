@@ -17,15 +17,22 @@ import { clamp } from '@/lib/format'
 import { RAMP_DOMAINS, rampBreaks, rampHex, type RampName } from '@/lib/ramps'
 
 import {
-  MAP_WIND_DOMAIN,
-  MapLayersPanel,
-  MobileMapLayers,
-  type LayerKey,
-} from './MapLayersControl'
+  failingLayerId,
+  layerSpecFor,
+  loadedLayerId,
+  opacityExpression,
+  orderedLayerPrefs,
+  overlayLayerId,
+  overlaySourceId,
+  sourceSpecFor,
+} from './layer-engine'
+import { LAYER_CATALOG, MAP_WIND_DOMAIN } from './layer-catalog'
+import { MapLayersPanel, MobileMapLayers } from './MapLayersControl'
 import { RadarControls } from './RadarControls'
 import { radarTileUrl, useRadar } from './radar'
 import { stationSourceSpec, toStationGeoJSON } from './station-geojson'
 import { StationPopup } from './StationPopup'
+import { useLayerPrefs } from './use-layer-prefs'
 import { WEATHER_IMAGE_PREFIX, WIND_ARROW_IMAGE, ensureMapIcons } from './weather-icons'
 
 import 'maplibre-gl/dist/maplibre-gl.css'
@@ -82,10 +89,6 @@ function usesCooperativeGestures(): boolean {
   )
 }
 
-const DEM_SOURCE = 'meteoml-dem-hillshade'
-const HILLSHADE_LAYER = 'meteoml-hillshade'
-const RADAR_SOURCE = 'meteoml-radar'
-const RADAR_LAYER = 'meteoml-radar'
 const STATIONS_SOURCE = 'meteoml-stations'
 const STATION_HALO_LAYER = 'meteoml-stations-halo'
 const STATION_SELECTED_LAYER = 'meteoml-stations-selected'
@@ -116,25 +119,6 @@ function rampStepExpression(
   return ['step', ['get', property], ...values] as unknown as PropertyValueSpecification<string>
 }
 
-/**
- * RainViewer only serves tiles to zoom 7. Above that the tile server answers
- * with a 256 px "Zoom Level Not Supported" image, which used to be drawn across
- * the whole map. `maxzoom: 7` makes MapLibre overzoom the last real tile and
- * the opacity ramp fades the (now blurry) layer out before that becomes noise.
- */
-const RADAR_MAX_ZOOM = 7
-const RADAR_OPACITY: PropertyValueSpecification<number> = [
-  'interpolate',
-  ['linear'],
-  ['zoom'],
-  RADAR_MAX_ZOOM,
-  0.7,
-  RADAR_MAX_ZOOM + 2,
-  0.45,
-  RADAR_MAX_ZOOM + 3.5,
-  0,
-]
-
 interface StationMapProps {
   collection: StationCollection | null
   selectedCity: string | null
@@ -145,8 +129,11 @@ interface StationMapProps {
 export function StationMap({ collection, selectedCity, onSelect, className }: StationMapProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<maplibregl.Map | null>(null)
-  const { isDark, palette, mapLayers, setMapLayers, basemap, setBasemap, units } = usePreferences()
-  const radar = useRadar(mapLayers.radar)
+  const { isDark, palette, basemap, setBasemap, units } = usePreferences()
+  const layerPrefs = useLayerPrefs()
+  const radarVisible = layerPrefs.layers.find((pref) => pref.id === 'radar')?.visible === true
+  const radar = useRadar(radarVisible)
+  const [layerErrors, setLayerErrors] = useState<Record<string, string>>({})
 
   const geoJson = useMemo(() => toStationGeoJSON(collection), [collection])
 
@@ -168,7 +155,7 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
   const selectedCityRef = useRef(selectedCity)
   const geoJsonRef = useRef(geoJson)
   const basemapRef = useRef(basemap)
-  const radarUrlRef = useRef<string | null>(null)
+  const radarUrl = radar.host && radar.current ? radarTileUrl(radar.host, radar.current) : null
 
   useEffect(() => {
     selectedCityRef.current = selectedCity
@@ -179,8 +166,6 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
   useEffect(() => {
     basemapRef.current = basemap
   }, [basemap])
-  radarUrlRef.current =
-    radar.host && radar.current ? radarTileUrl(radar.host, radar.current) : null
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
@@ -251,8 +236,31 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
       map.getCanvas().style.cursor = interactive ? 'pointer' : ''
     }
 
+    /* UI-11: one broken source is an inline row error; the basemap, station
+       layer and every other overlay keep rendering. A source that later loads
+       clears its own error. */
+    const handleLayerError = (event: unknown) => {
+      const id = failingLayerId(event, LAYER_CATALOG)
+      if (!id) return
+      setLayerErrors((previous) =>
+        previous[id] ? previous : { ...previous, [id]: 'No se pudo cargar esta capa.' },
+      )
+    }
+    const handleLayerData = (event: unknown) => {
+      const id = loadedLayerId(event, LAYER_CATALOG)
+      if (!id) return
+      setLayerErrors((previous) => {
+        if (!previous[id]) return previous
+        const next = { ...previous }
+        delete next[id]
+        return next
+      })
+    }
+
     map.on('click', handleClick)
     map.on('mousemove', handleMove)
+    map.on('error', handleLayerError)
+    map.on('sourcedata', handleLayerData)
 
     // The container can settle after mount (lazy load, fonts, layout shifts),
     // which leaves the canvas short of its box. Track it explicitly.
@@ -264,6 +272,8 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
       observer.disconnect()
       map.off('click', handleClick)
       map.off('mousemove', handleMove)
+      map.off('error', handleLayerError)
+      map.off('sourcedata', handleLayerData)
       map.remove()
       mapRef.current = null
     }
@@ -297,38 +307,11 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
       const line = palette.line
       const fg = palette.text
       const accent = palette.accent
+      const hillshadeShadow = isDark
+        ? MAP_PAINT.hillshadeShadow.dark
+        : MAP_PAINT.hillshadeShadow.light
 
       try {
-        if (!map.getSource(DEM_SOURCE)) {
-          map.addSource(DEM_SOURCE, {
-            type: 'raster-dem',
-            tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
-            encoding: 'terrarium',
-            tileSize: 256,
-            maxzoom: 15,
-            attribution: 'Relieve: AWS Terrain Tiles',
-          })
-        }
-        if (!map.getLayer(HILLSHADE_LAYER)) {
-          map.addLayer({
-            id: HILLSHADE_LAYER,
-            type: 'hillshade',
-            source: DEM_SOURCE,
-            paint: {
-              'hillshade-exaggeration': 0.35,
-              'hillshade-shadow-color': isDark
-                ? MAP_PAINT.hillshadeShadow.dark
-                : MAP_PAINT.hillshadeShadow.light,
-            },
-          })
-        }
-        /* One elevation setting, so nothing else can cancel it. */
-        map.setLayoutProperty(
-          HILLSHADE_LAYER,
-          'visibility',
-          mapLayers.hillshade ? 'visible' : 'none',
-        )
-
         await ensureMapIcons(map)
         if (cancelled || mapRef.current !== map) return
 
@@ -464,9 +447,52 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
           })
         }
 
-        if (mapLayers.radar && radarUrlRef.current) applyRadar(map, radarUrlRef.current)
-        else if (map.getLayer(RADAR_LAYER)) {
-          map.setLayoutProperty(RADAR_LAYER, 'visibility', 'none')
+        /* UI-11: every overlay comes from the catalogue. They are inserted
+           below the station layers so markers stay legible, and re-ordered in
+           the stored bottom → top order. A failed source throws here but the
+           catch keeps the basemap and the rest of the map alive; MapLibre also
+           emits the per-source error the control shows inline. */
+        const stationAnchor = map.getLayer(STATION_HALO_LAYER) ? STATION_HALO_LAYER : undefined
+        for (const { spec, pref } of orderedLayerPrefs(layerPrefs.layers, LAYER_CATALOG)) {
+          try {
+            const source = sourceSpecFor(spec, radarUrl)
+            if (!source) continue
+            const sourceId = overlaySourceId(spec.id)
+            const layerId = overlayLayerId(spec.id)
+            const existingSource = map.getSource(sourceId) as RasterTileSource | undefined
+            if (!existingSource) {
+              map.addSource(sourceId, source)
+            } else if (
+              spec.source.tiles?.some((template) => template.includes('{radar}')) &&
+              source.tiles
+            ) {
+              existingSource.setTiles(source.tiles)
+            }
+
+            const layer = layerSpecFor(spec, pref, hillshadeShadow)
+            if (!layer) continue
+            if (!map.getLayer(layerId)) {
+              map.addLayer(layer, stationAnchor)
+            } else {
+              map.setLayoutProperty(layerId, 'visibility', pref.visible ? 'visible' : 'none')
+              if (spec.renderer === 'hillshade') {
+                map.setPaintProperty(layerId, 'hillshade-exaggeration', pref.opacity)
+                map.setPaintProperty(layerId, 'hillshade-shadow-color', hillshadeShadow)
+              } else {
+                map.setPaintProperty(layerId, 'raster-opacity', opacityExpression(spec, pref.opacity))
+              }
+              map.setLayerZoomRange(layerId, spec.minzoom, spec.maxzoom)
+            }
+            map.moveLayer(layerId, stationAnchor)
+          } catch {
+            /* One malformed overlay is isolated on its own row; later layers
+               in the same loop still get applied. */
+            setLayerErrors((previous) =>
+              previous[spec.id]
+                ? previous
+                : { ...previous, [spec.id]: 'No se pudo cargar esta capa.' },
+            )
+          }
         }
       } catch {
         /* A failed tile source must not take the basemap down. */
@@ -480,7 +506,7 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
       cancelled = true
       map.off('style.load', apply)
     }
-  }, [mapLayers, basemap, isDark, palette])
+  }, [layerPrefs.layers, radarUrl, basemap, isDark, palette])
 
   /* Station data arrives separately from the style, so push it when it changes. */
   useEffect(() => {
@@ -495,7 +521,7 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
     if (map?.getLayer(STATION_SELECTED_LAYER)) {
       map.setFilter(STATION_SELECTED_LAYER, ['==', ['get', 'city'], selectedCity ?? ''])
     }
-  }, [selectedCity, mapLayers, basemap])
+  }, [selectedCity, layerPrefs.layers, basemap])
 
   useEffect(() => {
     const map = mapRef.current
@@ -584,29 +610,30 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
     )
   }, [activeFeature, anchor, units])
 
-  /* Radar frame changes swap the raster tiles in place. */
-  useEffect(() => {
-    const map = mapRef.current
-    if (!map) return
-    if (!mapLayers.radar) {
-      if (map.getLayer(RADAR_LAYER)) map.setLayoutProperty(RADAR_LAYER, 'visibility', 'none')
-      return
-    }
-    if (radarUrlRef.current) applyRadar(map, radarUrlRef.current)
-  }, [mapLayers.radar, radar.current, radar.host, basemap])
-
-  /* Both overlays are independent: one elevation setting (hillshade) and the
-     radar raster. There is no mutual exclusion left to enforce. */
-  const changeLayer = (key: LayerKey, checked: boolean) => {
-    setMapLayers({ ...mapLayers, [key]: checked })
+  /* Retrying a layer (toggle off/on) clears its stale inline error; MapLibre
+     clears it itself as soon as the source reports loaded. */
+  const changeLayer = (id: string, visible: boolean) => {
+    setLayerErrors((previous) => {
+      if (!previous[id]) return previous
+      const next = { ...previous }
+      delete next[id]
+      return next
+    })
+    layerPrefs.setVisible(id, visible)
   }
 
+  const unavailable: Record<string, string> =
+    radar.status === 'unavailable' ? { radar: 'Radar no disponible ahora.' } : {}
+
   const layerControlProps = {
-    mapLayers,
-    onLayerChange: changeLayer,
+    layers: layerPrefs.layers,
+    onVisibleChange: changeLayer,
+    onOpacityChange: layerPrefs.setOpacity,
+    onMove: layerPrefs.move,
     basemap,
     onBasemapChange: setBasemap,
-    radarUnavailable: radar.status === 'unavailable',
+    unavailable,
+    errors: layerErrors,
   }
 
   return (
@@ -637,7 +664,7 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
         />
       ) : null}
 
-      {mapLayers.radar ? (
+      {radarVisible ? (
         <RadarControls
           frames={radar.frames}
           index={radar.index}
@@ -650,34 +677,4 @@ export function StationMap({ collection, selectedCity, onSelect, className }: St
       ) : null}
     </div>
   )
-}
-
-/* Latest public RainViewer frame; added on top of the basemap and swapped in
- * place with `setTiles` so playback never flickers. */
-function applyRadar(map: maplibregl.Map, tileUrl: string): void {
-  try {
-    if (!map.getSource(RADAR_SOURCE)) {
-      map.addSource(RADAR_SOURCE, {
-        type: 'raster',
-        tiles: [tileUrl],
-        tileSize: 256,
-        maxzoom: RADAR_MAX_ZOOM,
-        attribution: 'Radar: RainViewer',
-      })
-    } else {
-      ;(map.getSource(RADAR_SOURCE) as RasterTileSource).setTiles([tileUrl])
-    }
-    if (!map.getLayer(RADAR_LAYER)) {
-      map.addLayer({
-        id: RADAR_LAYER,
-        type: 'raster',
-        source: RADAR_SOURCE,
-        paint: { 'raster-opacity': RADAR_OPACITY },
-      })
-    } else {
-      map.setLayoutProperty(RADAR_LAYER, 'visibility', 'visible')
-    }
-  } catch {
-    /* Radar is best-effort; the basemap and stations stay usable. */
-  }
 }

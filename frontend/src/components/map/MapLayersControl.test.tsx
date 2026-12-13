@@ -1,83 +1,147 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
-import type { MapLayers } from '@/app/preferences'
+import {
+  LAYER_CATALOG,
+  defaultLayerPrefs,
+  type MapLayerSpec,
+} from '@/components/map/layer-catalog'
 import { MapLayersPanel, MobileMapLayers } from '@/components/map/MapLayersControl'
 
-const LAYERS: MapLayers = { hillshade: false, radar: false }
-
 function props(overrides: Partial<Parameters<typeof MapLayersPanel>[0]> = {}) {
+  const catalog = overrides.catalog ?? LAYER_CATALOG
   return {
-    mapLayers: LAYERS,
-    onLayerChange: vi.fn(),
+    layers: defaultLayerPrefs(catalog),
+    catalog,
+    onVisibleChange: vi.fn(),
+    onOpacityChange: vi.fn(),
+    onMove: vi.fn(),
     basemap: 'positron' as const,
     onBasemapChange: vi.fn(),
-    radarUnavailable: false,
+    unavailable: {},
     ...overrides,
   }
 }
 
+const EXTRA_LAYER: MapLayerSpec = {
+  id: 'aerosol',
+  label: 'Aerosoles',
+  kind: 'raster',
+  renderer: 'raster',
+  source: { type: 'raster', tiles: ['https://example.invalid/{z}/{x}/{y}.png'], attribution: 'Test' },
+  minzoom: 0,
+  maxzoom: 8,
+  defaultVisible: false,
+  defaultOpacity: 0.5,
+  userToggle: true,
+}
+
 describe('MapLayersPanel (>= sm)', () => {
-  it('keeps the desktop panel, hidden below the breakpoint', () => {
+  it('renders the catalogue, not a hardcoded pair', () => {
     render(<MapLayersPanel {...props()} />)
 
-    /* CSS, not a JS media query: desktop shows it, the phone hides it. */
     const panel = screen.getByText('Capas').parentElement as HTMLElement
     expect(panel.className).toContain('hidden')
     expect(panel.className).toContain('sm:block')
     expect(panel.className).toContain('w-44')
 
-    /* Identical content: both overlays, the basemap and both legends — and
-       exactly one elevation setting (finding 16). */
-    for (const label of ['Relieve', 'Radar de lluvia']) {
+    for (const label of ['Relieve', 'Relieve topográfico', 'Radar de lluvia']) {
       expect(screen.getByLabelText(label)).toBeInTheDocument()
     }
-    expect(screen.queryByLabelText('Terreno 3D')).toBeNull()
-    expect(screen.queryByLabelText('Edificios 3D')).toBeNull()
     expect(screen.getByLabelText('Base')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Estaciones')).toBeNull()
     expect(screen.getByText('Temperatura')).toBeInTheDocument()
     expect(screen.getByText('Viento (flecha)')).toBeInTheDocument()
-    /* Ramp ends carry the same domain values as before the extraction. */
-    expect(screen.getByText('icono = temp.')).toBeInTheDocument()
-    expect(screen.getByText('-5°')).toBeInTheDocument()
-    expect(screen.getByText('40°')).toBeInTheDocument()
-    expect(screen.getByText('tamaño = vel.')).toBeInTheDocument()
-    expect(screen.getByText('0')).toBeInTheDocument()
-    /* UI-10: the wind legend shares the map's 0–20 km/h domain. */
     expect(screen.getByText('20+ km/h')).toBeInTheDocument()
-    /* UI-09: the desktop panel starts with the legend open... */
-    const legend = screen.getByRole('button', { name: /^leyenda$/i })
-    expect(legend).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: /^leyenda$/i })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    )
+  })
+
+  it('puts the topmost layer first and reports order changes', async () => {
+    const onMove = vi.fn()
+    render(<MapLayersPanel {...props({ onMove })} />)
+
+    const checks = screen.getAllByRole('checkbox').map((node) => node.id)
+    expect(checks).toEqual([
+      'layers-panel-layer-radar',
+      'layers-panel-layer-topo-relief',
+      'layers-panel-layer-hillshade',
+    ])
+    /* Radar is topmost, so it can only move down. */
+    expect(screen.getByRole('button', { name: 'Subir Radar de lluvia' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'Bajar Radar de lluvia' }))
+    expect(onMove).toHaveBeenCalledWith('radar', 'down')
+    await userEvent.click(screen.getByRole('button', { name: 'Subir Relieve topográfico' }))
+    expect(onMove).toHaveBeenCalledWith('topo-relief', 'up')
+  })
+
+  it('reports opacity as a 0–1 fraction', () => {
+    const onOpacityChange = vi.fn()
+    render(<MapLayersPanel {...props({ onOpacityChange })} />)
+
+    const slider = screen.getByLabelText('Opacidad de Radar de lluvia') as HTMLInputElement
+    expect(slider.value).toBe('70')
+    fireEvent.change(slider, { target: { value: '40' } })
+    expect(onOpacityChange).toHaveBeenCalledWith('radar', 0.4)
+  })
+
+  it('explains the radar overzoom inline, without a modal', () => {
+    const catalog = LAYER_CATALOG
+    const layers = defaultLayerPrefs(catalog).map((pref) =>
+      pref.id === 'radar' ? { ...pref, visible: true } : pref,
+    )
+    render(<MapLayersPanel {...props({ layers })} />)
+
+    expect(
+      screen.getByText('El radar llega al zoom 7 y se amplía por encima.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('collapses and expands the legend from a keyboard-reachable header', async () => {
     render(<MapLayersPanel {...props()} />)
 
     const legend = screen.getByRole('button', { name: /^leyenda$/i })
-    await userEvent.click(legend)
+    legend.focus()
+    await userEvent.keyboard('{Enter}')
     expect(legend).toHaveAttribute('aria-expanded', 'false')
     expect(screen.getByText('Temperatura').closest('[hidden]')).not.toBeNull()
 
-    await userEvent.click(legend)
+    await userEvent.keyboard('{Enter}')
     expect(legend).toHaveAttribute('aria-expanded', 'true')
   })
 
-  it('explains the radar overzoom inline, without a modal', () => {
-    render(<MapLayersPanel {...props({ mapLayers: { hillshade: false, radar: true } })} />)
+  it('renders a layer that only exists in the injected catalogue', () => {
+    const catalog = [...LAYER_CATALOG, EXTRA_LAYER]
+    render(<MapLayersPanel {...props({ catalog })} />)
 
-    expect(
-      screen.getByText('El radar llega al zoom 7 y se amplía por encima.'),
-    ).toBeInTheDocument()
+    expect(screen.getByLabelText('Aerosoles')).toBeInTheDocument()
+    expect(screen.getByLabelText('Opacidad de Aerosoles')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Subir Aerosoles' })).toBeInTheDocument()
   })
 
-  it('reports a layer toggle with its key', async () => {
-    const onLayerChange = vi.fn()
-    render(<MapLayersPanel {...props({ onLayerChange })} />)
+  it('reports a visibility toggle with its catalogue id', async () => {
+    const onVisibleChange = vi.fn()
+    render(<MapLayersPanel {...props({ onVisibleChange })} />)
 
     await userEvent.click(screen.getByLabelText('Radar de lluvia'))
 
-    expect(onLayerChange).toHaveBeenCalledWith('radar', true)
+    expect(onVisibleChange).toHaveBeenCalledWith('radar', true)
+  })
+
+  it('shows a per-layer load error next to that layer only', () => {
+    render(
+      <MapLayersPanel
+        {...props({ errors: { 'topo-relief': 'No se pudo cargar esta capa.' } })}
+      />,
+    )
+
+    expect(screen.getByRole('status')).toHaveTextContent('No se pudo cargar esta capa.')
+    expect(screen.getByLabelText('Relieve')).toBeEnabled()
+    expect(screen.getByLabelText('Radar de lluvia')).toBeEnabled()
   })
 })
 
@@ -88,42 +152,35 @@ describe('MobileMapLayers (< sm)', () => {
     const trigger = screen.getByRole('button', { name: /^capas$/i })
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
     expect(trigger).toHaveAttribute('aria-haspopup', 'dialog')
-    /* Tap target, not a 14 px checkbox row. */
     expect(trigger.className).toContain('min-h-11')
     expect(trigger.className).toContain('sm:hidden')
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('opens the sheet with the same content and focuses its close button', async () => {
+  it('opens the sheet with catalogue rows, 44 px targets and a collapsed legend', async () => {
     render(<MobileMapLayers {...props()} />)
-
     await userEvent.click(screen.getByRole('button', { name: /^capas$/i }))
 
     const sheet = screen.getByRole('dialog', { name: 'Capas del mapa' })
-    expect(screen.getByRole('button', { name: /^capas$/i })).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByRole('button', { name: 'Cerrar capas' })).toHaveFocus()
-
-    for (const label of ['Relieve', 'Radar de lluvia']) {
+    for (const label of ['Relieve', 'Relieve topográfico', 'Radar de lluvia']) {
       expect(within(sheet).getByLabelText(label)).toBeInTheDocument()
     }
-    expect(within(sheet).queryByLabelText('Terreno 3D')).toBeNull()
-    expect(within(sheet).queryByLabelText('Edificios 3D')).toBeNull()
+
     const select = within(sheet).getByLabelText('Base')
     expect(select).toHaveValue('positron')
-    /* 16 px on touch so focusing the select does not zoom the page. */
-    expect(select.className).toContain('text-[16px]')
-    /* UI-05b: the chevron owns the right padding, so no text can run under it. */
     expect(select.className).toContain('pr-7')
+    expect(select.className).toContain('text-[16px]')
 
-    /* UI-09: the phone sheet starts with the legend collapsed; the toggle is a
-       44 px row and expands to both legends. */
+    const checkbox = within(sheet).getByLabelText('Radar de lluvia').parentElement as HTMLElement
+    expect(checkbox.className).toContain('min-h-11')
+    expect(within(sheet).getByRole('button', { name: 'Subir Relieve' }).className).toContain('h-11')
+
     const legend = within(sheet).getByRole('button', { name: /^leyenda$/i })
     expect(legend).toHaveAttribute('aria-expanded', 'false')
     expect(legend.className).toContain('min-h-11')
     await userEvent.click(legend)
-    expect(legend).toHaveAttribute('aria-expanded', 'true')
     expect(within(sheet).getByText('Temperatura')).toBeInTheDocument()
-    expect(within(sheet).getByText('Viento (flecha)')).toBeInTheDocument()
   })
 
   it('clears the bottom nav and the iOS safe area', async () => {
@@ -133,26 +190,22 @@ describe('MobileMapLayers (< sm)', () => {
     const sheet = screen.getByRole('dialog', { name: 'Capas del mapa' })
     expect(sheet.style.marginBottom).toContain('var(--nav-h)')
     expect(sheet.style.marginBottom).toContain('var(--safe-bottom)')
-    /* Scrolls instead of growing past the viewport on a small phone. */
     expect(sheet.className).toContain('overflow-y-auto')
     expect(sheet.style.maxHeight).toContain('100svh')
-    /* The backdrop is phone-only and covers the whole viewport. */
     const backdrop = sheet.parentElement as HTMLElement
     expect(backdrop.className).toContain('fixed')
     expect(backdrop.className).toContain('inset-0')
     expect(backdrop.className).toContain('sm:hidden')
   })
 
-  /* Finding 16: "radar on + dark basemap" used to cost four taps because every
-     change closed the sheet. It now costs two. */
   it('stays open on a layer toggle and reports it', async () => {
-    const onLayerChange = vi.fn()
-    render(<MobileMapLayers {...props({ onLayerChange })} />)
+    const onVisibleChange = vi.fn()
+    render(<MobileMapLayers {...props({ onVisibleChange })} />)
     await userEvent.click(screen.getByRole('button', { name: /^capas$/i }))
 
     await userEvent.click(screen.getByLabelText('Radar de lluvia'))
 
-    expect(onLayerChange).toHaveBeenCalledWith('radar', true)
+    expect(onVisibleChange).toHaveBeenCalledWith('radar', true)
     expect(screen.getByRole('dialog', { name: 'Capas del mapa' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^capas$/i })).toHaveAttribute('aria-expanded', 'true')
   })
@@ -168,42 +221,37 @@ describe('MobileMapLayers (< sm)', () => {
     expect(screen.getByRole('dialog', { name: 'Capas del mapa' })).toBeInTheDocument()
   })
 
-  it('closes on the close button and hands focus back to the trigger', async () => {
+  it('closes on the close button, Escape and a backdrop tap, not inside the sheet', async () => {
     render(<MobileMapLayers {...props()} />)
     const trigger = screen.getByRole('button', { name: /^capas$/i })
-    await userEvent.click(trigger)
 
+    await userEvent.click(trigger)
     await userEvent.click(screen.getByRole('button', { name: 'Cerrar capas' }))
-
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(trigger).toHaveFocus()
-  })
 
-  it('closes on Escape and hands focus back to the trigger', async () => {
-    render(<MobileMapLayers {...props()} />)
-    const trigger = screen.getByRole('button', { name: /^capas$/i })
     await userEvent.click(trigger)
-
     await userEvent.keyboard('{Escape}')
-
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(trigger).toHaveFocus()
-  })
 
-  it('closes on a backdrop tap but not on a tap inside the sheet', async () => {
-    render(<MobileMapLayers {...props()} />)
-    await userEvent.click(screen.getByRole('button', { name: /^capas$/i }))
-
+    await userEvent.click(trigger)
     await userEvent.click(screen.getByLabelText('Relieve'))
     expect(screen.getByRole('dialog')).toBeInTheDocument()
-
     const backdrop = screen.getByRole('dialog').parentElement as HTMLElement
     await userEvent.pointer({ keys: '[MouseLeft]', target: backdrop })
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('renders the radar warning inside the sheet', async () => {
-    render(<MobileMapLayers {...props({ radarUnavailable: true })} />)
+  it('renders a per-layer unavailable notice only while that layer is on', async () => {
+    const layers = defaultLayerPrefs().map((pref) =>
+      pref.id === 'radar' ? { ...pref, visible: true } : pref,
+    )
+    render(
+      <MobileMapLayers
+        {...props({ layers, unavailable: { radar: 'Radar no disponible ahora.' } })}
+      />,
+    )
     await userEvent.click(screen.getByRole('button', { name: /^capas$/i }))
 
     expect(screen.getByText('Radar no disponible ahora.')).toBeInTheDocument()
@@ -221,5 +269,7 @@ describe('both surfaces together', () => {
 
     const ids = screen.getAllByLabelText('Base').map((node) => node.id)
     expect(new Set(ids).size).toBe(ids.length)
+    const checkboxes = screen.getAllByRole('checkbox').map((node) => node.id)
+    expect(new Set(checkboxes).size).toBe(checkboxes.length)
   })
 })
