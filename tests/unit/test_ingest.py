@@ -4,7 +4,7 @@ These cover the bounded transport retry that keeps one provider stall from
 costing a whole data cycle: at most two attempts, retried only for
 ``requests.Timeout`` / ``requests.ConnectionError``, with HTTP errors and
 unparseable payloads still failing on the first attempt. Nothing here touches
-the network or MongoDB, and no test sleeps for real (``ingest_weather._sleep``
+the network or MongoDB, and no test sleeps for real (``provider_http._sleep``
 is patched to record the backoff).
 
 The exit-code contract is pinned end to end: ``ingest()`` returns 0 iff at
@@ -24,6 +24,7 @@ from tests.conftest import REPO_ROOT
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import ingest_weather as ig  # noqa: E402
+import provider_http  # noqa: E402
 
 UTC = timezone.utc
 BASE_TS = int(datetime(2026, 1, 1, 0, 0, tzinfo=UTC).timestamp())
@@ -119,7 +120,7 @@ def _payload_without_time() -> dict:
 def no_sleep(monkeypatch) -> list[float]:
     """Record requested backoffs instead of sleeping."""
     slept: list[float] = []
-    monkeypatch.setattr(ig, "_sleep", slept.append)
+    monkeypatch.setattr(provider_http, "_sleep", slept.append)
     return slept
 
 

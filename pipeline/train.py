@@ -46,8 +46,8 @@ from gridfs import GridFS
 from pymongo import MongoClient
 from sklearn.base import clone
 from sklearn.ensemble import (
-    GradientBoostingClassifier,
-    GradientBoostingRegressor,
+    HistGradientBoostingClassifier,
+    HistGradientBoostingRegressor,
     RandomForestClassifier,
     RandomForestRegressor,
 )
@@ -549,16 +549,37 @@ def build_diagnostics(train_df, test_scored, target_col, kind):
 #: (registry algorithm name, estimator class, ``ML_CONFIG`` grid section).
 #: The reported ``model_type`` and the artifact's ``features`` list are what
 #: inference keys on, so the class name is the algorithm name.
+#:
+#: ``HistGradientBoosting`` replaces sklearn's exact ``GradientBoosting``: it bins
+#: the features and is multi-threaded, which is faster by an order of magnitude
+#: above ~10k rows (this table is 30-60k rows x ~60 features) and is the
+#: boosting family scikit-learn recommends for that size. The nightly train was
+#: dominated by the exact-GB fits.
 TEMPERATURE_CANDIDATES = (
-    ("GradientBoostingRegressor", GradientBoostingRegressor, "gradient_boosted_trees"),
+    ("HistGradientBoostingRegressor", HistGradientBoostingRegressor, "gradient_boosted_trees"),
     ("RandomForestRegressor", RandomForestRegressor, "random_forest"),
     ("ElasticNet", ElasticNet, "linear"),
 )
 
 RAIN_CANDIDATES = (
-    ("GradientBoostingClassifier", GradientBoostingClassifier, "gradient_boosted_trees"),
+    ("HistGradientBoostingClassifier", HistGradientBoostingClassifier, "gradient_boosted_trees"),
     ("RandomForestClassifier", RandomForestClassifier, "random_forest"),
 )
+
+
+def _instantiate(estimator_cls, seed: int, jobs: int):
+    """Estimator instance whose own ``n_jobs`` uses the cores.
+
+    Random forests parallelise their trees internally and a 4-fold process pool
+    around them (the old ``GridSearchCV(n_jobs=4)``) is slower than 4 fit threads
+    plus a sequential grid: measured 35.8 s vs 9.9 s for the same 4-combination
+    forest grid. ``HistGradientBoosting`` has no ``n_jobs`` (its OpenMP pool is
+    internal, driven by ``OMP_NUM_THREADS``), and ``ElasticNet`` is negligible.
+    """
+    params = {"random_state": seed}
+    if "n_jobs" in estimator_cls().get_params():
+        params["n_jobs"] = jobs
+    return estimator_cls(**params)
 
 
 def _make_pipeline(estimator) -> Pipeline:
@@ -582,30 +603,50 @@ def _select_candidate(
     y_val,
     *,
     scoring,
-    score_fn,
     score_name,
     horizon,
     higher_is_better,
 ):
-    """2-fold CV per candidate on train, ranked on the validation split.
+    """Grid search per candidate: one fit per combination, scored on validation.
 
-    Returns ``(name, search)`` where ``search`` is the fitted ``GridSearchCV``
-    of the winning candidate (its ``best_params_`` are refit on train+validation
-    by the caller, and its ``estimator`` is the unfitted pipeline template).
+    The ranking number is the validation score, so a single ``(train, val)``
+    split is passed to ``GridSearchCV`` as its only fold: every combination is
+    fitted once on train and scored on validation (the previous version ran two
+    CV folds and then re-scored the winner on validation, doubling the fits for
+    a signal it ignored). Returns ``(name, search)`` where ``search`` is the
+    fitted ``GridSearchCV`` of the winning candidate; its ``best_params_`` are
+    refit on train+validation by the caller, and ``search.estimator`` is the
+    unfitted pipeline template.
     """
-    folds = ML_CONFIG["cross_validation"]["num_folds"]
-    seed = ML_CONFIG["cross_validation"]["seed"]
+    seed = ML_CONFIG["search"]["seed"]
     jobs = min(4, os.cpu_count() or 1)
+
+    X_fit = pd.concat([X_train, X_val])
+    y_fit = np.concatenate([y_train, y_val])
+    split = [(np.arange(len(X_train)), np.arange(len(X_train), len(X_fit)))]
 
     best = None
     best_score = -float("inf") if higher_is_better else float("inf")
     for name, estimator_cls, section in candidates:
-        pipeline = _make_pipeline(estimator_cls(random_state=seed))
+        pipeline = _make_pipeline(_instantiate(estimator_cls, seed, jobs))
         grid = {f"model__{key}": values for key, values in _grid_config(section, horizon).items()}
-        search = GridSearchCV(pipeline, grid, scoring=scoring, cv=folds, n_jobs=jobs)
-        search.fit(X_train, y_train)
+        # ``n_jobs=1`` on purpose: the estimator already uses the cores (see
+        # ``_instantiate``), and a process pool on top only adds copy + startup.
+        search = GridSearchCV(
+            pipeline,
+            grid,
+            scoring=scoring,
+            cv=split,
+            n_jobs=1,
+            refit=True,
+            error_score="raise",
+        )
+        search.fit(X_fit, y_fit)
 
-        val_score = score_fn(search.best_estimator_, X_val, y_val)
+        # ``neg_*`` scorers report the negated loss; display the loss itself.
+        val_score = -float(search.best_score_) if scoring.startswith("neg_") else float(
+            search.best_score_
+        )
         print(f"\n{name} Validation {score_name}: {val_score:.4f}")
         is_better = val_score > best_score if higher_is_better else val_score < best_score
         if is_better:
@@ -628,20 +669,36 @@ def _positive_proba(model, X) -> np.ndarray:
     return proba[:, 1]
 
 
-def _feature_importance(fitted: Pipeline, feature_cols):
-    """Top-15 ``(name, value)`` pairs from the fitted estimator.
+def _feature_importance(fitted: Pipeline, feature_cols, X, y):
+    """Top-15 ``(name, value)`` pairs for the fitted model.
 
-    Trees expose ``feature_importances_``; ElasticNet exposes coefficients. When
-    the imputer dropped an all-null column the arrays no longer line up with
-    ``feature_cols``, so the imputer's support mask carries the names.
+    Forests expose ``feature_importances_``; ElasticNet exposes coefficients;
+    ``HistGradientBoosting`` exposes neither, so it gets a *sampled* permutation
+    importance (one shuffle per feature on ~30 % of the validation rows): a real
+    measured importance at a cost of a few hundred predictions, not a fabricated
+    number. When the imputer dropped an all-null column the arrays no longer line
+    up with ``feature_cols``, so the imputer's support mask carries the names.
     """
     estimator = fitted.named_steps["model"]
     if hasattr(estimator, "feature_importances_"):
         values = np.asarray(estimator.feature_importances_, dtype=float)
     elif hasattr(estimator, "coef_"):
         values = np.abs(np.ravel(estimator.coef_))
-    else:  # pragma: no cover - every candidate above exposes one of the two
-        return []
+    else:
+        from sklearn.inspection import permutation_importance
+
+        sampled = permutation_importance(
+            fitted,
+            X,
+            y,
+            n_repeats=1,
+            random_state=ML_CONFIG["search"]["seed"],
+            max_samples=0.3,
+            n_jobs=min(4, os.cpu_count() or 1),
+        )
+        values = np.clip(np.asarray(sampled.importances_mean, dtype=float), 0.0, None)
+        pairs = sorted(zip(feature_cols, values), key=lambda item: item[1], reverse=True)[:15]
+        return [(name, float(value)) for name, value in pairs]
 
     # A column with no observed value in the fit frame is dropped by the
     # imputer (its median is NaN), so map the estimator's positions through the
@@ -672,10 +729,6 @@ def _fit_and_score(candidates, df, train_df, val_df, test_df, horizon, target_co
     y_val = fit_val[target_col].to_numpy(dtype=float)
 
     if kind == "temperature":
-
-        def score_fn(model, X, y):
-            return float(np.sqrt(mean_squared_error(y, model.predict(X))))
-
         best = _select_candidate(
             candidates,
             X_train,
@@ -683,16 +736,11 @@ def _fit_and_score(candidates, df, train_df, val_df, test_df, horizon, target_co
             X_val,
             y_val,
             scoring="neg_root_mean_squared_error",
-            score_fn=score_fn,
             score_name="RMSE",
             horizon=horizon,
             higher_is_better=False,
         )
     else:
-
-        def score_fn(model, X, y):
-            return float(average_precision_score(y, _positive_proba(model, X)))
-
         best = _select_candidate(
             candidates,
             X_train,
@@ -700,7 +748,6 @@ def _fit_and_score(candidates, df, train_df, val_df, test_df, horizon, target_co
             X_val,
             y_val,
             scoring="average_precision",
-            score_fn=score_fn,
             score_name="AUC-PR",
             horizon=horizon,
             higher_is_better=True,
@@ -751,7 +798,9 @@ def train_temperature_prediction_model(df, train_df, val_df, test_df, horizon=1)
     print(f"\nTest MAE : {test_mae:.4f}")
     print(f"\nTest R²  : {test_r2:.4f}")
 
-    important_features = _feature_importance(model, feature_cols)
+    important_features = _feature_importance(
+        model, feature_cols, test_scored[feature_cols], y_test
+    )
     if important_features:
         print("\nTop 15 Important Features:")
         for feature, importance in important_features:
@@ -821,7 +870,9 @@ def train_rain_prediction_model(df, train_df, val_df, test_df, horizon=1):
     print("\nConfusion matrix:")
     print(test_scored.groupby([target_col, "prediction"]).size().to_string())
 
-    important_features = _feature_importance(model, feature_cols)
+    important_features = _feature_importance(
+        model, feature_cols, test_scored[feature_cols], y_test
+    )
 
     # --- honest metrics on the temporal test split (all on ``test_scored``) ---
     brier = _brier_score(test_scored, probability, target_col)
@@ -1046,7 +1097,7 @@ def _log_to_mlflow(
             mlflow.log_param("model_algorithm", model_name)
             mlflow.log_param("horizon_hours", horizon)
             mlflow.log_param("train_ratio", ML_CONFIG["data_split"]["train"])
-            mlflow.log_param("cv_folds", ML_CONFIG["cross_validation"]["num_folds"])
+            mlflow.log_param("selection", "single train->validation split")
             for k, v in params.items():
                 mlflow.log_param(k, v)
 

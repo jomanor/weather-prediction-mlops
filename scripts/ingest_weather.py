@@ -37,11 +37,11 @@ from __future__ import annotations
 
 import os
 import sys
-import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any
 
+import provider_http
 import requests
 from pymongo import MongoClient
 
@@ -50,18 +50,12 @@ DB_NAME = "weather_db"
 RAW_COLLECTION = "raw_weather"
 CITIES_COLLECTION = "cities"
 MAX_WORKERS = 5
-#: A stalled provider cost whole data cycles (14/14 stations timed out at 30 s),
-#: so one extra attempt absorbs a single transient stall. Two attempts total
-#: means a dead API costs at most twice the 30 s timeout per station.
-MAX_ATTEMPTS = 2
-REQUEST_TIMEOUT_S = 30
-RETRY_BACKOFF_S = 2.0
-
-#: Only transport-level stalls are worth retrying; HTTP status errors and bad
-#: payloads are deterministic failures and must surface on the first attempt.
-RETRYABLE_ERRORS = (requests.Timeout, requests.ConnectionError)
-#: Indirection so tests can record backoffs instead of sleeping.
-_sleep = time.sleep
+#: The retry policy lives in ``provider_http`` so the ingest and the backfill
+#: cannot disagree about it (see that module for the incident history).
+MAX_ATTEMPTS = provider_http.MAX_ATTEMPTS
+REQUEST_TIMEOUT_S = provider_http.REQUEST_TIMEOUT_S
+RETRY_BACKOFF_S = provider_http.RETRY_BACKOFF_S
+RETRYABLE_ERRORS = provider_http.RETRYABLE_ERRORS
 
 #: Current-conditions variables: what the API maps for the UI plus the fields
 #: the Spark batch job reads.
@@ -116,24 +110,20 @@ def _get_with_retry(
     attempts: int = MAX_ATTEMPTS,
     backoff: float = RETRY_BACKOFF_S,
 ) -> requests.Response:
-    """``session.get`` with a bounded retry for transport stalls.
+    """``session.get`` with the shared bounded retry for transport stalls.
 
-    Retries only ``RETRYABLE_ERRORS``; the last attempt re-raises the original
-    exception, so callers keep seeing the standard per-station failure line.
-    Any other exception propagates immediately, unretried. Tests patch
-    ``_sleep`` to record the backoff without sleeping.
+    Thin wrapper kept local so the ingest tests and call sites read naturally;
+    the policy (attempts, timeout, backoff, which errors) is
+    :mod:`provider_http`.
     """
-    if attempts < 1:
-        raise ValueError("attempts must be >= 1")
-    remaining = attempts
-    while True:
-        try:
-            return session.get(url, params=params, timeout=REQUEST_TIMEOUT_S)
-        except RETRYABLE_ERRORS:
-            remaining -= 1
-            if remaining <= 0:
-                raise
-            _sleep(backoff)
+    return provider_http.get_with_retry(
+        session.get,
+        url,
+        params,
+        timeout=REQUEST_TIMEOUT_S,
+        attempts=attempts,
+        backoff=backoff,
+    )
 
 
 def fetch_current(session: requests.Session, city: str, latitude: float, longitude: float) -> dict:

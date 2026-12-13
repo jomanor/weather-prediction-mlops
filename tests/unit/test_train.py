@@ -313,7 +313,7 @@ class TestReducedGrid:
 
         # horizon >= long_horizon_from -> one value per parameter.
         assert train._grid_config("gradient_boosted_trees", 12)["max_depth"] == [5]
-        assert train._grid_config("gradient_boosted_trees", 24)["n_estimators"] == [50]
+        assert train._grid_config("gradient_boosted_trees", 24)["max_iter"] == [200]
         assert train._grid_config("random_forest", 12)["n_estimators"] == [40]
         assert train._grid_config("gradient_boosted_trees", 24)["learning_rate"] == [0.1]
 
@@ -545,7 +545,7 @@ class TestTrainersEndToEnd:
             train.train_temperature_prediction_model(frame, train_df, val_df, test_df, 1)
         )
 
-        assert name in {"GradientBoostingRegressor", "RandomForestRegressor", "ElasticNet"}
+        assert name in {"HistGradientBoostingRegressor", "RandomForestRegressor", "ElasticNet"}
         assert features and not any(c.startswith("target_") for c in features)
         assert important and all(name in features for name, _ in important)
         assert set(metrics) == {
@@ -578,7 +578,7 @@ class TestTrainersEndToEnd:
             train.train_rain_prediction_model(frame, train_df, val_df, test_df, 1)
         )
 
-        assert name in {"GradientBoostingClassifier", "RandomForestClassifier"}
+        assert name in {"HistGradientBoostingClassifier", "RandomForestClassifier"}
         assert metrics["n_test"] == len(test_df)
         assert 0.0 <= metrics["auc_roc"] <= 1.0
         assert 0.0 <= metrics["auc_pr"] <= 1.0

@@ -725,3 +725,158 @@ class TestSaveFeatures:
         assert "Could not prune" in warnings[0]
         # The index repair still runs after the failed prune.
         assert collection.indexes == [[("city", 1), ("timestamp", -1)]]
+
+
+# ---------------------------------------------------------------------------
+# Incremental rebuild window
+# ---------------------------------------------------------------------------
+
+
+def _matches(document: dict, query: dict) -> bool:
+    """Just enough of the Mongo query language for the window's two queries."""
+    for field, condition in query.items():
+        value = document.get(field)
+        if isinstance(condition, dict):
+            if "$gt" in condition and not (value is not None and value > condition["$gt"]):
+                return False
+            if "$lt" in condition and not (value is not None and value < condition["$lt"]):
+                return False
+            if "$gte" in condition and not (value is not None and value >= condition["$gte"]):
+                return False
+        elif value != condition:
+            return False
+    return True
+
+
+class FakeTimeline:
+    """Read-only collection exposing only ``find_one`` with a city-prefixed sort."""
+
+    def __init__(self, documents):
+        self.documents = documents
+        self.queries: list[dict] = []
+
+    def find_one(self, query, projection=None, sort=None):
+        self.queries.append(query)
+        matched = [document for document in self.documents if _matches(document, query)]
+        if sort:
+            field, direction = sort[0]
+            matched.sort(key=lambda document: document[field], reverse=direction < 0)
+        return matched[0] if matched else None
+
+
+def _timestamp(day: int, hour: int = 0) -> datetime:
+    return datetime(2026, 1, day, hour)
+
+
+class TestRebuildWindow:
+    def test_full_rebuild_when_a_city_has_no_stored_features(self):
+        raw = FakeTimeline([{"city": "Madrid", "timestamp": _timestamp(10)}])
+        empty = FakeTimeline([])
+
+        assert features.rebuild_window(raw, empty, ["Madrid"], now=_timestamp(10, 1)) is None
+
+    def test_full_rebuild_when_the_previous_rebuild_is_too_old(self):
+        raw = FakeTimeline([{"city": "Madrid", "timestamp": _timestamp(10)}])
+        stored = FakeTimeline([{"city": "Madrid", "timestamp": _timestamp(5)}])
+
+        window = features.rebuild_window(raw, stored, ["Madrid"], now=_timestamp(10, 1))
+
+        assert window is None
+
+    def test_window_starts_rewrite_slack_before_the_older_newest_row(self):
+        raw = FakeTimeline([{"city": "Madrid", "timestamp": _timestamp(10, 6)}])
+        stored = FakeTimeline([{"city": "Madrid", "timestamp": _timestamp(10, 3)}])
+
+        window = features.rebuild_window(raw, stored, ["Madrid"], now=_timestamp(10, 7))
+
+        assert window == {
+            "Madrid": _timestamp(10, 3) - timedelta(hours=features.INCREMENTAL_REWRITE_HOURS)
+        }
+
+    def test_late_raw_write_before_the_window_forces_a_full_rebuild(self):
+        raw = FakeTimeline(
+            [
+                {"city": "Madrid", "timestamp": _timestamp(10, 6), "fetched_at": _timestamp(10, 6)},
+                {"city": "Madrid", "timestamp": _timestamp(1), "fetched_at": _timestamp(10, 5)},
+            ]
+        )
+        stored = FakeTimeline([{"city": "Madrid", "timestamp": _timestamp(10, 3)}])
+
+        window = features.rebuild_window(raw, stored, ["Madrid"], now=_timestamp(10, 7))
+
+        assert window is None
+
+    def test_an_old_raw_row_that_is_not_recently_written_does_not_escalate(self):
+        raw = FakeTimeline(
+            [
+                {"city": "Madrid", "timestamp": _timestamp(10, 6), "fetched_at": _timestamp(10, 6)},
+                {"city": "Madrid", "timestamp": _timestamp(1), "fetched_at": _timestamp(1)},
+            ]
+        )
+        stored = FakeTimeline([{"city": "Madrid", "timestamp": _timestamp(10, 3)}])
+
+        window = features.rebuild_window(raw, stored, ["Madrid"], now=_timestamp(10, 7))
+
+        assert window is not None
+
+    def test_city_without_raw_rows_is_skipped_not_fatal(self):
+        raw = FakeTimeline([{"city": "Madrid", "timestamp": _timestamp(10, 6)}])
+        stored = FakeTimeline([{"city": "Madrid", "timestamp": _timestamp(10, 3)}])
+
+        window = features.rebuild_window(raw, stored, ["Madrid", "Empty"], now=_timestamp(10, 7))
+
+        assert window is not None and "Empty" not in window
+
+    def test_no_window_at_all_means_full_rebuild(self):
+        raw = FakeTimeline([])
+        stored = FakeTimeline([])
+
+        assert features.rebuild_window(raw, stored, [], now=_timestamp(10, 7)) is None
+
+
+class TestIncrementalWrite:
+    def test_only_rows_at_or_after_the_city_window_are_written(self, sample_frame):
+        collection = FakeCollection()
+        start = datetime(2025, 6, 15, 1, 0)
+        since = {"Madrid": start}
+
+        written = features.save_features_to_mongodb(
+            sample_frame, collection, now=NOW, since_by_city=since
+        )
+
+        assert 0 < len(written) < len(sample_frame)  # the older rows are kept as stored
+        assert all(document["city"] == "Madrid" for document in collection.documents.values())
+        assert all(document["timestamp"] >= start for document in collection.documents.values())
+        assert len(collection.documents) == len(written)
+
+    def test_a_city_missing_from_the_window_is_not_written(self, sample_frame):
+        collection = FakeCollection()
+
+        features.save_features_to_mongodb(
+            sample_frame, collection, now=NOW, since_by_city={"Other": datetime(2020, 1, 1)}
+        )
+
+        assert collection.documents == {}
+
+    def test_full_write_still_writes_every_row(self, sample_frame):
+        collection = FakeCollection()
+
+        written = features.save_features_to_mongodb(sample_frame, collection, now=NOW)
+
+        assert len(collection.documents) == len(written) == len(sample_frame)
+
+
+class TestCli:
+    def test_full_flag_and_env_override(self, monkeypatch):
+        assert features.parse_args([]).full is False
+        assert features.parse_args(["--full"]).full is True
+        monkeypatch.setenv("FEATURES_FULL", "1")
+        assert features.parse_args([]).full is True
+
+    def test_extract_query_is_bounded_when_since_is_given(self):
+        collection = FakeRawCollection(raw_documents(count=2))
+        since = datetime(2025, 6, 15)
+
+        features.extract_weather_data(collection, since=since)
+
+        assert collection.query == {"timestamp": {"$gte": since}}

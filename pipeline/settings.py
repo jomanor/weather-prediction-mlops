@@ -48,14 +48,16 @@ ML_CONFIG = {
         "test": 0.2,
         "seed": 42,
     },
-    # Two folds, not three: the third fold bought little and every fold
-    # multiplies the fits.
-    "cross_validation": {"num_folds": 2, "seed": 42},
+    #: Seed for the estimators and for the sampled permutation importance.
+    "search": {"seed": 42},
     #: sklearn grids. Names are keyed by algorithm family; ``train.py`` maps them
-    #: onto the estimator's own parameter names.
+    #: onto the estimator's own parameter names. There is no inner CV loop: every
+    #: combination is fitted once on train and scored on the validation split,
+    #: which is the number that ranks candidates anyway (a 2-fold GridSearchCV
+    #: fitted each combination twice for a score nothing read).
     "gradient_boosted_trees": {
         "max_depth": [5, 7],
-        "n_estimators": [50],
+        "max_iter": [200],
         "learning_rate": [0.1],
     },
     "random_forest": {

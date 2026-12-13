@@ -16,6 +16,7 @@ on:
     - cron: "5 * * * *" # hourly   - score the latest features
     - cron: "20 */6 * * *" # 6-hourly - rebuild the feature table
     - cron: "35 2 * * *" # nightly  - retrain and publish new models
+    - cron: "30 3 * * 0" # weekly   - full feature rebuild (self-heals incremental drift)
   workflow_dispatch:
     inputs:
       job:
@@ -27,6 +28,10 @@ on:
           - features
           - train
           - inference
+      full:
+        description: Rebuild every feature row instead of the recent window
+        type: boolean
+        default: false
 
 concurrency:
   group: ml-pipeline
@@ -43,19 +48,22 @@ jobs:
       features: ${{ steps.pick.outputs.features }}
       train: ${{ steps.pick.outputs.train }}
       inference: ${{ steps.pick.outputs.inference }}
+      full: ${{ steps.pick.outputs.full }}
     steps:
       - id: pick
         name: Map trigger to stages
         env:
           SCHEDULE: ${{ github.event.schedule }}
           JOB: ${{ inputs.job }}
+          FULL: ${{ inputs.full }}
         run: |
           set -euo pipefail
-          features=0; train=0; inference=0
+          features=0; train=0; inference=0; full=0
           case "${SCHEDULE:-}" in
             "5 * * * *")    inference=1 ;;
             "20 */6 * * *") features=1 ;;
             "35 2 * * *")   train=1 ;;
+            "30 3 * * 0")   features=1; full=1 ;;
             *)
               # Manual run (schedule is empty) or an unrecognised trigger.
               case "${JOB:-all}" in
@@ -64,12 +72,16 @@ jobs:
                 inference) inference=1 ;;
                 *)         features=1; train=1; inference=1 ;;
               esac
+              # `full` is an explicit operator choice; the weekly cron is the
+              # only schedule that forces it.
+              if [ "${FULL:-false}" = "true" ]; then full=1; fi
               ;;
           esac
           {
             echo "features=$features"
             echo "train=$train"
             echo "inference=$inference"
+            echo "full=$full"
           } >> "$GITHUB_OUTPUT"
 
   pipeline:
@@ -150,8 +162,11 @@ jobs:
         run: python scripts/backfill_historical_data.py --days 2 --recent 2 --best-effort
 
       - name: Feature engineering
+        # Incremental by default: it recomputes only the rows that can still
+        # change (~500 instead of ~59 000) and escalates to a full rebuild when
+        # that cannot be proven safe. The weekly cron and `full: true` force it.
         if: needs.resolve.outputs.features == '1'
-        run: python -m pipeline.features
+        run: python -m pipeline.features ${{ needs.resolve.outputs.full == '1' && '--full' || '' }}
 
       - name: Pipeline summary (features)
         if: ${{ always() && needs.resolve.outputs.features == '1' }}

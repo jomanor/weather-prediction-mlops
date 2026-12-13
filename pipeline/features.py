@@ -71,8 +71,10 @@ models were fitted on them.
 
 from __future__ import annotations
 
+import argparse
 import logging
 import math
+import os
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -178,6 +180,32 @@ FEATURES_SORT_INDEX = [("city", 1), ("timestamp", -1)]
 #: during a full rebuild without making a ~30k-doc write chatty.
 WRITE_BATCH_SIZE = 500
 
+#: --- incremental rebuild ---------------------------------------------------
+#: A full rebuild rewrites the whole table (~59k docs / ~225 MB) on every cron,
+#: which cost 7m14s in CI, almost all of it moving documents to and from Atlas.
+#: The job instead recomputes the rows that can still change, and escalates to a
+#: full rebuild whenever that cannot be proven safe:
+#:
+#: - rows since the previous run minus this slack are rewritten, so the forward
+#:   targets of the newest rows (null until the future arrives) are filled in;
+INCREMENTAL_REWRITE_HOURS = 36
+#: - history read before the first written row: the longest time window is 24 h
+#:   and the longest row lag is 12 observations, so a week keeps both correct
+#:   even at the throttled ~6 h observation cadence;
+INCREMENTAL_READ_HOURS = 168
+#: - a previous rebuild older than this (a data gap, a new city, a fresh
+#:   collection) means a full rebuild instead;
+INCREMENTAL_MAX_GAP_HOURS = 72
+#: - a raw row written in the last day whose timestamp is older than the window
+#:   (a late repair/backfill) also escalates: an incremental pass would leave
+#:   the rows it changes stale.
+LATE_WRITE_LOOKBACK_HOURS = 24
+#:
+#: The recomputed rows are numerically equal to a full rebuild to ~1e-10
+#: relative (pandas' time-based rolling statistics accumulate over the series
+#: they are given, so a shorter input shifts the last couple of float bits; a
+#: full rebuild resets it). The weekly scheduled ``--full`` run is the reset.
+
 
 # ---------------------------------------------------------------------------
 # Extraction
@@ -212,17 +240,88 @@ def flatten_raw_documents(documents) -> pd.DataFrame:
     return frame
 
 
-def extract_weather_data(collection) -> pd.DataFrame:
+def extract_weather_data(collection, since=None) -> pd.DataFrame:
     """Read ``raw_weather`` through :data:`RAW_PROJECTION` and flatten it.
 
     The read is one ``find`` with no sort (nothing here needs one) wrapped in
-    the shared transient-fault retry.
+    the shared transient-fault retry. ``since`` bounds it to the recent history
+    an incremental rebuild needs; ``None`` reads everything.
     """
+    query = {} if since is None else {"timestamp": {"$gte": since}}
     documents = run_with_mongo_retries(
-        lambda: list(collection.find({}, RAW_PROJECTION)),
+        lambda: list(collection.find(query, RAW_PROJECTION)),
         label=f"{settings.RAW_COLLECTION} read",
     )
     return flatten_raw_documents(documents)
+
+
+# ---------------------------------------------------------------------------
+# Incremental rebuild window
+# ---------------------------------------------------------------------------
+
+
+def _naive_utc(value: datetime) -> datetime:
+    """Mongo round-trips naive UTC datetimes; compare in that frame."""
+    if value.tzinfo is not None:
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
+
+
+def rebuild_window(raw_collection, features_collection, city_names, now=None):
+    """Per-city ``timestamp`` to start writing from, or ``None`` for a full rebuild.
+
+    Escalation rules (all deliberate — a wrong window silently freezes rows the
+    models train on):
+
+    - ``weather_features`` is empty for a city, or older than
+      ``INCREMENTAL_MAX_GAP_HOURS``: full;
+    - a raw row was *written* in the last day for a timestamp before the window
+      start (late repair/backfill): full;
+    - otherwise: ``min(newest feature, newest raw) - INCREMENTAL_REWRITE_HOURS``.
+    """
+    moment = _naive_utc(now or datetime.now(tz=timezone.utc))
+    starts: dict[str, datetime] = {}
+
+    for city in city_names:
+        raw_newest = raw_collection.find_one(
+            {"city": city}, {"timestamp": 1}, sort=[("timestamp", -1)]
+        )
+        if raw_newest is None or raw_newest.get("timestamp") is None:
+            continue
+        feature_newest = features_collection.find_one(
+            {"city": city}, {"timestamp": 1}, sort=[("timestamp", -1)]
+        )
+        if feature_newest is None or feature_newest.get("timestamp") is None:
+            logger.info("No stored features for %s: full rebuild.", city)
+            return None
+
+        raw_ts = _naive_utc(raw_newest["timestamp"])
+        feature_ts = _naive_utc(feature_newest["timestamp"])
+        if moment - feature_ts > timedelta(hours=INCREMENTAL_MAX_GAP_HOURS):
+            logger.info(
+                "Newest %s row for %s is older than %dh: full rebuild.",
+                settings.FEATURES_COLLECTION,
+                city,
+                INCREMENTAL_MAX_GAP_HOURS,
+            )
+            return None
+
+        start = min(feature_ts, raw_ts) - timedelta(hours=INCREMENTAL_REWRITE_HOURS)
+        late = raw_collection.find_one(
+            {
+                "city": city,
+                "fetched_at": {"$gt": moment - timedelta(hours=LATE_WRITE_LOOKBACK_HOURS)},
+                "timestamp": {"$lt": start},
+            },
+            {"_id": 1},
+        )
+        if late is not None:
+            logger.info("Late raw write for %s before the window: full rebuild.", city)
+            return None
+
+        starts[city] = start
+
+    return starts or None
 
 
 # ---------------------------------------------------------------------------
@@ -574,7 +673,11 @@ def ensure_features_index(collection) -> str:
 
 
 def save_features_to_mongodb(
-    frame: pd.DataFrame, collection, retention_days=settings.RETENTION_DAYS, now=None
+    frame: pd.DataFrame,
+    collection,
+    retention_days=settings.RETENTION_DAYS,
+    now=None,
+    since_by_city=None,
 ) -> pd.DataFrame:
     """Upsert the rebuilt feature frame into MongoDB, then prune, then re-index.
 
@@ -589,6 +692,11 @@ def save_features_to_mongodb(
     row (whose lead target is always null), so every healthy rebuild landed
     ~6 h stale.
 
+    ``since_by_city`` makes the write incremental: only rows at or after their
+    city's start are upserted, because the earlier ones were computed from a
+    truncated window (their lags/rolling stats would be wrong). ``None`` writes
+    everything.
+
     After a successful write, rows with ``timestamp < now - retention_days``
     (default 180 d, matching ``raw_weather``'s TTL) are pruned, then the
     ``{city:1,timestamp:-1}`` index is recreated. Both are non-fatal: a failure
@@ -599,6 +707,10 @@ def save_features_to_mongodb(
         .drop_duplicates(subset=["city", "timestamp"], keep="first")
         .pipe(add_feature_id)
     )
+    if since_by_city:
+        limits = frame_clean["city"].map(since_by_city)
+        frame_clean = frame_clean[limits.notna() & (frame_clean["timestamp"] >= limits)]
+
     documents = feature_documents(frame_clean)
     logger.info("AFTER dropna & dropDuplicates: %d rows", len(documents))
 
@@ -653,11 +765,28 @@ def _summary(frame: pd.DataFrame) -> dict:
     }
 
 
-def main() -> None:
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Rebuild weather_features from raw_weather (incremental by default)."
+    )
+    parser.add_argument(
+        "--full",
+        action="store_true",
+        default=os.getenv("FEATURES_FULL") == "1",
+        help=(
+            "rewrite every retained row instead of the rows that can still change; "
+            "the scheduled weekly run does this to self-heal any drift"
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s — %(message)s",
     )
+    args = parse_args(argv)
     uri = settings.mongo_uri()
     if not uri:
         raise RuntimeError(
@@ -667,7 +796,31 @@ def main() -> None:
     client = MongoClient(uri)
     try:
         database = client[settings.DB_NAME]
-        frame = extract_weather_data(database[settings.RAW_COLLECTION])
+        raw = database[settings.RAW_COLLECTION]
+        features = database[settings.FEATURES_COLLECTION]
+
+        city_names = [
+            document["name"]
+            for document in database[settings.CITIES_COLLECTION].find({}, {"name": 1})
+            if document.get("name")
+        ]
+        if not city_names:
+            city_names = sorted(raw.distinct("city"))
+
+        starts = None if args.full else rebuild_window(raw, features, city_names)
+        if starts:
+            read_since = min(starts.values()) - timedelta(hours=INCREMENTAL_READ_HOURS)
+            logger.info(
+                "Incremental rebuild: %d city window(s) from %s (history read from %s).",
+                len(starts),
+                min(starts.values()).isoformat(),
+                read_since.isoformat(),
+            )
+        else:
+            read_since = None
+            logger.info("Full rebuild of %s.", settings.FEATURES_COLLECTION)
+
+        frame = extract_weather_data(raw, since=read_since)
         frame = add_atmospheric_features(frame)
         frame = create_time_features(frame)
         frame = create_lag_features(frame, settings.FEATURES_CONFIG["lag_periods"])
@@ -676,7 +829,7 @@ def main() -> None:
         frame = create_rate_of_change_features(frame)
         frame = create_target_variable(frame, settings.FEATURES_CONFIG["target_horizons"])
 
-        frame_final = save_features_to_mongodb(frame, database[settings.FEATURES_COLLECTION])
+        frame_final = save_features_to_mongodb(frame, features, since_by_city=starts)
         logger.info("Feature rebuild summary: %s", _summary(frame_final))
     finally:
         client.close()

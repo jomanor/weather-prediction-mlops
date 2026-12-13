@@ -75,6 +75,7 @@ import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import provider_http
 import requests
 from pymongo import MongoClient, UpdateOne
 from pymongo.errors import BulkWriteError, PyMongoError
@@ -175,7 +176,15 @@ def fetch_historical_chunk(
     }
 
     try:
-        resp = requests.get(OPEN_METEO_HISTORICAL_URL, params=params, timeout=60)
+        # One retry on a transport stall: on 2026-12-12 seven of these timed out
+        # at 60 s each and cost the pipeline run 7 minutes before --best-effort
+        # swallowed them (see scripts/provider_http.py).
+        resp = provider_http.get_with_retry(
+            requests.get,
+            OPEN_METEO_HISTORICAL_URL,
+            params,
+            timeout=provider_http.HISTORICAL_TIMEOUT_S,
+        )
         if resp.status_code == 200:
             data = resp.json()
             data["city"] = city
@@ -208,7 +217,7 @@ def fetch_recent_chunk(city: str, lat: float, lon: float, past_days: int) -> dic
     }
 
     try:
-        resp = requests.get(OPEN_METEO_FORECAST_URL, params=params, timeout=60)
+        resp = provider_http.get_with_retry(requests.get, OPEN_METEO_FORECAST_URL, params)
         if resp.status_code == 200:
             data = resp.json()
             data["city"] = city
