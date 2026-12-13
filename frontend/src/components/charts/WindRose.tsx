@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 
-import { buildWindRose } from '@/features/analytics/transforms'
-import type { WindRoseSector } from '@/features/analytics/schemas'
+import type { WindRoseSector } from '@/api/schemas'
+import { buildWindRose } from '@/lib/analytics'
 import { cn } from '@/lib/cn'
 import { formatInteger, formatNumber, isNum } from '@/lib/format'
 import { rampColor, rampDomain, rampToken } from '@/lib/ramps'
@@ -153,7 +153,7 @@ export function WindRose({
         })}
       </svg>
 
-      <div className="flex items-center gap-2 text-[10px] text-fg-3">
+      <div className="flex items-center gap-2 text-badge text-fg-3">
         <span className="nums">{formatNumber(domain[0], 0)}</span>
         <span className="flex" aria-hidden>
           {Array.from({ length: 4 }, (_, step) => (

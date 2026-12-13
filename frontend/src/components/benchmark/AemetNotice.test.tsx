@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import type { City } from '@/api/schemas'
-import { AemetNotice, isOutsideAemetCoverage } from '@/features/benchmark/AemetNotice'
+import { AemetNotice, isOutsideAemetCoverage } from './AemetNotice'
 
 const PASADENA: City = { name: 'Pasadena', latitude: 34.15, longitude: -118.14 }
 const MADRID: City = { name: 'Madrid', latitude: 40.42, longitude: -3.7 }

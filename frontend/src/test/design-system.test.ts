@@ -146,7 +146,7 @@ describe('one precision per metric', () => {
     'src/features/system/components/BenchmarkPanel.tsx',
     /* The bench tab renders this one through BenchmarkPanel; leaving it out is
        the same blind spot that hid finding 17 (it printed MAE at 2 dp by hand). */
-    'src/features/benchmark/MetricsCompare.tsx',
+    'src/components/benchmark/MetricsCompare.tsx',
   ]
 
   it('takes every displayed precision from PRECISION in lib/format', () => {

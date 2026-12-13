@@ -1,30 +1,37 @@
-import { readFileSync } from 'node:fs'
-import path from 'node:path'
-
 import { describe, expect, it } from 'vitest'
 
-/**
- * Finding 15: a poll already runs (300 s on `/weather/current`, `/map/stations`
- * and `/weather/series`), so the four manual `Actualizar` buttons only moved the
- * clock. They are gone and window focus is the human's refetch gesture instead.
- *
- * This reads `main.tsx` rather than importing it: the module mounts the app at
- * import time. There is no request storm to worry about in the suite — every
- * test builds its own `QueryClient`, and jsdom never dispatches a real window
- * focus event, so the default only fires in a browser. The defaults are pinned
- * here so a future edit cannot silently go back to `false` (or move them out of
- * this file) without someone reading this comment first.
- */
-const MAIN = readFileSync(path.join(process.cwd(), 'src/main.tsx'), 'utf8')
+import { CACHE_RETENTION, DEFAULT_STALE_TIME, FRESHNESS } from '@/api/cache'
+import { createQueryClient } from '@/app/queryClient'
 
+/**
+ * Finding 15: a poll already runs, and window focus is the human's refetch
+ * gesture. The defaults below are what makes a route swap cheap: a remount only
+ * refetches once the endpoint's own window has elapsed.
+ *
+ * `src/test/query-cache.test.tsx` proves the behaviour with the real hooks; this
+ * test pins the browser-wide defaults and the cadence constants so an edit
+ * cannot silently go back to `staleTime: 0` or shrink the retention.
+ */
 describe('React Query defaults', () => {
   it('refetches stale queries when the window regains focus', () => {
-    expect(MAIN).toMatch(/refetchOnWindowFocus:\s*true/)
-    expect(MAIN).not.toMatch(/refetchOnWindowFocus:\s*false/)
+    const defaults = createQueryClient().getDefaultOptions().queries
+    expect(defaults?.refetchOnWindowFocus).toBe(true)
+    expect(defaults?.staleTime).toBe(DEFAULT_STALE_TIME)
+    expect(defaults?.gcTime).toBe(CACHE_RETENTION)
+    expect(defaults?.retry).toBe(1)
   })
 
-  it('keeps the 60 s stale window and a single retry', () => {
-    expect(MAIN).toMatch(/staleTime:\s*60_000/)
-    expect(MAIN).toMatch(/retry:\s*1\b/)
+  it('keeps a short fallback while every endpoint declares its writer cadence', () => {
+    expect(DEFAULT_STALE_TIME).toBe(60_000)
+    expect(FRESHNESS).toEqual({
+      currentWeather: 15 * 60_000,
+      series: 5 * 60_000,
+      quality: 5 * 60_000,
+      pipeline: 60 * 60_000,
+      registry: 30 * 60_000,
+    })
+    /* Inactive data must outlive the longest stale window, or a route swap
+       would evict and refetch something that never became stale. */
+    expect(CACHE_RETENTION).toBeGreaterThanOrEqual(FRESHNESS.pipeline)
   })
 })

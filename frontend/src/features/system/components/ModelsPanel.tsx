@@ -5,8 +5,8 @@ import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { EmptyState, ErrorState, TableSkeleton } from '@/components/ui/Feedback'
 import { Panel, PanelHeader } from '@/components/ui/Panel'
-import { useModels } from '@/features/models/queries'
-import { driftLabel, driftTone, maxDriftPsi } from '@/features/models/diagnostics'
+import { useModels } from '@/features/system/queries'
+import { driftLabel, driftTone, maxDriftPsi } from '@/lib/models'
 import {
   formatDateTime,
   formatNumber,

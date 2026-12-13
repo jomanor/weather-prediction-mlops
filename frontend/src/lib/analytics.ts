@@ -1,6 +1,6 @@
 import { compassPoint, isNum } from '@/lib/format'
 
-import type { DiurnalCell, WindRoseSector } from '@/features/analytics/schemas'
+import type { DiurnalCell, WindRoseSector } from '@/api/schemas'
 
 /**
  * Pure transforms between the analytics payloads and what the views render.

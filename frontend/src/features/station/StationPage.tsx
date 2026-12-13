@@ -1,21 +1,20 @@
 import { useMemo } from 'react'
 
-import { useCities } from '@/api/queries'
+import { useCities, useStationSeries } from '@/api/queries'
 import type { WeatherPoint } from '@/api/schemas'
 import { usePreferences } from '@/app/preferences'
+import { ClimateViewsDialog } from '@/components/charts/ClimateViewsDialog'
 import { HistoryChart, type HistoryVariable } from '@/components/charts/HistoryChart'
 import { Button } from '@/components/ui/Button'
 import { ChartSkeleton, EmptyState, ErrorState, LoadingBlock } from '@/components/ui/Feedback'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { Panel, PanelHeader } from '@/components/ui/Panel'
 import { Segmented } from '@/components/ui/Segmented'
-import { ClimateViewsDialog } from '@/features/analytics/components/ClimateViewsDialog'
 import { CurrentConditions } from '@/features/station/CurrentConditions'
 import { LatestPrediction } from '@/features/station/LatestPrediction'
 import {
   PREDICTION_HORIZONS,
   usePredictions,
-  useStationSeries,
   type PredictionHorizon,
 } from '@/features/station/queries'
 import { useChartWindow } from '@/hooks/useChartSync'

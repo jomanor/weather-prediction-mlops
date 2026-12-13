@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { useModels } from '@/features/models/queries'
+import { useModels } from '@/features/system/queries'
 import {
   ModelsPanel,
   modelAlgorithm,
@@ -18,7 +18,7 @@ import {
  * S2: the registry stage is an English lifecycle value rendered in a Spanish
  * table; it is mapped, with the raw value as the fallback.
  */
-vi.mock('@/features/models/queries', () => ({ useModels: vi.fn() }))
+vi.mock('@/features/system/queries', () => ({ useModels: vi.fn() }))
 
 const mocked = vi.mocked(useModels)
 

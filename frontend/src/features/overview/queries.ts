@@ -1,4 +1,5 @@
 import { queryKeys, useApiQuery, useApiQueryWithDataAge } from '@/api/queries'
+import { FRESHNESS } from '@/api/cache'
 import { stationCollectionSchema, stationsResponseSchema } from '@/api/schemas'
 
 /**
@@ -11,11 +12,15 @@ import { stationCollectionSchema, stationsResponseSchema } from '@/api/schemas'
 
 export const useStations = () =>
   useApiQueryWithDataAge(queryKeys.stations, '/weather/current', stationsResponseSchema, {
-    refetchInterval: 5 * 60_000,
+    staleTime: FRESHNESS.currentWeather,
+    /* The one surface that must stay live: the observation table and its
+       freshness line poll at the ingest cadence while Resumen is mounted. */
+    refetchInterval: FRESHNESS.currentWeather,
   })
 
 /** Bulk GeoJSON for the clustered map layer (Batch 2 endpoint). */
 export const useMapStations = () =>
   useApiQuery(queryKeys.mapStations, '/map/stations', stationCollectionSchema, {
-    refetchInterval: 5 * 60_000,
+    staleTime: FRESHNESS.currentWeather,
+    refetchInterval: FRESHNESS.currentWeather,
   })

@@ -9,13 +9,12 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
 
-import { useCities } from '@/api/queries'
+import { useAnalyticsDiurnal, useAnalyticsWindRose, useCities } from '@/api/queries'
 import { Button } from '@/components/ui/Button'
 import { EmptyState, ErrorState, LoadingBlock } from '@/components/ui/Feedback'
 import { Segmented } from '@/components/ui/Segmented'
-import { DiurnalHeatmap } from '@/features/analytics/components/DiurnalHeatmap'
-import { WindRose } from '@/features/analytics/components/WindRose'
-import { useAnalyticsDiurnal, useAnalyticsWindRose } from '@/features/analytics/queries'
+import { DiurnalHeatmap } from '@/components/charts/DiurnalHeatmap'
+import { WindRose } from '@/components/charts/WindRose'
 import { aemetCoveredNames } from '@/lib/aemet-coverage'
 import { formatInteger } from '@/lib/format'
 

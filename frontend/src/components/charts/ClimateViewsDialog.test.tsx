@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ClimateViewsDialog } from '@/features/analytics/components/ClimateViewsDialog'
+import { ClimateViewsDialog } from './ClimateViewsDialog'
 
 /**
  * The station page's climate modal (audit 16): the two views the deleted
@@ -37,9 +37,6 @@ vi.mock('@/api/queries', () => ({
       { name: 'Vigo', latitude: 42.24, longitude: -8.72 },
     ],
   }),
-}))
-
-vi.mock('@/features/analytics/queries', () => ({
   useAnalyticsDiurnal: (days: number) => {
     mocks.diurnalDays.push(days)
     return {

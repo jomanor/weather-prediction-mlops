@@ -59,7 +59,7 @@ vi.mock('@/api/queries', async (importOriginal) => {
   }
 })
 
-vi.mock('@/features/benchmark/queries', () => ({
+vi.mock('@/features/system/queries', () => ({
   useBenchmark: (city: string) => {
     mocks.requested.push(city)
     return { data: BENCHMARK, isLoading: false, isError: false, error: null }
