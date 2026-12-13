@@ -522,7 +522,6 @@ def test_cli_without_selector_exits_2(monkeypatch):
 def test_cli_without_mongo_uri_exits_nonzero(monkeypatch, capsys):
     monkeypatch.delenv("MONGO_URI", raising=False)
     monkeypatch.delenv("MONGO_URL", raising=False)
-    db = _db()
     code = pm.main(["--model-name", "temp_prediction_1h_"])
     assert code == 1
     assert "MONGO_URI is not set" in capsys.readouterr().err
