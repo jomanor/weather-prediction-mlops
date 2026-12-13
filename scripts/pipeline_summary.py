@@ -373,9 +373,7 @@ def promotion_candidates(db) -> list[str]:
             if abs(relative) <= PROMOTION_NOISE_BAND
             else ("better" if better else "worse")
         )
-        lines.append(
-            f"{label}{new:.4f} vs production {old:.4f} ({relative:+.1%}) — {verdict}"
-        )
+        lines.append(f"{label}{new:.4f} vs production {old:.4f} ({relative:+.1%}) — {verdict}")
     return lines
 
 
