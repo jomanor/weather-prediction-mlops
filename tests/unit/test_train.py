@@ -280,6 +280,13 @@ class TestRainBaselines:
         frame = pd.DataFrame({"target": [0.0, 1.0, 1.0]})
         assert train._prevalence(frame, "target") == pytest.approx(2.0 / 3.0)
 
+    def test_climatology_brier(self):
+        # constant p=2/3: (2/3)^2 * 1/3 + (1/3)^2 * 2/3 == 2/9
+        assert train._climatology_brier(2.0 / 3.0) == pytest.approx(2.0 / 9.0)
+        # a certain event has a zero-error constant forecast
+        assert train._climatology_brier(0.0) == pytest.approx(0.0)
+        assert train._climatology_brier(1.0) == pytest.approx(0.0)
+
 
 class TestSkillScore:
     def test_skill_score(self):
@@ -646,6 +653,15 @@ class TestTrainersEndToEnd:
         assert 0.0 <= metrics["auc_pr"] <= 1.0
         assert 0.0 <= metrics["brier"] <= 1.0
         assert metrics["prevalence"] == pytest.approx(test_df["target_will_rain_1h"].mean())
+        # The skill denominator is the base-rate (climatology) Brier, not the
+        # persistence Brier. On this frame persistence reproduces the label
+        # exactly (persistence_brier == 0, which yields no skill), so the two
+        # references are numerically distinguishable.
+        assert metrics["persistence_brier"] == pytest.approx(0.0)
+        prevalence = metrics["prevalence"]
+        assert metrics["skill_score"] == pytest.approx(
+            1.0 - metrics["brier"] / (prevalence * (1.0 - prevalence))
+        )
         assert interval is None
         assert params
         probability = model.predict_proba(test_df[features])[:, 1]

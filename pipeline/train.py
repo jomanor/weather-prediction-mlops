@@ -4,9 +4,11 @@ pipeline/train.py
 Training stage: fits the temperature and rain models for every configured
 horizon and publishes them. Pandas + scikit-learn port of
 ``spark/spark-jobs/ml_training.py`` (Batch E drops Spark); the MongoDB document
-shapes, ``_id`` keys, metric/diagnostics definitions and retention behaviour are
+shapes, ``_id`` keys, metric/diagnostics *fields* and retention behaviour are
 unchanged, so the API and ``scripts/pipeline_summary.py`` keep reading the same
-registry contract.
+registry contract. The one metric definition that moved is the rain skill's
+reference forecast: it is the climatological base rate, not persistence (see
+``_climatology_brier``); the registry fields themselves are the same.
 
 Canonical model store
 ---------------------
@@ -286,7 +288,13 @@ def _brier_score(df, prob, target_col):
 def _persistence_brier(df, rain_col, target_col):
     """Brier score of the persistence baseline: predict "will rain" = "it is
     raining now" (current ``rain`` > 0), matching the target definition in the
-    feature stage."""
+    feature stage.
+
+    Reported as a diagnostic only. It is not the reference of ``skill_score``:
+    a 0/1 forecast is a badly calibrated probability for a rare event, so it is
+    not comparable with the model's Brier under a proper-score skill (see
+    :func:`_climatology_brier`).
+    """
     persist = (df[rain_col].to_numpy(dtype=float) > 0).astype(float)
     target = df[target_col].to_numpy(dtype=float)
     return float(np.mean((persist - target) ** 2))
@@ -295,6 +303,30 @@ def _persistence_brier(df, rain_col, target_col):
 def _prevalence(df, target_col):
     """Positive rate of the binary target."""
     return float(df[target_col].mean())
+
+
+def _climatology_brier(prevalence):
+    """Brier score of the constant climatological forecast ``P(rain) = prevalence``.
+
+    For a constant probability ``p`` the mean squared error against a 0/1 target
+    is exactly ``p * (1 - p)``. That is the reference the Brier skill score is
+    defined with (``BSS = 1 - BS / BS_climatology``), and the rain counterpart of
+    :func:`_climatology_rmse` for temperature.
+
+    ``persistence_brier`` is **not** that reference. "It rains now" is a 0/1
+    forecast, so on a rare event it claims certainty where the climatology
+    claims the base rate, and on this table it scored worse than the base-rate
+    forecast at every horizon (h=1: 0.0235 vs 0.0168 on the July window). Using
+    it as the denominator made the sign of ``skill_score`` depend on how wet the
+    test window happened to be: four walk-forward windows gave -0.250, +0.231,
+    -0.041, +0.339, while the climatology reference was stable (+0.004 to
+    +0.075). The persistence Brier stays in the metrics as a diagnostic.
+
+    The base rate is the test-window ``prevalence`` (the best constant forecast
+    for the verified sample) and it is already stored in the registry, so
+    ``skill_score`` stays recomputable from the document alone.
+    """
+    return float(prevalence) * (1.0 - float(prevalence))
 
 
 def _skill_score(model_score, baseline_score):
@@ -963,7 +995,9 @@ def train_rain_prediction_model(df, train_df, val_df, test_df, horizon=1):
     brier = _brier_score(test_scored, probability, target_col)
     persistence_brier = _persistence_brier(test_scored, "rain", target_col)
     prevalence = _prevalence(test_scored, target_col)
-    skill_score = _skill_score(brier, persistence_brier)
+    # A proper score is compared with a proper reference forecast: the base
+    # rate. ``persistence_brier`` is reported below but does not set the skill.
+    skill_score = _skill_score(brier, _climatology_brier(prevalence))
 
     diagnostics = build_diagnostics(train_df, test_scored, target_col, "rain")
 
