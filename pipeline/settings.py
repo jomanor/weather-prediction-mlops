@@ -16,6 +16,7 @@ DB_NAME = "weather_db"
 RAW_COLLECTION = "raw_weather"
 FEATURES_COLLECTION = "weather_features"
 PREDICTIONS_COLLECTION = "weather_predictions"
+PREDICTION_ERRORS_COLLECTION = "prediction_errors"
 REGISTRY_COLLECTION = "model_registry"
 CITIES_COLLECTION = "cities"
 

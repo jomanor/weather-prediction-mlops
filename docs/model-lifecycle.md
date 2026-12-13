@@ -140,6 +140,10 @@ served by the API:
 | Candidate being shadowed | the newest `staging` `model_registry` doc **strictly newer** than production (`shadow_entry` filters `timestamp > production.timestamp`); an older staging doc is never a challenger |
 | Served predictions | `weather_predictions` — production only. A shadow's numbers never reach the API read path. |
 
+Once a served prediction's target hour is past, `pipeline/verify.py` joins it to
+the `raw_weather` observation and upserts one `prediction_errors` document per
+prediction, which is where rolling production MAE versus persistence is read.
+
 Semantics:
 
 - The metric is **disagreement, not accuracy**: for temperature it is the mean
