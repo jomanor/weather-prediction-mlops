@@ -91,7 +91,7 @@ export function readChartPalette(isDark: boolean): ChartPalette {
 export const CHART_MARGIN = { top: 8, right: 10, bottom: 0, left: 0 } as const
 
 /** Axis tick type shared by every chart, so the scale reads as one system. */
-export const CHART_FONT = 'JetBrains Mono Variable, monospace'
+export const CHART_FONT = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
 
 /** Tick size is the 10 px step of the type scale, not a chart-local value. */
 export const CHART_TICK_SIZE = 10

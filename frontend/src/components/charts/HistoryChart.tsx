@@ -13,6 +13,7 @@ import {
 } from 'recharts'
 
 import type { Prediction, WeatherPoint } from '@/api/schemas'
+import { CHART_FONT, CHART_TICK_SIZE } from '@/lib/chart-theme'
 import { unionDomain } from '@/components/charts/chart-zoom'
 import { buildHistoryChartData, type HistoryChartRow } from '@/components/charts/history-rows'
 import { ChartTooltip, type TooltipEntry } from '@/components/charts/ChartTooltip'
@@ -67,6 +68,49 @@ interface ToggleState {
 }
 
 /** Observed history for the selected variable, on a shared time axis. */
+interface EdgeAwareTickProps {
+  x?: number
+  y?: number
+  payload?: { value: number }
+  index?: number
+  visibleTicksCount?: number
+  palette: ChartPalette
+}
+
+/**
+ * X-axis tick that anchors the first and last label inside the plot.
+ *
+ * Recharts centres tick text on the tick; the last label of a 48 h window is a
+ * ~90 px string centred on the right edge, so half of it fell outside the SVG
+ * and was clipped on a phone. Anchoring extremes to `start`/`end` keeps the
+ * text inside without shrinking the domain.
+ */
+export function EdgeAwareTick({
+  x,
+  y,
+  payload,
+  index,
+  visibleTicksCount,
+  palette,
+}: EdgeAwareTickProps) {
+  if (x === undefined || y === undefined || !payload) return null
+  const last = visibleTicksCount !== undefined && index === visibleTicksCount - 1
+  const first = index === 0
+  return (
+    <text
+      x={x}
+      y={y}
+      dy={10}
+      textAnchor={last ? 'end' : first ? 'start' : 'middle'}
+      fill={palette.textMuted}
+      fontSize={CHART_TICK_SIZE}
+      fontFamily={CHART_FONT}
+    >
+      {formatDateTimeMs(payload.value)}
+    </text>
+  )
+}
+
 export function HistoryChart({
   points,
   predictions = [],
@@ -298,6 +342,10 @@ export function HistoryChart({
               minTickGap={48}
               tickFormatter={(value: number) => formatDateTimeMs(value)}
               {...axisProps}
+              /* Recharts centres every tick; the rightmost label then ran past
+                 the SVG edge and was clipped ("14 dic, 03:…" on a 390 px
+                 screen). Anchor the edges instead of the middle. */
+              tick={<EdgeAwareTick palette={palette} />}
             />
 
             {variable === 'temperature' ? (
