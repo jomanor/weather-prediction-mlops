@@ -30,7 +30,7 @@ import pandas as pd
 import pytest
 from bson import ObjectId
 from pymongo.errors import AutoReconnect
-from sklearn.ensemble import GradientBoostingRegressor
+from sklearn.ensemble import GradientBoostingRegressor, HistGradientBoostingRegressor
 
 from pipeline import artifacts, train
 from pipeline.settings import ARTIFACT_FORMAT
@@ -316,6 +316,68 @@ class TestReducedGrid:
         assert train._grid_config("gradient_boosted_trees", 24)["max_iter"] == [200]
         assert train._grid_config("random_forest", 12)["n_estimators"] == [40]
         assert train._grid_config("gradient_boosted_trees", 24)["learning_rate"] == [0.1]
+
+
+class TestParallelSearch:
+    @pytest.mark.parametrize("cpus", [1, 2, 3, 4, 8, 24])
+    def test_parallelism_never_oversubscribes(self, cpus):
+        workers, threads = train._search_parallelism(cpus)
+
+        assert workers >= 1 and threads >= 1
+        assert workers * threads <= cpus
+
+    def test_parallel_and_serial_choose_the_same_candidate(self, monkeypatch):
+        """The threaded search must preserve the sequential search's result."""
+        rng = np.random.default_rng(7)
+        frame = pd.DataFrame(rng.normal(size=(80, 4)), columns=[f"f{i}" for i in range(4)])
+        target = frame["f0"].to_numpy() * 2.0 + rng.normal(scale=0.1, size=len(frame))
+        candidates = (
+            (
+                "HistGradientBoostingRegressor",
+                HistGradientBoostingRegressor,
+                "gradient_boosted_trees",
+            ),
+        )
+
+        def run(workers, threads):
+            monkeypatch.setattr(
+                train, "_search_parallelism", lambda cpu_count=None: (workers, threads)
+            )
+            return train._select_candidate(
+                candidates,
+                frame.iloc[:60],
+                target[:60],
+                frame.iloc[60:],
+                target[60:],
+                scoring="neg_root_mean_squared_error",
+                score_name="RMSE",
+                horizon=1,
+                higher_is_better=False,
+            )
+
+        serial_name, serial = run(1, 4)
+        parallel_name, parallel = run(4, 1)
+
+        assert parallel_name == serial_name
+        assert parallel.best_params_ == serial.best_params_
+        # HGB is deterministic across thread counts: scores must match exactly.
+        assert parallel.best_score_ == serial.best_score_
+        np.testing.assert_array_equal(
+            parallel.cv_results_["mean_test_score"], serial.cv_results_["mean_test_score"]
+        )
+
+        X_fit = pd.concat([frame.iloc[:60], frame.iloc[60:]])
+        y_fit = np.concatenate([target[:60], target[60:]])
+        serial_model = train._refit_best(serial, X_fit, y_fit)
+        parallel_model = train._refit_best(parallel, X_fit, y_fit)
+        # Inference joblib.loads the artifact without importing this module, so
+        # the saved model must be a plain Pipeline, not the search wrapper.
+        assert type(serial_model) is train.Pipeline
+        assert type(parallel_model) is train.Pipeline
+        np.testing.assert_array_equal(
+            parallel_model.predict(frame),
+            serial_model.predict(frame),
+        )
 
 
 # ---------------------------------------------------------------------------
