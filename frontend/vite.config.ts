@@ -26,10 +26,20 @@ export default defineConfig({
     chunkSizeWarningLimit: 900,
     rollupOptions: {
       output: {
+        // Only chunks that the entry genuinely needs are listed here. Naming a
+        // library that a lazy route uses (recharts was one) makes Vite emit a
+        // ``modulepreload`` for it from ``index.html``, so every visitor paid
+        // ~110 kB gzip for charts on the landing page. Rollup already shares a
+        // dynamically-imported module between the routes that use it, so
+        // ``recharts`` needs no entry here.
+        //
+        // ``maplibre`` is different: the map is ~350 kB gzip and changes far less
+        // often than the app, so it gets its own stable vendor chunk (still
+        // fetched only when a map route renders).
         manualChunks: {
           react: ['react', 'react-dom', 'react-router-dom'],
-          charts: ['recharts'],
           data: ['@tanstack/react-query', 'zod'],
+          maplibre: ['maplibre-gl'],
         },
       },
     },

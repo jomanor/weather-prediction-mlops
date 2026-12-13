@@ -1,5 +1,5 @@
 import { CloudOff, RefreshCw } from 'lucide-react'
-import { lazy, Suspense, useMemo } from 'react'
+import { lazy, Suspense, useEffect, useMemo } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 
 import { useCities } from '@/api/queries'
@@ -38,6 +38,21 @@ export function OverviewPage() {
   const citiesQuery = useCities()
   const stationsQuery = useStations()
   const mapStationsQuery = useMapStations()
+
+  /* The map module is ~277 kB gzip and only renders once `/map/stations`
+     resolves, so the dynamic import used to start no earlier than that and its
+     download sat on the map panel's critical path. Warm it while the browser is
+     idle; production only, so tests and the dev server fetch nothing extra. */
+  useEffect(() => {
+    if (!import.meta.env.PROD) return
+    const warm = () => void import('@/components/map/StationMap')
+    const idle = window.requestIdleCallback?.(warm, { timeout: 2500 })
+    if (idle === undefined) {
+      const timer = window.setTimeout(warm, 1200)
+      return () => window.clearTimeout(timer)
+    }
+    return () => window.cancelIdleCallback(idle)
+  }, [])
 
   const cities = citiesQuery.data ?? []
   const stations = stationsQuery.data?.stations ?? []
