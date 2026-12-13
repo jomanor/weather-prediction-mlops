@@ -268,6 +268,25 @@ describe('modelsResponseSchema', () => {
     expect(parsed.models[0].metrics).toEqual({})
     expect(parsed.models[0].stage).toBe('none')
   })
+
+  it('accepts the nullable version, target and horizon the API declares', () => {
+    /* `ModelInfo` types all three as nullable; rejecting them here would be a
+       payload the API can send and the client cannot read. */
+    const parsed = modelsResponseSchema.parse({
+      count: 1,
+      models: [
+        {
+          name: 'unknown_artifact',
+          version: null,
+          target: null,
+          horizon_hours: null,
+        },
+      ],
+    })
+    expect(parsed.models[0].version).toBe('')
+    expect(parsed.models[0].target).toBe('')
+    expect(parsed.models[0].horizon_hours).toBe(0)
+  })
 })
 
 describe('weatherQualitySchema (Contract 1)', () => {

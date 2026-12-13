@@ -184,9 +184,14 @@ export type ModelDiagnostics = z.infer<typeof modelDiagnosticsSchema>
 
 export const registryModelSchema = z.object({
   name: z.string(),
-  version: z.string(),
-  target: z.string(),
-  horizon_hours: z.number(),
+  // ``ModelInfo`` declares these three nullable: the contract allows a row
+  // whose name cannot be parsed into a target/horizon, or whose version was
+  // never recorded. The schema accepts that payload (instead of rejecting it)
+  // and normalises the value to the display-safe default the table already
+  // assumes.
+  version: z.string().nullish().transform((value) => value ?? ''),
+  target: z.string().nullish().transform((value) => value ?? ''),
+  horizon_hours: z.number().nullish().transform((value) => value ?? 0),
   created_at: nullableString,
   // The registry stores artefacts without metrics/stage, so the API sends an
   // explicit `null` for both; `nullish()` accepts it as well as a missing key.

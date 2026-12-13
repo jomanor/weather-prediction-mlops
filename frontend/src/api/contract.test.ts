@@ -5,13 +5,30 @@ import { describe, expect, it } from 'vitest'
 import type { z } from 'zod'
 
 import {
+  aircraftCollectionSchema,
+  aircraftSchema,
   benchmarkSchema,
+  benchmarkSummarySchema,
   citySchema,
+  citySeriesSchema,
+  currentWeatherSchema,
+  diurnalCellSchema,
+  diurnalSchema,
+  historyResponseSchema,
+  metricsSchema,
+  modelDiagnosticsSchema,
   modelsResponseSchema,
   predictionSchema,
   registryModelSchema,
+  seriesPointSchema,
   seriesResponseSchema,
+  sliceMetricSchema,
+  stationCollectionSchema,
+  stationFeatureSchema,
+  stationsResponseSchema,
   weatherQualitySchema,
+  windRoseSchema,
+  windRoseSectorSchema,
 } from '@/api/schemas'
 
 import type { components } from '@/api/generated'
@@ -149,4 +166,158 @@ export type QualityIsModelled = Expect<
 >
 export type BenchmarkIsModelled = Expect<
   CoversApiRequired<z.infer<typeof benchmarkSchema>, Generated['BenchmarkResponse']>
+>
+
+/* ------------------------------------------------------------------------- *
+ * Compile-time half II: field types and nullability.
+ *
+ * The checks above only prove a *name* exists. They stay green if the backend
+ * turns `number | null` into `string | null`, or makes a required field
+ * nullable, while the zod schema keeps rejecting the payload. These assertions
+ * compare the whole accepted shape (what `schema.parse` admits) with the
+ * generated component, recursively through arrays and nested objects.
+ *
+ * `z.input` is deliberate, not `z.infer`: nullability is a property of the
+ * payload the client has to *accept*. Where the schema normalises (`null` →
+ * `'none'`, missing → `0`) the output type is checked by the consumers and by
+ * the runtime tests; the guard here is that the raw API value cannot slip past
+ * validation.
+ * ------------------------------------------------------------------------- */
+
+type StripNullish<T> = Exclude<T, null | undefined>
+type AcceptsNull<T> = null extends T ? true : false
+type AcceptsUndefined<T> = undefined extends T ? true : false
+type LastSegment<Path extends string> =
+  Path extends `${string}.${infer Rest}` ? LastSegment<Rest> : Path
+
+/**
+ * Fields where the zod schema is intentionally *narrower* than the snapshot:
+ * `split`/`interval` are untyped `dict`s in the backend (zod validates their
+ * known keys), and a GeoJSON Point always has exactly two coordinates. For
+ * these the assertion is inverted — everything the schema accepts must still be
+ * a legal API value — so a backend type change is caught without pretending the
+ * schema models the free-form dict's every possible key.
+ */
+type NarrowedField = 'split' | 'interval' | 'coordinates'
+
+/** `Api` values must all be accepted by the schema (`Zod`). */
+type Accepts<Api, Zod, Path extends string> =
+  AcceptsNull<Api> extends true
+    ? AcceptsNull<Zod> extends true
+      ? AcceptsOptional<Api, Zod, Path>
+      : Path
+    : AcceptsOptional<Api, Zod, Path>
+
+type AcceptsOptional<Api, Zod, Path extends string> =
+  AcceptsUndefined<Api> extends true
+    ? AcceptsUndefined<Zod> extends true
+      ? AcceptsDefined<Api, Zod, Path>
+      : Path
+    : AcceptsDefined<Api, Zod, Path>
+
+type AcceptsDefined<Api, Zod, Path extends string> =
+  [StripNullish<Api>] extends [readonly unknown[]]
+    ? [StripNullish<Zod>] extends [readonly unknown[]]
+      ? Accepts<StripNullish<Api>[number], StripNullish<Zod>[number], Path>
+      : Path
+    : [StripNullish<Api>] extends [object]
+      ? [StripNullish<Zod>] extends [object]
+        ? Collect<ObjectAccepts<StripNullish<Api>, StripNullish<Zod>, Path>>
+        : Path
+      : StripNullish<Api> extends StripNullish<Zod>
+        ? true
+        : Path
+
+/** Collapse the per-field results: `true` when all matched, the path(s) when not. */
+type Collect<T> = [Exclude<T, true>] extends [never] ? true : Exclude<T, true>
+
+type ObjectAccepts<Api, Zod, Path extends string> = {
+  [K in keyof Api]-?: K extends keyof Zod
+    ? LastSegment<`${Path}.${K & string}`> extends NarrowedField
+      ? NarrowedAccepts<Api[K], Zod[K], `${Path}.${K & string}`>
+      : Accepts<Api[K], Zod[K], `${Path}.${K & string}`>
+    : `${Path}.${K & string}`
+}[keyof Api]
+
+/** The narrowed direction: the schema's accepted values are a subset of the API's. */
+type NarrowedAccepts<Api, Zod, Path extends string> =
+  AcceptsNull<Zod> extends true
+    ? AcceptsNull<Api> extends true
+      ? NarrowedOptional<Api, Zod, Path>
+      : Path
+    : NarrowedOptional<Api, Zod, Path>
+
+type NarrowedOptional<Api, Zod, Path extends string> =
+  AcceptsUndefined<Zod> extends true
+    ? AcceptsUndefined<Api> extends true
+      ? StripNullish<Zod> extends StripNullish<Api>
+        ? true
+        : Path
+      : Path
+    : StripNullish<Zod> extends StripNullish<Api>
+      ? true
+      : Path
+
+type G = components['schemas']
+type Input<Schema extends z.ZodTypeAny> = z.input<Schema>
+type Matches<Api, Schema extends z.ZodTypeAny> = Accepts<Api, Input<Schema>, 'payload'>
+
+/* One pair per payload the client parses; nested objects are reached through
+   the recursion, and pinned explicitly below where they have their own name. */
+export type ModelsListTypes = Expect<Matches<G['ModelsResponse'], typeof modelsResponseSchema>>
+export type RegistryModelTypes = Expect<Matches<G['ModelInfo'], typeof registryModelSchema>>
+export type PredictionTypes = Expect<Matches<G['Prediction'], typeof predictionSchema>>
+export type SeriesTypes = Expect<Matches<G['SeriesResponse'], typeof seriesResponseSchema>>
+export type CityTypes = Expect<Matches<G['City'], typeof citySchema>>
+export type QualityTypes = Expect<Matches<G['WeatherQuality'], typeof weatherQualitySchema>>
+export type BenchmarkTypes = Expect<Matches<G['BenchmarkResponse'], typeof benchmarkSchema>>
+export type BenchmarkSummaryTypes = Expect<Matches<G['BenchmarkSummary'], typeof benchmarkSummarySchema>>
+export type CurrentWeatherTypes = Expect<Matches<G['CurrentWeather'], typeof currentWeatherSchema>>
+export type StationFeatureTypes = Expect<Matches<G['StationFeature'], typeof stationFeatureSchema>>
+export type StationCollectionTypes = Expect<Matches<G['StationCollection'], typeof stationCollectionSchema>>
+export type CitySeriesTypes = Expect<Matches<G['CitySeries'], typeof citySeriesSchema>>
+export type HistoryTypes = Expect<Matches<G['HistoryResponse'], typeof historyResponseSchema>>
+export type StationsTypes = Expect<Matches<G['CurrentWeatherList'], typeof stationsResponseSchema>>
+export type AircraftTypes = Expect<Matches<G['Aircraft'], typeof aircraftSchema>>
+export type AircraftCollectionTypes = Expect<Matches<G['AircraftCollection'], typeof aircraftCollectionSchema>>
+export type WindRoseTypes = Expect<Matches<G['WindRoseResponse'], typeof windRoseSchema>>
+export type DiurnalTypes = Expect<Matches<G['DiurnalResponse'], typeof diurnalSchema>>
+
+/* Nested components: a drift inside one of these must name the block, not only
+   the response that happens to embed it. */
+export type ModelMetricsTypes = Expect<Matches<G['ModelMetrics'], typeof registryModelSchema.shape.metrics>>
+export type ModelDiagnosticsTypes = Expect<
+  Matches<G['ModelDiagnostics'], typeof modelDiagnosticsSchema>
+>
+export type SliceMetricTypes = Expect<Matches<G['SliceMetric'], typeof sliceMetricSchema>>
+export type CityQualityTypes = Expect<
+  Matches<G['CityQuality'], typeof weatherQualitySchema.shape.cities.element>
+>
+export type SeriesPointTypes = Expect<Matches<G['SeriesPoint'], typeof seriesPointSchema>>
+export type MetricsTypes = Expect<Matches<G['Metrics'], typeof metricsSchema>>
+export type AemetStatusTypes = Expect<Matches<G['AemetStatus'], typeof benchmarkSchema.shape.aemet>>
+export type StationPropertiesTypes = Expect<
+  Matches<G['StationProperties'], typeof stationFeatureSchema.shape.properties>
+>
+export type StationPointTypes = Expect<
+  Matches<G['StationPoint'], typeof stationFeatureSchema.shape.geometry>
+>
+export type WindSectorTypes = Expect<Matches<G['WindSector'], typeof windRoseSectorSchema>>
+export type DiurnalCellTypes = Expect<Matches<G['DiurnalCell'], typeof diurnalCellSchema>>
+
+/* The free-form dicts cannot be compared field-by-field; pin the two
+   directions the schema does model so a shape change is still caught. */
+export type SplitIsObjectOrNull = Expect<
+  [z.input<typeof registryModelSchema.shape.split>] extends [
+    Record<string, unknown> | null | undefined,
+  ]
+    ? true
+    : false
+>
+export type IntervalIsObjectOrNull = Expect<
+  [z.input<typeof registryModelSchema.shape.interval>] extends [
+    Record<string, unknown> | null | undefined,
+  ]
+    ? true
+    : false
 >
