@@ -88,7 +88,14 @@ function DriftBadge({ diagnostics }: { diagnostics: ModelDiagnostics }) {
     )
   }
   return (
-    <Badge tone={driftTone(psi)} title={`PSI máx. ${formatNumber(psi, PRECISION.skill)}`}>
+    <Badge
+      tone={driftTone(psi)}
+      title={
+        `PSI máx. ${formatNumber(psi, PRECISION.skill)} — mide cuánto cambió la distribución de una ` +
+        'entrada entre entrenamiento y test, no la calidad del modelo. La señal accionable es ' +
+        'Skill ≤ 0 (el modelo no supera a persistencia).'
+      }
+    >
       {label}
     </Badge>
   )
@@ -161,7 +168,10 @@ export function ModelsPanel() {
                     </th>
                     <th
                       className="label hidden px-4 py-2 text-right font-normal sm:table-cell"
-                      title="Fracción de residuos de test dentro del intervalo"
+                      title={
+                        'Fracción de residuos de test dentro del intervalo; n80 es el nivel nominal ' +
+                        'del intervalo (80 %)'
+                      }
                     >
                       Cobertura
                     </th>
