@@ -86,7 +86,7 @@ Prerequisite: `frontend.config.json` (repo root) exists and records the design d
 
 | ID | Item | Effort |
 |----|------|--------|
-| R2 | TTL: `raw_weather` 180 d, `weather_predictions` 90 d, `weather_data` 30 d -> steady state ~235 MB of 512 MB | S |
+| R2 | TTL: `raw_weather` 120 d, `weather_predictions` 90 d, `weather_data` 30 d -> steady state ~263.7 MiB of 512 MiB (2026-12 storage-budget model) | S |
 | R3 | Indexes: `weather_features` has **none** -> add `{city:1,timestamp:-1}`; add `{city:1,horizon_hours:1,prediction_timestamp:-1}`; every sort `city`-prefixed + `allowDiskUse` + `maxTimeMS` | S |
 | R4 | CI guardrails: real `mongo:6` index-backed-sort test, inference output-schema contract test, storage-growth budget, `prune_models` `if: always()` | M |
 | R5 | Observability: Sentry free, Healthchecks.io dead-man's-switch on the crons, Atlas alerts (disk/connections/query targeting), `GET /api/health/ready` | S |
@@ -153,8 +153,19 @@ Still needs an owner call: **UI-08** — the contract is written in
 `docs/adr/0001-model-builder-contract.md` and needs accept/reject; **PLAT-01** (trips: arbitrary
 lat/lon or registry cities only?); **PLAT-02** (authn/authz surface, security gate); **PLAT-04**
 (streetview, depends on PLAT-01 and paid imagery); **PLAT-05** (Atlas-Kafka: cost research, the
-oracle recommends refusing); **PLAT-06** (chart catalogue: define the type list first);
-**storage retention 180 → 120 d** (evidence tooling ready, the run needs the Atlas secret).
+oracle recommends refusing); **PLAT-06** (chart catalogue: define the type list first).
+
+Settled 2026-12-13: **storage retention 180 → 120 d** (owner decision). `RETENTION_DAYS` and
+`raw_weather`'s TTL are now 120 d (`backend/app/db/mongo.py`), so backfill (`MAX_RANGE_DAYS`)
+and the residual TTL agree with the pruned features. The 120-vs-180 measurement ran on an
+isolated throwaway Mongo with 180 d of real Open-Meteo history (14 stations, 60 144 feature
+rows) and the same fixed test slice for both windows: per-horizon temperature MAE changed
+−2.0 % (1 h), −3.8 % (3 h), −4.7 % (6 h), **+2.9 % (12 h)** and **+7.9 % (24 h)**
+(1.8035 → 1.9461 °C); rain AUC-PR at 24 h fell 0.1556 → 0.1436. The 24 h horizon exceeds the
+3 % MAE guardrail, so the cut is kept *with that regression recorded* — re-measure before
+relying on 24 h skill. Pruning happens on the next feature rebuild (nothing was pruned against
+a shared DB); **the models must be retrained after that prune**, because retention now shortens
+the training read from 180 d to 120 d.
 
 Known issue, not a bug with a code fix: `cities` is keyed on `name_key(name)` with no country
 field, so two same-named cities in different countries cannot coexist (adding the second is

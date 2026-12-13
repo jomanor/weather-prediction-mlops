@@ -8,7 +8,7 @@ pruned after a successful write, and the city-prefixed sort index is recreated.
 
 This is a port, not a redesign: the document shape, the ``_id``, every feature
 column and its formula, the target definitions and the retention/index behaviour
-are the ones the trained models, the API and the 180-day TTL depend on. What
+are the ones the trained models, the API and the 120-day TTL depend on. What
 changed is the engine — ``pymongo`` + ``pandas`` instead of Spark on Mongo, with
 config from :mod:`pipeline.settings`.
 
@@ -23,7 +23,7 @@ Write / retention design
   collection half-written. Replace-by-``_id`` never drops the collection, so the
   read API and the index stay intact during a rebuild, and a re-run replaces the
   same documents (idempotent, retry/backfill-safe).
-- After a successful write, rows older than ``RETENTION_DAYS`` (default 180 d,
+- After a successful write, rows older than ``RETENTION_DAYS`` (default 120 d,
   aligned with ``raw_weather``'s TTL) are deleted. This is the **one intentional
   non-city-prefixed access** in the job: a single bounded range predicate on the
   TTL-aligned ``timestamp`` field with no sort. ``weather_features`` is a rolling
@@ -753,7 +753,7 @@ def save_features_to_mongodb(
     everything.
 
     After a successful write, rows with ``timestamp < now - retention_days``
-    (default 180 d, matching ``raw_weather``'s TTL) are pruned, then the
+    (default 120 d, matching ``raw_weather``'s TTL) are pruned, then the
     ``{city:1,timestamp:-1}`` index is recreated. Both are non-fatal: a failure
     is logged and the next rebuild repairs it.
     """
