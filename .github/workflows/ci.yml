@@ -245,7 +245,7 @@ jobs:
   deploy:
     name: Deploy (Render)
     runs-on: ubuntu-latest
-    needs: [backend-test, pipeline-test, integration-test, frontend]
+    needs: [backend-test, pipeline-test, integration-test, frontend, contract-drift]
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     permissions:
       contents: read

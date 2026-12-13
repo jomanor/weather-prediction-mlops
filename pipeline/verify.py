@@ -146,6 +146,12 @@ def error_id(city: str, source_epoch: int, horizon: int) -> str:
     return f"{city}_{int(source_epoch)}_{int(horizon)}h"
 
 
+# Provenance values `scripts/backfill_historical_data.py` writes for reanalysis
+# rows, plus the generic label other loaders may use. Anything in this set is
+# excluded from scoring (D3) rather than counted as an observation.
+BACKFILL_SOURCES = frozenset({"historical_backfill", "backfill", "era5"})
+
+
 def observation_temperature(document: dict) -> float | None:
     """Observed temperature from either ``raw_weather`` document shape."""
     current = (document.get("payload") or {}).get("current") or {}
@@ -195,6 +201,7 @@ def score_predictions(predictions, observations, now=None) -> tuple[list[dict], 
         "missing_source_timestamp": 0,
         "invalid": 0,
         "missing_observation": 0,
+        "backfilled_observation": 0,
         "scored": 0,
     }
     documents: list[dict] = []
@@ -223,6 +230,11 @@ def score_predictions(predictions, observations, now=None) -> tuple[list[dict], 
         if observation is None:
             stats["missing_observation"] += 1
             continue
+        if observation["source"] in BACKFILL_SOURCES:
+            # D3: a reanalysis/backfilled hour is not observed weather. Scoring
+            # against it would report model skill contaminated by ERA5 data.
+            stats["backfilled_observation"] += 1
+            continue
         observed = observation["temperature"]
 
         lower = as_float(prediction.get("temp_lower"))
@@ -230,8 +242,13 @@ def score_predictions(predictions, observations, now=None) -> tuple[list[dict], 
         covered = None if lower is None or upper is None else bool(lower <= observed <= upper)
 
         persistence_observation = observations.get((city, int(source.timestamp())))
+        # The baseline must be observed weather too: a backfilled origin hour
+        # would make the persistence comparison say nothing about production.
         persistence = (
-            None if persistence_observation is None else persistence_observation["temperature"]
+            None
+            if persistence_observation is None
+            or persistence_observation["source"] in BACKFILL_SOURCES
+            else persistence_observation["temperature"]
         )
         document = {
             "_id": error_id(city, int(source.timestamp()), horizon),
@@ -421,10 +438,12 @@ def verify_predictions(db, now=None, dry_run: bool = False) -> dict:
 
     logger.info(
         "Verification: %d prediction(s) read, %d target still future, "
-        "%d missing observation, %d invalid, %d missing source_timestamp, %d scored.",
+        "%d missing observation, %d backfilled observation skipped, %d invalid, "
+        "%d missing source_timestamp, %d scored.",
         stats["predictions"],
         stats["target_in_future"],
         stats["missing_observation"],
+        stats["backfilled_observation"],
         stats["invalid"],
         stats["missing_source_timestamp"],
         stats["scored"],
@@ -466,17 +485,21 @@ def aggregate_errors(db, now=None, windows=ROLLING_WINDOWS_DAYS) -> dict:
     """
     now = utc_datetime(now) or datetime.now(timezone.utc)
     collection = db[PREDICTION_ERRORS_COLLECTION]
+    # Anchor on the newest target that is already past: `aggregate_error_docs`
+    # does the same, so a collection holding future-dated rows cannot pull the
+    # cutoff forward and silently truncate the window it reports.
     newest_doc = run_with_mongo_retries(
-        lambda: collection.find_one({}, {"target_timestamp": 1}, sort=[("target_timestamp", -1)]),
+        lambda: collection.find_one(
+            {"target_timestamp": {"$lte": now}},
+            {"target_timestamp": 1},
+            sort=[("target_timestamp", -1)],
+        ),
         label=f"{PREDICTION_ERRORS_COLLECTION} newest read",
     )
     newest = utc_datetime((newest_doc or {}).get("target_timestamp"))
     if newest is None:
         return aggregate_error_docs([], now=now, windows=windows)
-    # ``aggregate_error_docs`` filters future targets and anchors its windows to
-    # the newest *past* target, so the query cutoff must be no later than that;
-    # anchoring to ``min(newest, now)`` keeps it a superset of every window.
-    cutoff = min(newest, now) - timedelta(days=max(windows) if windows else 0)
+    cutoff = newest - timedelta(days=max(windows) if windows else 0)
     documents = run_with_mongo_retries(
         lambda: list(collection.find({"target_timestamp": {"$gt": cutoff}}, ERROR_PROJECTION)),
         label=f"{PREDICTION_ERRORS_COLLECTION} read",

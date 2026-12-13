@@ -104,11 +104,7 @@ class TestScoring:
             _prediction(source=source, horizon=2, predicted=10.0),
         ]
         observations = [
-            _observation(
-                timestamp=source + timedelta(hours=1),
-                temperature=10.0,
-                source="historical_backfill",
-            ),
+            _observation(timestamp=source + timedelta(hours=1), temperature=10.0),
             _observation(timestamp=source + timedelta(hours=2), temperature=12.0),
         ]
         documents, stats = verify.score_predictions(
@@ -118,9 +114,45 @@ class TestScoring:
         by_horizon = {document["horizon_hours"]: document for document in documents}
         assert by_horizon[1]["error"] == pytest.approx(1.0)
         assert by_horizon[2]["error"] == pytest.approx(-2.0)
-        assert by_horizon[1]["observation_source"] == "historical_backfill"
+        assert by_horizon[1]["observation_source"] == "live"
         assert by_horizon[2]["observation_source"] == "live"
         assert stats["scored"] == 2
+
+    @pytest.mark.parametrize("provenance", sorted(verify.BACKFILL_SOURCES))
+    def test_backfilled_target_hour_is_excluded_not_scored(self, provenance):
+        source = NOW - timedelta(hours=2)
+        predictions = [_prediction(source=source, horizon=1, predicted=11.0)]
+        observations = [
+            _observation(timestamp=source, temperature=9.0),
+            _observation(
+                timestamp=source + timedelta(hours=1), temperature=10.0, source=provenance
+            ),
+        ]
+
+        documents, stats = verify.score_predictions(
+            predictions, verify.build_observation_index(observations), now=NOW
+        )
+
+        assert documents == []
+        assert stats["scored"] == 0
+        assert stats["backfilled_observation"] == 1
+        assert stats["missing_observation"] == 0
+
+    def test_backfilled_source_hour_gives_no_persistence_baseline(self):
+        source = NOW - timedelta(hours=2)
+        predictions = [_prediction(source=source, horizon=1, predicted=11.0)]
+        observations = [
+            _observation(timestamp=source, temperature=9.0, source="historical_backfill"),
+            _observation(timestamp=source + timedelta(hours=1), temperature=10.0),
+        ]
+
+        documents, _ = verify.score_predictions(
+            predictions, verify.build_observation_index(observations), now=NOW
+        )
+
+        assert documents[0]["error"] == pytest.approx(1.0)
+        assert documents[0]["persistence_prediction"] is None
+        assert documents[0]["persistence_error"] is None
 
     def test_coverage_reads_the_served_interval(self):
         source = NOW - timedelta(hours=2)
@@ -341,6 +373,33 @@ class TestAggregation:
         assert line.startswith("Horizon 1h — 7d: n=1 MAE=1.00°C")
         assert "vs persistence 2.00°C" in line
         assert "coverage 100.0%" in line
+
+    def test_aggregate_errors_ignores_future_rows_when_anchoring(self, mock_bulk):
+        """A future-dated row must not pull the cutoff forward past real data."""
+        source = NOW - timedelta(hours=2)
+        predictions = [_prediction(source=source, horizon=1, predicted=11.0)]
+        observations = [
+            _observation(timestamp=source, temperature=9.0),
+            _observation(timestamp=source + timedelta(hours=1), temperature=10.0),
+        ]
+        db = _database(predictions, observations)
+        verify.verify_predictions(db, now=NOW)
+        # A row whose target is still in the future, newer than every real one.
+        db[verify.PREDICTION_ERRORS_COLLECTION].insert_one(
+            {
+                "_id": "Madrid_future_1h",
+                "city": "Madrid",
+                "horizon_hours": 1,
+                "target_timestamp": NOW + timedelta(days=3),
+                "error": 99.0,
+            }
+        )
+
+        metrics = verify.aggregate_errors(db, now=NOW)
+
+        window = metrics["horizons"][1]["7d"]
+        assert window["n"] == 1
+        assert window["mae"] == pytest.approx(1.0)
 
     def test_aggregate_errors_reads_the_stored_collection(self, mock_bulk):
         source = NOW - timedelta(hours=2)

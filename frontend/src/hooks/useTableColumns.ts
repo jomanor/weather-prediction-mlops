@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   defaultColumns,
@@ -90,6 +90,27 @@ export function useTableColumns<Row>(
         : { columns: defaultColumns(specs, wide), custom: false },
     )
   }, [wide, specs, state.custom])
+
+  /*
+   * A saved layout stores order, visibility and width — never the cell
+   * factories. When `specs` is rebuilt for another reason (the unit switch
+   * changes every value formatter), the retained columns must pick up the new
+   * spec or the filters keep matching the units they were built for.
+   */
+  const specsRef = useRef(specs)
+  useEffect(() => {
+    if (specsRef.current === specs) return
+    specsRef.current = specs
+    setState((current) => {
+      if (!current.custom) return current
+      const byId = new Map(specs.map((spec) => [spec.id, spec]))
+      const columns = current.columns.flatMap((column) => {
+        const spec = byId.get(column.id)
+        return spec ? [{ ...spec, visible: column.visible, width: column.width }] : []
+      })
+      return { columns, custom: true }
+    })
+  }, [specs])
 
   const key = tableStorageKey(tableId)
   useEffect(() => {

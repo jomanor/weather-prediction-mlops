@@ -584,8 +584,10 @@ function FragmentRow({
       </tr>
       {open ? (
         <tr className="border-b border-line/60 bg-panel-2/40 last:border-0">
+          {/* The leading empty cell above already covers one column, so the
+              detail cell must span one fewer than the full row. */}
           <td />
-          <td colSpan={colSpan} className="px-4 py-3">
+          <td colSpan={Math.max(colSpan - 1, 1)} className="px-4 py-3">
             {detail}
           </td>
         </tr>
