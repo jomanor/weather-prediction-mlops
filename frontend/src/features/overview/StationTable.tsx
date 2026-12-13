@@ -146,7 +146,10 @@ export function StationTable({ rows }: StationTableProps) {
                 <td className="px-2 py-2 sm:px-3">
                   <div className="flex items-center gap-2.5">
                     {Icon ? (
-                      <Icon className={cn('h-4 w-4 shrink-0', toneClass[weather!.tone])} />
+                      <Icon
+                        aria-hidden
+                        className={cn('h-4 w-4 shrink-0', toneClass[weather!.tone])}
+                      />
                     ) : (
                       <span
                         aria-hidden="true"

@@ -86,7 +86,7 @@ export function Segmented<T extends string | number>({
               active ? 'bg-panel-2 font-medium text-fg' : 'text-fg-3 hover:text-fg-2',
             )}
           >
-            {option.label}
+            {option.title ? <span aria-hidden>{option.label}</span> : option.label}
           </button>
         )
       })}
