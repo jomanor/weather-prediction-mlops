@@ -1,7 +1,8 @@
 # Handoff — operational notes for the next session
 
-**Start here.** Batches A, B, C, D, D2, F and **E** are on `main` (E locally, see *Current state*);
-finding 7 (`POST /refresh`) is resolved by deletion (`decaba5`). `docs/audit-2026-10-31.md` is the audit
+**Start here.** Batches A, B, C, D, D2, F and **E** are on `main` and deployed; the Batch-E cutover
+(one `job=all` run, ten models promoted, inference verified on Atlas) is **done** — see *Current
+state*. Finding 7 (`POST /refresh`) is resolved by deletion (`decaba5`). `docs/audit-2026-10-31.md` is the audit
 (20 findings + 12 smaller items, batches A–F, answered owner decisions); `docs/roadmap.md` holds the plan
 and the status checklist. **Batch E dropped Spark**: the three stages are now plain pandas/scikit-learn
 programs in `pipeline/` (`python -m pipeline.features|train|inference`), the `spark/` tree is gone, and
@@ -10,22 +11,27 @@ remains is deployment-side: run the new stack once in Actions on Atlas, record t
 retrain + promote, because **the 10 live production models are still Spark artifacts the new inference
 cannot load**.
 
-## Current state (measured 2026-12-13, Batch E on `main` locally)
+## Current state (measured 2026-12-13, Batch E deployed)
 
 | Surface | State | How it was proved |
 | --- | --- | --- |
-| `main` | Batch E merge commit (pandas pipeline; `spark/` deleted) | `git log --oneline -12` |
+| `main` | `afa5c91` + the docs commit (pandas pipeline; `spark/` deleted) | `git log --oneline -5` |
+| CI on `afa5c91` | **green** (run `49039247747`, 1m45s) | `gh run list --workflow=ci.yml --branch main` |
+| `job=all` on Atlas | **green**, run `49038528425`, **52m32s** end to end (features+summary ≈7 min, train ≈45 min, prune + inference ≈1 min); annotations were the two known `skill_score <= 0` advisories, no failures | `gh run watch 49038528425` |
+| Models | **10 production joblib-v1 models** promoted from that run (temp: ElasticNet ×4 + GBR 24h; rain: RandomForestClassifier ×5); 18 superseded, 17 staging | `model_registry` read |
+| Predictions | **70 rows at the newest source timestamp** (`2026-12-12T23:00Z`) = 14 cities × 5 horizons, written by the new inference; `GET /api/predictions/latest?horizon=6` → `count: 14` | Atlas read + live curl |
+| Netlify | serves `assets/index-95bEqYoZ.js`, identical to a local `npm run build` of this tree | served hash vs `ls frontend/dist/assets` |
 | Pipeline unit tests | `453 passed` in ~3 s | `.venv/bin/python -m pytest tests/unit -q` |
 | Integration tests | `15 passed` against a local `mongo:6` | `MONGO_URI=mongodb://127.0.0.1:27018 .venv/bin/python -m pytest tests/integration -q` |
 | Backend tests | `309 passed` | `cd backend && ../.venv/bin/python -m pytest tests -q` |
 | Frontend | `412 passed` / typecheck clean (labels now "GBT", not "Spark GBT") | `cd frontend && npm test && npm run typecheck` |
 | End-to-end smoke (local `mongo:6`, 2 synthetic cities × 30 days) | `features` 1 440 rows → `train` 31 s / 10 models → `inference` 10 rows; all 10 promoted; `prune_models` kept them; `/api/models` served the new registry docs and `/api/predictions/latest` served the new rows | `python -m pipeline.{features,train,inference}` + `curl` on a local uvicorn |
-| Atlas `weather_db` | **unchanged by Batch E so far**: 14 cities, `model_registry` still holds the Spark-era production models | read-only counts |
+| Atlas `weather_db` | 14 cities; `weather_predictions` 11 543; `model_registry` 45 | read-only counts |
 
-The live production models are **zipped Spark `PipelineModel`s**: the new inference detects
-`artifact_format != "joblib-v1"`, logs a warning naming the model, and skips it. Until the first
-`job=train` + promote under the new stack, the hourly inference run therefore writes **no predictions**
-and says so. That window is the cutover cost, not a bug — plan the train + promote as one operator step.
+The cutover rule, for the next time an artifact format changes: inference detects
+`artifact_format != "joblib-v1"`, logs a warning naming the model, and skips it, so **a train + promote
+is one operator step**, not two: until the promote lands, the hourly inference run writes no
+predictions and says so.
 
 ## P0 — FIXED: ingest retries a transient provider stall once
 
@@ -42,12 +48,10 @@ failure still exits 1; `HTTPError`/parse errors are not retried.
 
 ## Next session work list, in order
 
-1. **Cut over on Atlas (required).** Dispatch `gh workflow run ml-pipeline.yml --ref <branch> -f job=all`
-   on the Batch-E branch, read the wall time from the job summary and record it here, confirm
-   `/api/models` shape is unchanged apart from the extra `artifact_format` field, then promote the 10
-   new models (`scripts/promote_model.py --model-name {temp,rain}_prediction_{h}h --horizon h` for
-   h ∈ 1,3,6,12,24) and re-run `job=inference` once. Only then is the deployed pipeline back to writing
-   predictions.
+1. **Cutover — done 2026-12-13.** `job=all` (run `49038528425`, 52m32s) trained 10 models, all 10 were
+   promoted (`scripts/promote_model.py --model-name {temp,rain}_prediction_{h}h --horizon h`), and a
+   `job=inference` run (run `49043547036`, ~1 min) wrote 70 fresh predictions. `/api/models` gained only
+   `artifact_format`; every other field and the response shape are unchanged.
 2. **Batch F follow-through** — Netlify/Render are live on the pre-Batch-E code; the push that carries
    Batch E republishes both. Verify with the hash recipe and `/openapi.json`, not the dashboards.
 3. **Nothing else is queued.** `docs/roadmap.md` *Accepted follow-ups* still carries L1 (15-min ingest,
