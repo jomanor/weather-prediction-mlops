@@ -119,6 +119,7 @@ output; every item below has its before/after.
 | Chart hint on touch | "Rueda para zoom · doble clic" shown on phones | `useCoarsePointer` reads `(pointer: coarse)`; touch gets "Pellizca para zoom · usa Restablecer" (2 tests) |
 | Icon-only radios | the theme toggle's three buttons had only a `title`, so screen readers announced "radio" with no name; decorative weather icons were exposed | `aria-label={option.title}` on the radio, `aria-hidden` on the decorative SVGs; live sweep of every route: 0 nameless buttons, all radios named |
 | Free-tier cold start | the first request after Render's sleep can take ~30 s and looked like a hung page | `LoadingBlock` adds one line after 6 s (warm p95 is < 2 s) |
+| Quality meter | `/sistema?tab=calidad` printed **"Cobertura nacional 118,9 %"**: live ingest writes at :45 and the backfill at :00, both inside one hour, and `observed_hours` counted documents (60 in a 48 h window) | `weather_repo._city_quality` buckets by hour (the newest sample inside the hour wins, which is also the dedupe) and keeps the real latest timestamp for `age_hours`; live payload is 168/168 per city after the Render deploy |
 
 ## Traps that cost time (append-only)
 
