@@ -534,6 +534,42 @@ async def test_current_weather_for_city_data_age_header(client, weather_repo):
     assert weather_repo.calls.count("latest_for_city") == 1
 
 
+async def test_series_conditional_get_revalidates_from_the_cached_payload(client, weather_repo):
+    url = "/api/weather/series"
+    params = {"cities": "Madrid,Barcelona", "hours": 24}
+    first = await client.get(url, params=params)
+    second = await client.get(url, params=params)
+
+    assert first.status_code == second.status_code == 200
+    assert first.content == second.content
+    etag = first.headers["etag"]
+
+    revalidated = await client.get(url, params=params, headers={"If-None-Match": etag})
+    assert revalidated.status_code == 304
+    assert revalidated.content == b""
+    assert revalidated.headers["etag"] == etag
+    assert weather_repo.calls.count("find_many_in_range") == 1
+
+
+async def test_history_predictions_and_geo_answer_304_with_no_body(
+    client, weather_repo, prediction_repo
+):
+    for url in (
+        "/api/weather/history/Madrid?hours=24",
+        "/api/predictions/Madrid",
+        "/api/geo/search?q=Valencia",
+    ):
+        first = await client.get(url)
+        assert first.status_code == 200, url
+        etag = first.headers["etag"]
+
+        second = await client.get(url, headers={"If-None-Match": etag})
+        assert second.status_code == 304, url
+        assert second.content == b"", url
+        assert second.headers["etag"] == etag
+        assert second.headers["cache-control"].startswith("public, max-age=")
+
+
 # ---------------------------------------------------------------------------
 # L4 - bulk series and the station map
 # ---------------------------------------------------------------------------

@@ -283,6 +283,35 @@ async def test_find_many_in_range_applies_in_and_range_filters():
     ]
 
 
+async def test_find_many_matches_per_city_reads_for_two_cities():
+    """The collapsed ``$in`` read is byte-identical to one read per city."""
+    docs = [
+        {
+            "city": city,
+            "timestamp": OBSERVED_AT - timedelta(hours=hour),
+            "data": {"main": {"temp": temp}},
+        }
+        for city, temps in (("Madrid", (20.0, 21.0, 22.0)), ("Barcelona", (18.0, 19.0, 20.0)))
+        for hour, temp in enumerate(temps)
+    ]
+    current = FakeMongoCollection(docs)
+    repo = WeatherRepository(FakeMongoDb(current, FakeMongoCollection()))
+    start = OBSERVED_AT - timedelta(hours=3)
+
+    bulk = await repo.find_many_in_range(["Madrid", "Barcelona"], start, OBSERVED_AT)
+
+    per_city = []
+    for city in ("Madrid", "Barcelona"):
+        per_city.extend(await repo.find_range(city, start, OBSERVED_AT, newest_first=False))
+    per_city.sort(key=lambda point: (point.city, point.observed_at))
+
+    assert [point.model_dump(mode="json") for point in bulk] == [
+        point.model_dump(mode="json") for point in per_city
+    ]
+    # One query over both cities, not one per city.
+    assert current.find_calls[0][0]["city"] == {"$in": ["Madrid", "Barcelona"]}
+
+
 async def test_raw_only_data_keeps_its_coordinates_under_projection():
     raw = FakeMongoCollection(
         [

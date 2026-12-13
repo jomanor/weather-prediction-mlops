@@ -4,7 +4,8 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
-from app.core.cache import TTLCache, cached, get_cache
+from app.core.cache import TTLCache, cached_value, get_cache
+from app.core.http_cache import conditional_json
 from app.core.thresholds import PREDICTION_STALE_AFTER_HOURS
 from app.repositories.prediction_repo import PredictionRepository, get_prediction_repo
 from app.schemas.predictions import LatestPredictionsResponse, Prediction, freshness_fields
@@ -40,11 +41,10 @@ def _latest_key(horizon: int | None) -> str:
 @router.get("/latest", response_model=LatestPredictionsResponse)
 async def latest_predictions(
     request: Request,
-    response: Response,
     horizon: int | None = HORIZON_QUERY,
     repo: PredictionRepository = Depends(get_prediction_repo),
     cache: TTLCache = Depends(get_cache),
-) -> LatestPredictionsResponse | Response:
+) -> Response:
     async def load() -> LatestPredictionsResponse:
         # Omitted -> one row per (city, horizon); provided -> one row per city.
         predictions = await repo.latest_per_city(horizon=horizon)
@@ -55,16 +55,20 @@ async def latest_predictions(
             predictions=_with_freshness(predictions),
         )
 
-    return await cached(request, response, cache, _latest_key(horizon), LATEST_TTL_SECONDS, load)
+    payload = await cached_value(request, cache, _latest_key(horizon), LATEST_TTL_SECONDS, load)
+    return conditional_json(
+        request, payload, max_age=LATEST_TTL_SECONDS, stale_while_revalidate=True
+    )
 
 
 @router.get("/{city}", response_model=list[Prediction])
 async def predictions_for_city(
     city: str,
+    request: Request,
     limit: int = Query(default=48, ge=1, le=500, description="Maximum number of records"),
     horizon: int | None = HORIZON_QUERY,
     repo: PredictionRepository = Depends(get_prediction_repo),
-) -> list[Prediction]:
+) -> Response:
     predictions = await repo.for_city(city, limit=limit, horizon=horizon)
     if not predictions:
         raise HTTPException(
@@ -73,4 +77,4 @@ async def predictions_for_city(
         )
     # ``for_city`` returns newest-first so ``limit`` keeps the latest window;
     # serve chronological order because charts read oldest to newest.
-    return _with_freshness(list(reversed(predictions)))
+    return conditional_json(request, _with_freshness(list(reversed(predictions))))

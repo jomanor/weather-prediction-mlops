@@ -78,20 +78,32 @@ def if_none_match(request: Request, etag: str) -> bool:
     return False
 
 
-def conditional_json(request: Request, payload: Any, *, max_age: int = 0) -> Response:
+def conditional_json(
+    request: Request,
+    payload: Any,
+    *,
+    max_age: int = 0,
+    stale_while_revalidate: bool = False,
+) -> Response:
     """Return ``304`` when the request's validator matches, else a ``200`` body.
 
     The body is serialised once, before the ETag comparison, so a 200 and a 304
     are derived from the same bytes. The response is built by hand instead of
     letting FastAPI re-encode the value: that keeps the hashed bytes and the sent
     bytes identical and avoids a second serialisation on every request.
+
+    ``stale_while_revalidate`` preserves the directive the TTL-cache routes used
+    to emit through :func:`app.core.cache.cache_headers`; without it the
+    validator is revalidated ``must-revalidate``.
     """
     body = serialize_payload(payload)
     etag = f'"{hashlib.sha256(body).hexdigest()[:ETAG_HEX_LENGTH]}"'
-    headers = {
-        "ETag": etag,
-        "Cache-Control": f"public, max-age={max_age}, must-revalidate",
-    }
+    cache_control = (
+        f"public, max-age={max_age}, stale-while-revalidate={max_age}"
+        if stale_while_revalidate
+        else f"public, max-age={max_age}, must-revalidate"
+    )
+    headers = {"ETag": etag, "Cache-Control": cache_control}
     if if_none_match(request, etag):
         return Response(status_code=304, headers=headers)
     return Response(content=body, media_type="application/json", headers=headers)
