@@ -71,8 +71,19 @@ local `mongo:6` copy of the shape (14 cities × 90 days):
 | Backfill recent history | 7m36s | bounded retries | 7 of 28 requests timed out at 60 s each. `scripts/provider_http.py` now owns one policy for ingest + backfill: 2 attempts, transport errors only, 30 s (45 s for a historical chunk) |
 | First-load JS | ~240 kB gzip (charts preloaded on every page) | ~134 kB gzip | `manualChunks` named `recharts`, which made Vite emit a `modulepreload` from `index.html` for a library only lazy chart routes use; the map got its own stable `maplibre` chunk (277 kB gzip, still lazy) and is warmed in `requestIdleCallback` so the panel no longer waits for its download after `/map/stations` |
 
-Re-measurement after this tranche: run `gh workflow run ml-pipeline.yml --ref main -f job=all` and copy
-the step timestamps from `gh api repos/.../actions/jobs/<job_id> -q '.steps[]|"..."'`.
+**Measured in CI, run `49054268330`** (`job=all`, the first run after the tranche): total **21m36s**,
+down from **52m32s**.
+
+| Step | Before | This run |
+| --- | --- | --- |
+| Install + ingest | 26 s | 25 s |
+| Backfill | 7m36s | **1m00s** (parallel rounds, retries, circuit breaker) |
+| Feature engineering | 7m14s | 7m22s — **still a full rebuild**: with a 36 h rewrite window every cycle escalated ("Late raw write for Malaga before the window") because the preceding `backfill --days 2` writes 48 h of raw rows. The window is now **72 h** and a unit test pins `INCREMENTAL_REWRITE_HOURS >= 48`, so the next scheduled run takes the incremental path (~500-1 000 rows) |
+| Train | 36m45s | **12m02s**, and the forest was 138 s of each horizon's ~2m20s; `max_features="sqrt"` (sklearn's classifier default; a regression forest otherwise scans all 60 features per split) took the local 5-horizon train from 3m21s to **1m14s** |
+| Prune + summaries + inference | 45 s | 49 s |
+
+`job=all` is expected around 7-8 minutes after the two fixes above; the step timestamps above are the
+canonical recipe (`gh api repos/.../actions/jobs/<job_id> -q '.steps[]|"..."'`).
 
 ## Traps that cost time (append-only)
 
