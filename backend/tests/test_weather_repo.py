@@ -427,6 +427,31 @@ async def test_quality_report_dedupes_duplicate_timestamps():
     assert madrid.max_gap_hours == 2.0  # not collapsed to 0 by the duplicate
 
 
+async def test_quality_report_counts_hours_not_sub_hourly_rows():
+    """Live ingest (04:45) and the backfill (04:00) are both the 04:00 hour.
+
+    Counting rows made ``observed_hours`` exceed ``expected_hours`` and the
+    dashboard printed a 118.9 % national coverage (production, 2026-12-13).
+    """
+    features = FakeMongoCollection(
+        [
+            _feature("Madrid", 0, 20.0),
+            _feature("Madrid", 0.25, 21.0),  # same hour, 15 minutes later
+            _feature("Madrid", 1, 22.0),
+        ]
+    )
+    repo = WeatherRepository(FakeMongoDb(weather_features=features))
+
+    report = {city.city: city for city in await repo.quality_report(days=1, now=OBSERVED_AT)}
+    madrid = report["Madrid"]
+
+    assert madrid.observed_hours == 2  # two hours, not three rows
+    assert madrid.completeness <= 1.0
+    # The age uses the real latest sample, not the truncated hour.
+    assert madrid.age_hours == 0.0
+    assert madrid.last_observed_at == OBSERVED_AT
+
+
 async def test_quality_report_city_with_zero_features_is_bad():
     # ``weather_features`` only ever has Madrid; every other station in the
     # canonical registry has vanished entirely and must be reported, not dropped.

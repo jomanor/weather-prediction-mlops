@@ -370,15 +370,21 @@ class WeatherRepository:
             {"city": city, "timestamp": {"$gte": start, "$lte": now}},
             {"city": 1, "timestamp": 1, "temperature": 1},
         ).sort([("city", 1), ("timestamp", 1)])
-        # Deduplicate by hour before counting: a duplicate (city, timestamp)
-        # document must not inflate ``observed_hours``/completeness or collapse
-        # ``max_gap_hours`` to 0. Upstream dedupes, but a regression here would
-        # otherwise be reported as healthier data than actually exists.
+        # Count *hours*, not documents. Live ingest and the hourly backfill write
+        # at different minutes (04:45 and 04:00 are both "the 04:00 hour"), so
+        # counting rows made ``observed_hours`` exceed ``expected_hours`` and the
+        # dashboard printed a 118.9 % national coverage (2026-12-13). The hour is
+        # the unit: the newest sample inside it wins, which also keeps a
+        # duplicate document from inflating the count or collapsing the gap.
         by_hour: dict[datetime, Any] = {}
+        latest_at: datetime | None = None
         async for doc in cursor:
             timestamp = as_utc(doc.get("timestamp"))
-            if timestamp is not None:
-                by_hour[timestamp] = doc.get("temperature")
+            if timestamp is None:
+                continue
+            if latest_at is None or timestamp > latest_at:
+                latest_at = timestamp
+            by_hour[timestamp.replace(minute=0, second=0, microsecond=0)] = doc.get("temperature")
         rows = sorted(by_hour.items())
 
         expected_hours = days * 24
@@ -390,7 +396,7 @@ class WeatherRepository:
         ]
         nulls = sum(1 for _, temperature in rows if to_float(temperature) is None)
         null_rate = (nulls / observed_hours) if observed_hours else None
-        last_observed_at = rows[-1][0] if rows else None
+        last_observed_at = latest_at
         if last_observed_at is None:
             # No rows inside the window: fall back to the city's all-time latest
             # feature row so a station that went silent reports a large (honest)
