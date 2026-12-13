@@ -327,9 +327,11 @@ function FragmentRow({
             onClick={onToggle}
             aria-expanded={open}
             aria-label={open ? 'Ocultar detalles' : 'Mostrar detalles'}
-            className="flex h-5 w-5 items-center justify-center rounded border border-line text-fg-3 hover:border-line-strong hover:text-fg"
+            /* 32 px on a phone (WCAG 2.2 target size is 24, thumbs want 44); the
+               desktop table keeps its 20 px box so 75 rows still fit. */
+            className="flex h-8 w-8 items-center justify-center rounded border border-line text-fg-3 hover:border-line-strong hover:text-fg md:h-5 md:w-5"
           >
-            {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+            {open ? <ChevronDown className="h-3.5 w-3.5 md:h-3 md:w-3" /> : <ChevronRight className="h-3.5 w-3.5 md:h-3 md:w-3" />}
           </button>
         </td>
         {summary}

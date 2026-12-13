@@ -509,3 +509,17 @@
   background: var(--panel);
 }
 
+
+/* Netlify injects its badge as a fixed 202x64 iframe at the bottom-right of
+   every page. On a phone that rectangle sits exactly on top of the bottom
+   navigation and makes the last item untappable. It cannot be removed from
+   code (site setting), so lift it above the nav instead; desktop keeps the
+   host's placement. */
+@media (max-width: 767px) {
+  #nl-badge-frame {
+    bottom: calc(var(--nav-h) + var(--safe-bottom) + 0.25rem) !important;
+    right: 0.5rem !important;
+    height: 2.5rem !important;
+    width: 8rem !important;
+  }
+}

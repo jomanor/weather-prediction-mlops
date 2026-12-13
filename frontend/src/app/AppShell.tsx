@@ -65,16 +65,20 @@ export function AppShell() {
         </div>
       </header>
 
-      {/* Same offset as the bottom nav (see `--nav-h`), so the last row of a page
-          is never hidden behind the fixed nav on a phone. */}
-      <main className="min-w-0 flex-1 pb-[calc(var(--nav-h)+var(--safe-bottom)+0.5rem)] md:pb-0">
+      <main className="min-w-0 flex-1">
         <Outlet />
       </main>
 
-      <footer className="border-t border-line px-4 py-2.5 text-[11px] text-fg-3">
+      {/* The nav offset lives on the footer, not on `main`: the footer is the
+          last block, so padding here is what keeps its text above the fixed
+          nav. On `main` it only widened the gap before the footer and left the
+          footer itself underneath the nav. */}
+      <footer className="border-t border-line px-4 pt-2.5 pb-[calc(var(--nav-h)+var(--safe-bottom)+0.5rem)] text-[11px] text-fg-3 md:pb-2.5">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-1">
           <span>Datos: Open-Meteo · AEMET OpenData · Radar: RainViewer · Relieve: AWS Terrain</span>
-          <span className="nums">meteoml · {new Date().getFullYear()}</span>
+          <span className="nums">
+            meteoml · {new Date().getFullYear()} · {__BUILD__}
+          </span>
         </div>
       </footer>
 

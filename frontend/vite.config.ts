@@ -7,6 +7,11 @@ import { defineConfig } from 'vitest/config'
 // Dev and preview both forward /api so the app keeps the relative base URL it
 // uses in production. `vite preview` runs the production bundle, which is the
 // only way to check a build without spending a Netlify deploy.
+// The deployed commit, stamped into the footer. Netlify exports COMMIT_REF for
+// the build; anything else (dev, preview) shows `dev`. It is the fastest way to
+// tell a stale cached bundle from a deploy that never happened.
+const BUILD = (process.env.COMMIT_REF ?? '').slice(0, 7) || 'dev'
+
 const API_PROXY = {
   '/api': {
     target: process.env.VITE_API_PROXY ?? 'http://localhost:8000',
@@ -16,6 +21,7 @@ const API_PROXY = {
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  define: { __BUILD__: JSON.stringify(BUILD) },
   resolve: {
     alias: { '@': path.resolve(import.meta.dirname, 'src') },
   },

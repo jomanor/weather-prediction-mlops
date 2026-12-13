@@ -88,7 +88,9 @@ export function StationTable({ rows }: StationTableProps) {
         type="button"
         onClick={() => toggleSort(key)}
         className={cn(
-          'inline-flex items-center gap-1 rounded-[2px] font-normal hover:text-fg',
+          /* 24 px tall on a phone is the WCAG 2.2 target-size floor; the
+             header cell keeps its own 8 px padding, so only the hit area grows. */
+          'inline-flex min-h-6 items-center gap-1 rounded-[2px] font-normal hover:text-fg',
           active ? 'text-fg-2' : 'text-fg-3',
         )}
       >
