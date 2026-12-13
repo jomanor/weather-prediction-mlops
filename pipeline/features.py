@@ -187,8 +187,12 @@ WRITE_BATCH_SIZE = 500
 #: full rebuild whenever that cannot be proven safe:
 #:
 #: - rows since the previous run minus this slack are rewritten, so the forward
-#:   targets of the newest rows (null until the future arrives) are filled in;
-INCREMENTAL_REWRITE_HOURS = 36
+#:   targets of the newest rows (null until the future arrive) are filled in.
+#:   Three days, not one: every pipeline cycle runs ``backfill_historical_data.py
+#:   --days 2 --recent 2`` first, which writes 48 h of raw rows, and a smaller
+#:   window made the late-write guard below escalate to a full rebuild on every
+#:   run (measured in CI: 7m22s, the full-rebuild time);
+INCREMENTAL_REWRITE_HOURS = 72
 #: - history read before the first written row: the longest time window is 24 h
 #:   and the longest row lag is 12 observations, so a week keeps both correct
 #:   even at the throttled ~6 h observation cadence;

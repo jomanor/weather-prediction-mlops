@@ -768,6 +768,16 @@ def _timestamp(day: int, hour: int = 0) -> datetime:
     return datetime(2026, 1, day, hour)
 
 
+def test_rewrite_window_covers_the_pipeline_backfill_horizon():
+    """``ml-pipeline.yml`` runs ``backfill --days 2`` before the rebuild.
+
+    Those rows are written *now* with timestamps up to 48 h old; a rewrite
+    window shorter than that trips the late-write guard and every scheduled run
+    silently becomes a full rebuild (measured in CI: 7m22s, 65 748 rows written).
+    """
+    assert features.INCREMENTAL_REWRITE_HOURS >= 48
+
+
 class TestRebuildWindow:
     def test_full_rebuild_when_a_city_has_no_stored_features(self):
         raw = FakeTimeline([{"city": "Madrid", "timestamp": _timestamp(10)}])

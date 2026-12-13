@@ -60,10 +60,16 @@ ML_CONFIG = {
         "max_iter": [200],
         "learning_rate": [0.1],
     },
+    #: ``max_features="sqrt"``: a regression forest considers every feature at
+    #: every split by default, which made it 138 s of the 12-minute train at
+    #: ~45k rows x 60 features. sqrt(60) ~ 8 features per split keeps the family
+    #: (the grid still ranks it against the other candidates) and cuts the fit
+    #: several-fold. It is also sklearn's default for a classifier forest.
     "random_forest": {
         "n_estimators": [40, 80],
         "max_depth": [5, 8],
         "min_samples_leaf": [1],
+        "max_features": ["sqrt"],
     },
     "linear": {"alpha": [0.01, 0.1], "l1_ratio": [0.0, 0.5, 1.0]},
     #: Speculative fit-time guard only: rows are never sampled silently.

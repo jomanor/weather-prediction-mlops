@@ -644,8 +644,8 @@ def _select_candidate(
         search.fit(X_fit, y_fit)
 
         # ``neg_*`` scorers report the negated loss; display the loss itself.
-        val_score = -float(search.best_score_) if scoring.startswith("neg_") else float(
-            search.best_score_
+        val_score = (
+            -float(search.best_score_) if scoring.startswith("neg_") else float(search.best_score_)
         )
         print(f"\n{name} Validation {score_name}: {val_score:.4f}")
         is_better = val_score > best_score if higher_is_better else val_score < best_score
@@ -798,9 +798,7 @@ def train_temperature_prediction_model(df, train_df, val_df, test_df, horizon=1)
     print(f"\nTest MAE : {test_mae:.4f}")
     print(f"\nTest R²  : {test_r2:.4f}")
 
-    important_features = _feature_importance(
-        model, feature_cols, test_scored[feature_cols], y_test
-    )
+    important_features = _feature_importance(model, feature_cols, test_scored[feature_cols], y_test)
     if important_features:
         print("\nTop 15 Important Features:")
         for feature, importance in important_features:
@@ -870,9 +868,7 @@ def train_rain_prediction_model(df, train_df, val_df, test_df, horizon=1):
     print("\nConfusion matrix:")
     print(test_scored.groupby([target_col, "prediction"]).size().to_string())
 
-    important_features = _feature_importance(
-        model, feature_cols, test_scored[feature_cols], y_test
-    )
+    important_features = _feature_importance(model, feature_cols, test_scored[feature_cols], y_test)
 
     # --- honest metrics on the temporal test split (all on ``test_scored``) ---
     brier = _brier_score(test_scored, probability, target_col)
