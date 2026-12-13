@@ -102,6 +102,7 @@ export function StationPage() {
       <PageHeader
         title={city || 'Selecciona una estación'}
         description="Condiciones observadas, evolución reciente y última predicción del modelo para la estación seleccionada."
+        className="py-3"
         actions={
           <>
             <label className="sr-only" htmlFor="station-select">
@@ -124,12 +125,6 @@ export function StationPage() {
               onChange={(value) => setState({ hours: value })}
               options={RANGES}
               label="Rango"
-            />
-            <Segmented
-              value={horizon}
-              onChange={(value) => setState({ horizon: value })}
-              options={HORIZON_OPTIONS}
-              label="Horizonte de predicción"
             />
             {city ? <ClimateViewsDialog city={city} /> : null}
           </>
@@ -185,10 +180,11 @@ export function StationPage() {
           </div>
 
           <div className="grid items-start gap-5 px-4 sm:px-6 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
-            <Panel flush className="order-2 xl:order-1">
+            {/* Chart first at every width: below the hero it is the page's
+                centre, and on a phone its top edge is above the fold. */}
+            <Panel flush>
               <PanelHeader
                 title="Evolución observada"
-                subtitle={`Últimas ${hours} horas · modelo a +${horizon} h`}
                 actions={
                   <Segmented
                     value={variable}
@@ -216,13 +212,24 @@ export function StationPage() {
               </div>
             </Panel>
 
-            <div className="order-1 xl:order-2">
+            <div>
               {predictions.isLoading ? (
                 <Panel>
                   <LoadingBlock />
                 </Panel>
               ) : (
-                <LatestPrediction predictions={predictions.data ?? []} horizon={horizon} />
+                <LatestPrediction
+                  predictions={predictions.data ?? []}
+                  horizon={horizon}
+                  horizonControl={
+                    <Segmented
+                      value={horizon}
+                      onChange={(value) => setState({ horizon: value })}
+                      options={HORIZON_OPTIONS}
+                      label="Horizonte de predicción"
+                    />
+                  }
+                />
               )}
             </div>
           </div>

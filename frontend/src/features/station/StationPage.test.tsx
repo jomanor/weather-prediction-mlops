@@ -184,6 +184,16 @@ describe('StationPage content', () => {
     expect(screen.getByText('Predicción')).toBeInTheDocument()
     expect(screen.getByText('Intervalo')).toBeInTheDocument()
     expect(screen.getByText('Nivel')).toBeInTheDocument()
+
+    /* The +h selector lives with the numbers it changes, not in the page
+       header; the card repeats neither the chip's horizon nor the range. */
+    const card = screen.getByRole('heading', { level: 2, name: 'Predicción' }).closest('section')
+    expect(card).not.toBeNull()
+    expect(within(card as HTMLElement).getByRole('radio', { name: '+1 h' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
+    expect(screen.queryByText('Últimas 48 horas · modelo a +1 h')).not.toBeInTheDocument()
   })
 
   it('drops the derived-quantities panel', () => {

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CurrentWeather } from '@/api/schemas'
@@ -86,6 +86,21 @@ describe('CurrentConditions weather descriptor', () => {
  * cannot come back as "just a small indicator", and it pins that the mount
  * renders no animation of its own (nothing to gate on `prefers-reduced-motion`).
  */
+describe('CurrentConditions density', () => {
+  it('keeps the secondary metrics behind a native disclosure', () => {
+    renderConditions()
+    const summary = screen.getByText('Más datos')
+    const details = summary.closest('details')
+    expect(details).not.toBeNull()
+    expect(details?.hasAttribute('open')).toBe(false)
+    /* The metrics stay in the DOM (no duplicated copy elsewhere) and open
+       with the native summary, which is keyboard-reachable without JS. */
+    expect(within(details as HTMLElement).getByText('Presión')).toBeInTheDocument()
+    expect(within(details as HTMLElement).getByText('Precipitación')).toBeInTheDocument()
+    expect(within(details as HTMLElement).getByText('Nubosidad')).toBeInTheDocument()
+  })
+})
+
 describe('CurrentConditions freshness is one line of text', () => {
   it('reports the observation age as text and renders no status dot', () => {
     const { container } = renderConditions()
