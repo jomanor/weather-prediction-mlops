@@ -10,13 +10,19 @@ import type { FeatureManifest } from '@/app/nav'
  * is no longer a tab: it lives in `ClimateViewsDialog` on the station page, so
  * `/analytics` redirects there.
  */
-const SystemPage = lazy(() =>
-  import('@/features/system/SystemPage').then((module) => ({ default: module.SystemPage })),
-)
+const load = () =>
+  import('@/features/system/SystemPage').then((module) => ({ default: module.SystemPage }))
+const SystemPage = lazy(load)
 
 export const systemFeature: FeatureManifest = {
   id: 'system',
-  navItem: { to: '/sistema', label: 'Sistema', icon: Boxes, order: 30 },
+  navItem: {
+    load,
+    to: '/sistema',
+    label: 'Sistema',
+    icon: Boxes,
+    order: 30,
+  },
   routes: [{ path: 'sistema', component: SystemPage }],
   redirects: [
     { path: 'benchmark', to: '/sistema?tab=benchmark' },

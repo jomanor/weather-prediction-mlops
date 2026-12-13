@@ -3,12 +3,18 @@ import { lazy } from 'react'
 
 import type { FeatureManifest } from '@/app/nav'
 
-const StationPage = lazy(() =>
-  import('@/features/station/StationPage').then((module) => ({ default: module.StationPage })),
-)
+const load = () =>
+  import('@/features/station/StationPage').then((module) => ({ default: module.StationPage }))
+const StationPage = lazy(load)
 
 export const stationFeature: FeatureManifest = {
   id: 'station',
-  navItem: { to: '/stations', label: 'Estación', icon: Thermometer, order: 20 },
+  navItem: {
+    load,
+    to: '/stations',
+    label: 'Estación',
+    icon: Thermometer,
+    order: 20,
+  },
   routes: [{ path: 'stations', component: StationPage }],
 }

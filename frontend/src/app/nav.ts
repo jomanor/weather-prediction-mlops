@@ -16,6 +16,12 @@ export interface NavItem {
   icon?: LucideIcon
   /** Lower sorts first; ties break on `to`. */
   order?: number
+  /**
+   * Warm this surface's route chunk (and everything the page statically
+   * imports: recharts, maplibre) on hover/focus. The page modules stay
+   * `React.lazy`; this only moves the download off the click.
+   */
+  load?: () => Promise<unknown>
 }
 
 export interface FeatureRoute {

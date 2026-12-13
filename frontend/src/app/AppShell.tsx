@@ -30,6 +30,9 @@ export function AppShell() {
                 key={item.to}
                 to={item.to}
                 end={item.to === '/'}
+                /* Warm the page's chunk before the click; see `NavItem.load`. */
+                onPointerEnter={() => void item.load?.()}
+                onFocus={() => void item.load?.()}
                 className={({ isActive }) =>
                   cn(
                     'flex h-full items-center border-b-2 px-3 text-[13px] transition-colors',
@@ -94,6 +97,8 @@ export function AppShell() {
               key={item.to}
               to={item.to}
               end={item.to === '/'}
+              onPointerDown={() => void item.load?.()}
+              onFocus={() => void item.load?.()}
               className={({ isActive }) =>
                 cn(
                   'flex flex-col items-center justify-center gap-1 text-[10px]',
