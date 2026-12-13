@@ -19,6 +19,7 @@ import { buildHistoryChartData, type HistoryChartRow } from '@/components/charts
 import { ChartTooltip, type TooltipEntry } from '@/components/charts/ChartTooltip'
 import { SeriesLegend, type LegendItem } from '@/components/charts/SeriesLegend'
 import { useChartZoom } from '@/components/charts/useChartZoom'
+import { useCoarsePointer } from '@/hooks/useCoarsePointer'
 import { usePreferences } from '@/app/preferences'
 import { useChartSync, type TimeDomain } from '@/hooks/useChartSync'
 import { Button } from '@/components/ui/Button'
@@ -122,6 +123,7 @@ export function HistoryChart({
 }: HistoryChartProps) {
   const { units } = usePreferences()
   const { domain, resetToken, setDomain } = useChartSync()
+  const coarse = useCoarsePointer()
 
   const {
     rows: data,
@@ -318,7 +320,9 @@ export function HistoryChart({
           </Button>
         </div>
         <p className="text-label text-fg-3">
-          Rueda para zoom · arrastra para mover · doble clic para restablecer
+          {coarse
+            ? 'Pellizca para zoom · arrastra para mover · usa Restablecer'
+            : 'Rueda para zoom · arrastra para mover · doble clic para restablecer'}
         </p>
       </div>
 
