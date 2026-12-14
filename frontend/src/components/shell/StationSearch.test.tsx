@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
@@ -49,6 +49,69 @@ describe('StationSearch', () => {
     expect(input).toHaveFocus()
 
     textarea.remove()
+  })
+
+  it('shows the shortcut hint until the field has text', async () => {
+    const { container } = renderSearch()
+    const input = screen.getByRole('combobox', { name: 'Buscar estación' })
+
+    expect([...container.querySelectorAll('kbd')].map((node) => node.textContent)).toEqual([
+      '/',
+      expect.stringMatching(/^(Ctrl K|⌘K)$/),
+    ])
+
+    await userEvent.type(input, 'Ma')
+
+    /* One trailing slot: the hint gives way to the clear button. */
+    expect(container.querySelectorAll('kbd')).toHaveLength(0)
+    expect(screen.getByRole('button', { name: 'Limpiar búsqueda' })).toBeInTheDocument()
+  })
+
+  it('announces the result count while the listbox is open', async () => {
+    renderSearch()
+    const input = screen.getByRole('combobox', { name: 'Buscar estación' })
+
+    await userEvent.click(input)
+    expect(screen.getByText('2 estaciones')).toBeInTheDocument()
+
+    await userEvent.type(input, 'Ma')
+    expect(screen.getByText('1 estación')).toBeInTheDocument()
+
+    await userEvent.type(input, 'dridx')
+    expect(screen.getByText('Sin coincidencias')).toBeInTheDocument()
+  })
+
+  it('closes on Escape and returns focus to the field', async () => {
+    renderSearch()
+    const input = screen.getByRole('combobox', { name: 'Buscar estación' })
+    await userEvent.click(input)
+    expect(screen.getByRole('listbox')).toBeInTheDocument()
+
+    /* Focus may have travelled into the options with Tab. */
+    const option = screen.getByRole('button', { name: 'Madrid' })
+    option.focus()
+    fireEvent.keyDown(option, { key: 'Escape' })
+
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    expect(input).toHaveFocus()
+  })
+
+  it('moves the active option with the arrow keys without animating it', async () => {
+    renderSearch()
+    const input = screen.getByRole('combobox', { name: 'Buscar estación' })
+    await userEvent.click(input)
+
+    expect(input).toHaveAttribute('aria-activedescendant', 'station-search-option-0')
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+
+    expect(input).toHaveAttribute('aria-activedescendant', 'station-search-option-1')
+    const active = screen.getByRole('option', { selected: true })
+    expect(active).toHaveTextContent('Sevilla')
+    /* A keyboard highlight swap is instant: no transition on the option. */
+    expect(within(active).getByRole('button').className).not.toMatch(
+      /transition|duration-|ease-|animate/,
+    )
   })
 
   it('is the single search for ⌘K / Ctrl-K, from any focus position', () => {
