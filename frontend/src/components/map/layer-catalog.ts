@@ -331,11 +331,12 @@ export function serializeLayers(prefs: readonly LayerPref[]): string {
 
 /**
  * Move one overlay so it sits immediately above `beforeId` in the control's
- * top→bottom view; `beforeId === null` puts it below every visible overlay.
+ * top→bottom view. `beforeId === null` puts it below every visible overlay.
  *
- * The stored array stays bottom→top, so "above the target row" is the target's
- * index plus one. Hidden entries never reorder among themselves: only the
- * dragged entry changes slot, which is invisible until that layer is shown.
+ * The array stays bottom→top, so "above the target row" is the target's index
+ * plus one. Hidden entries are never reordered among themselves; only the
+ * dragged entry changes slots, which is invisible until the layer is shown
+ * again.
  */
 export function reorderLayerPref(
   prefs: readonly LayerPref[],

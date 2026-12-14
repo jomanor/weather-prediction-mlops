@@ -389,11 +389,25 @@ export function WindFieldCanvas({
        `move` event was the cost that made panning stutter. One static frame per
        animation frame keeps the field attached without the pile-up. */
     let moveFrame = 0
+    let lastMoveDraw = 0
     const onMove = () => {
       if (moveFrame) return
-      moveFrame = requestAnimationFrame(() => {
+      moveFrame = requestAnimationFrame((time) => {
         moveFrame = 0
         if (disposed || !moving) return
+        /* Same 24 fps budget as the advecting loop: a static frame is still
+           1 000 x 18 samples + projections, and the camera gesture is the
+           moment the main thread is busiest. */
+        if (time - lastMoveDraw < FRAME_MS) {
+          moveFrame = requestAnimationFrame((next) => {
+            moveFrame = 0
+            if (disposed || !moving) return
+            lastMoveDraw = next
+            drawStreamlines()
+          })
+          return
+        }
+        lastMoveDraw = time
         drawStreamlines()
       })
     }
@@ -444,6 +458,18 @@ export function WindFieldCanvas({
     if (reducedMotion) drawStreamlines()
     else start()
 
+    /* The in-app intensity lives on `<html data-motion>`; a MediaQueryListener
+       only sees the OS setting, so without this the RAF survives switching to
+       "Sutil" or "Ninguna" until something remounts the layer. */
+    const motionObserver =
+      typeof MutationObserver === 'function'
+        ? new MutationObserver(() => onMotion())
+        : null
+    motionObserver?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-motion'],
+    })
+
     map.on('movestart', onMoveStart)
     map.on('move', onMove)
     map.on('moveend', onMoveEnd)
@@ -458,6 +484,7 @@ export function WindFieldCanvas({
       /* Leaving the last frame on a detached canvas is a leak: the next
          instance starts from a clean bitmap. */
       clear()
+      motionObserver?.disconnect()
       map.off('movestart', onMoveStart)
       map.off('move', onMove)
       if (moveFrame) cancelAnimationFrame(moveFrame)

@@ -112,9 +112,19 @@ class CityRepository:
         return [city for city in (city_from_doc(doc) for doc in docs) if city is not None]
 
     async def get(self, name: str, country: str) -> City | None:
-        query = {"name_key": name_key(name), "country": country_key(country)}
+        key = name_key(name)
+        wanted = country_key(country)
+        query = {"name_key": key, "country": wanted}
         doc = await self._collection.find_one(query)
-        return city_from_doc(doc) if doc is not None else None
+        if doc is not None:
+            return city_from_doc(doc)
+        # A registry written before the `(name, country)` key has no country.
+        # Matching it here is what stops `upsert` from inserting a second
+        # document for a station that already exists under its seed identity.
+        # `{country: None}` matches both a missing field and an explicit null in Mongo.
+        legacy = await self._collection.find_one({"name_key": key, "country": None})
+        city = city_from_doc(legacy) if legacy is not None else None
+        return city if city is not None and country_key(city.country) == wanted else None
 
     async def upsert(self, city: City) -> City:
         doc = {

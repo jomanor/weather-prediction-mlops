@@ -207,7 +207,7 @@ export const StationTable = memo(function StationTable({ rows }: StationTablePro
         role="region"
         aria-label="Tabla de estaciones"
         tabIndex={0}
-        className="overflow-x-auto"
+        className="overflow-auto sm:max-h-[360px] xl:h-72"
       >
         <table className="w-full min-w-[30rem] border-collapse text-xs">
           <colgroup>

@@ -27,8 +27,11 @@ export function AppShell() {
     previousPath.current = location.pathname
 
     if (navigationType === 'PUSH') window.scrollTo({ top: 0, left: 0 })
-    const heading = main.current?.querySelector('h1')
-    heading?.focus?.({ preventScroll: navigationType === 'POP' })
+    /* The route is lazy, so on a first visit the heading is often not in the DOM
+       yet when this effect runs: focusing `main` moves the caret into the new
+       page either way, and the heading takes over once it exists. */
+    const target = main.current?.querySelector('h1') ?? main.current
+    target?.focus?.({ preventScroll: navigationType === 'POP' })
   }, [location.pathname, navigationType])
 
   return (

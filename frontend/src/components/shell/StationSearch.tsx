@@ -201,7 +201,7 @@ export function StationSearch() {
           role="listbox"
           /* Popover row (§3): a 4 px rise plus opacity at --motion-fast. The
              pointer never animates the list itself. */
-          className="absolute left-0 right-0 top-full z-50 mt-1 max-h-64 overflow-y-auto rounded-[3px] border border-line bg-panel py-1 transition-[opacity,transform] duration-[var(--motion-fast)] ease-[var(--ease-ui)] starting:translate-y-1 starting:opacity-0"
+          className="motion-flat absolute left-0 right-0 top-full z-50 mt-1 max-h-64 overflow-y-auto rounded-[3px] border border-line bg-panel py-1 transition-[opacity,transform] duration-[var(--motion-fast)] ease-[var(--ease-ui)] starting:translate-y-1 starting:opacity-0"
         >
           {results.map((city, index) => (
             <li

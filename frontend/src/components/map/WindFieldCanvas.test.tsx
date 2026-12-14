@@ -53,16 +53,16 @@ function createMap() {
     getCenter: () => ({ lng: -3.9, lat: 39.9 }),
     getZoom: () => 5,
     getPitch: () => 0,
-    /* A flat, linear stand-in for Web Mercator: these tests assert lifecycle,
-     * not projection maths, so `project`/`unproject` only need to be inverses
-     * for a reseed to round-trip. */
+    /* A flat, linear stand-in for the camera: the viewport covers the wind
+     * grid (13.5 deg lon x 8.5 deg lat around Iberia), so a seeded particle
+     * lands where the field has support and can actually advance. */
     project: ([lng, lat]: [number, number]) => ({
-      x: ((lng + 180) / 360) * 800,
-      y: ((90 - lat) / 180) * 600,
+      x: ((lng + 9.5) / 13.5) * 800,
+      y: ((44 - lat) / 8.5) * 600,
     }),
     unproject: ([px, py]: [number, number]) => ({
-      lng: (px / 800) * 360 - 180,
-      lat: 90 - (py / 600) * 180,
+      lng: -9.5 + (px / 800) * 13.5,
+      lat: 44 - (py / 600) * 8.5,
     }),
     on(event: string, callback: () => void) {
       const list = handlers.get(event) ?? []

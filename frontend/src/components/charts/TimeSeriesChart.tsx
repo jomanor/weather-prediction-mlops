@@ -316,7 +316,7 @@ export function TimeSeriesChart({
             --motion-chart. Nothing morphs a path afterwards: Recharts keeps
             `isAnimationActive={false}` on every series, and the only update
             motion is the opacity crossfade below. */}
-        <div data-testid="chart-enter" className="h-full transition-[opacity,transform] duration-[var(--motion-chart,320ms)] ease-[var(--ease-ui)] starting:translate-y-1 starting:opacity-0 motion-reduce:starting:translate-y-0">
+        <div data-testid="chart-enter" className="motion-flat h-full transition-[opacity,transform] duration-[var(--motion-chart,320ms)] ease-[var(--ease-ui)] starting:translate-y-1 starting:opacity-0 motion-reduce:starting:translate-y-0">
           <div
             key={dataSignature}
             data-testid="chart-crossfade"

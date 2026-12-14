@@ -1,23 +1,24 @@
 @import 'tailwindcss';
 
 /*
- * Three self-hosted families (SIL OFL 1.1, see `public/fonts/`): Bricolage
- * Grotesque for brand and display, Source Sans 3 for UI, reading and figures,
- * and IBM Plex Mono for identifiers and technical coordinates only. No
+ * Three self-hosted families (SIL OFL 1.1, see `public/fonts/`): Instrument
+ * Sans for brand, h1 and h2, Source Sans 3 for UI, reading and figures, and
+ * IBM Plex Mono for identifiers and technical coordinates only. No
  * third-party origin: the faces ship with the bundle, so the CSP and the
  * offline build stay unchanged.
  *
- * Both new faces are variable and Latin-subset. `font-display: swap` means the
- * system fallback paints first and is replaced on load; the stacks below end
- * in real sans/mono generics, never in Times. The subset covers Spanish
- * (á é í ó ú ñ ü), ° ± · → and the typographic minus.
+ * The display face is variable (`wdth` 75-100, `wght` 400-700) and Latin-subset;
+ * its subset carries no `±` glyph, which is fine because only headings use it.
+ * `font-display: swap` means the system fallback paints first and is replaced
+ * on load; the stacks below end in real sans/mono generics, never in Times.
  */
 @font-face {
-  font-family: 'Bricolage Grotesque';
+  font-family: 'Instrument Sans';
   font-style: normal;
-  font-weight: 200 800;
+  font-weight: 400 700;
+  font-stretch: 75% 100%;
   font-display: swap;
-  src: url('/fonts/bricolage-grotesque-latin-var.woff2') format('woff2-variations');
+  src: url('/fonts/instrument-sans-latin-var.woff2') format('woff2-variations');
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
     U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
@@ -220,8 +221,7 @@
 
 @theme inline {
   --font-sans: 'Source Sans 3', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --font-display:
-    'Bricolage Grotesque', 'Source Sans 3', ui-sans-serif, system-ui, sans-serif;
+  --font-display: 'Instrument Sans', 'Source Sans 3', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   --color-bg: var(--bg);
@@ -339,7 +339,6 @@
   h1,
   h2 {
     font-family: var(--font-display);
-    font-optical-sizing: auto;
   }
 
   /* Density: comfortable is the default (20 px panel padding); compact is the
@@ -513,6 +512,12 @@
     animation: freshness-pulse var(--motion-slow) var(--ease-ui) 1 both;
   }
 
+  /* Brand (§9): the wordmark is display type, not UI, so it takes the display
+     family; the shell keeps owning its size, weight and layout. */
+  .brand-mark {
+    font-family: var(--font-display);
+  }
+
   /* Brand (§3): three isobars shift once on hover/focus, never loop. */
   .brand-mark:hover .brand-isobar,
   .brand-mark:focus-visible .brand-isobar {
@@ -607,6 +612,13 @@ html[data-motion='subtle'] .shimmer::after {
 
 html[data-motion='subtle'] .animate-in {
   animation: route-fade var(--motion-fast) var(--ease-ui) both;
+}
+
+/* A surface that uses `starting:translate-y-*` keeps its fade but drops the
+   displacement under Subtle: same comprehension, no movement. */
+html[data-motion='subtle'] .motion-flat {
+  translate: none !important;
+  transform: none !important;
 }
 
 html[data-motion='off'] *,
@@ -789,6 +801,67 @@ html[data-motion='off'] .shimmer::after {
   .dialog-enter {
     animation-name: dialog-fade-in !important;
     animation-duration: var(--motion-fast) !important;
+  }
+}
+
+/* Map v3 (§3.1, §4.4): the map-first workspace geometry. `StationMap` owns the
+   DOM and the pointer logic; these are the contract classes it consumes, so
+   the canvas never inherits an implicit `min-width` and the resize edge has a
+   12 px hit area. Width changes are written straight to `--map-layers-w`, never
+   through a CSS transition. */
+@layer components {
+  .map-workspace {
+    --map-layers-w: 256px;
+    --map-layers-rail-w: 48px;
+    display: grid;
+    grid-template-columns: var(--map-layers-w) minmax(0, 1fr);
+    min-width: 0;
+    height: 100%;
+  }
+
+  .map-workspace[data-layers-open='false'] {
+    --map-layers-w: 48px;
+  }
+
+  .map-viewport {
+    position: relative;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .map-layers-panel {
+    min-width: 0;
+    height: 100%;
+    background: var(--panel);
+    border-right: 1px solid var(--line);
+  }
+
+  .map-layers-resize {
+    position: absolute;
+    right: -6px;
+    top: 0;
+    width: 12px;
+    height: 100%;
+    cursor: col-resize;
+    touch-action: none;
+  }
+
+  .map-layers-resize::after {
+    content: '';
+    position: absolute;
+    left: 5px;
+    width: 1px;
+    height: 100%;
+    background: var(--line-strong);
+  }
+
+  .map-layer-drop-indicator {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 2px;
+    background: var(--accent);
+    pointer-events: none;
   }
 }
 

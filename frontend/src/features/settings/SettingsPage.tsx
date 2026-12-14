@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, Check, Plus, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useId, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 
 import { usePreferences } from '@/app/preferences'
@@ -164,8 +164,8 @@ export function SettingsPage() {
     setUnits('metric')
     resetMotion()
     setMotion('system')
-    resetBasemap(isDark)
-    setBasemap(isDark ? 'dark' : 'positron')
+    resetBasemap()
+    setBasemap(null)
     resetCharts()
     setChartDefaults({ ...DEFAULT_CHART_DEFAULTS })
     resetLayers()
@@ -344,8 +344,8 @@ export function SettingsPage() {
             actions={
               <GroupReset
                 onReset={() => {
-                  resetBasemap(isDark)
-                  setBasemap(isDark ? 'dark' : 'positron')
+                  resetBasemap()
+                  setBasemap(null)
                   resetLayers()
                   notify('Preferencias restablecidas')
                 }}
@@ -675,9 +675,17 @@ function GroupReset({
   onReset: () => void
 }) {
   const [confirming, setConfirming] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  /* Cancelling or confirming unmounts the focused button; without this the
+     keyboard caret lands on <body> and the next Tab restarts at the top. */
+  const wasConfirming = useRef(false)
+  useEffect(() => {
+    if (wasConfirming.current && !confirming) triggerRef.current?.focus()
+    wasConfirming.current = confirming
+  }, [confirming])
   if (!confirming) {
     return (
-      <Button size="sm" variant="ghost" onClick={() => setConfirming(true)}>
+      <Button ref={triggerRef} size="sm" variant="ghost" onClick={() => setConfirming(true)}>
         {trigger}
       </Button>
     )

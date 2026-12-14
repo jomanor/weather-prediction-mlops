@@ -70,6 +70,15 @@ function isOneOf<T extends string | number>(
  * needs it: without an explicit choice it follows the theme, and a stored value
  * would freeze the light basemap into a dark shell.
  */
+/** Remove a stored enum so its default (often theme-derived) applies again. */
+export function clearEnum(key: string): void {
+  try {
+    localStorage.removeItem(key)
+  } catch {
+    /* unavailable */
+  }
+}
+
 export function readOptionalEnum<T extends string>(key: string, options: readonly T[]): T | null {
   try {
     const value = localStorage.getItem(key)
@@ -180,9 +189,18 @@ export function resetMotion(): void {
   writeEnum(MOTION_KEY, 'system')
 }
 
-/** Basemap has no fixed default: it follows the OS theme on first run. */
-export function resetBasemap(dark: boolean): void {
-  writeEnum(BASEMAP_KEY, dark ? 'dark' : 'positron')
+/**
+ * Remove the explicit basemap choice so it follows the theme again.
+ *
+ * Writing today's derived value instead would freeze it: a later theme or OS
+ * scheme change would keep the light basemap in a dark shell.
+ */
+export function resetBasemap(): void {
+  try {
+    localStorage.removeItem(BASEMAP_KEY)
+  } catch {
+    /* unavailable: the in-memory preference is cleared by the caller */
+  }
 }
 
 export function resetCharts(): void {

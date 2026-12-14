@@ -85,7 +85,7 @@ export function useLayerPrefs(catalog: readonly MapLayerSpec[] = LAYER_CATALOG) 
   }, [])
 
   /* Pointer drags commit once on release: one array update, one persisted
-     write. Kept apart from `move` because the target is a row id, not a
+     write. Kept separate from `move` because the target is a row id, not a
      direction, and Alt+↑/↓ must not go through the drag geometry. */
   const reorder = useCallback((id: string, beforeId: string | null) => {
     setLayers((previous) => reorderLayerPref(previous, id, beforeId))

@@ -22,6 +22,7 @@ import {
   readChartDefaults,
   readEnum,
   readOptionalEnum,
+  clearEnum,
   writeChartDefaults,
   writeEnum,
   type AccentId,
@@ -52,9 +53,10 @@ interface PreferencesValue {
   setMotion: (motion: MotionPreference) => void
   /** Resolved mode written to `<html data-motion>`. */
   effectiveMotion: EffectiveMotion
-  /** Keyless basemap choice; defaults to the OS theme on first run. */
+  /** Keyless basemap; `null` means "follow the theme", which is the default. */
   basemap: BasemapId
-  setBasemap: (basemap: BasemapId) => void
+  /** `null` clears the explicit choice so the basemap follows the theme again. */
+  setBasemap: (basemap: BasemapId | null) => void
   /** Defaults for the station page and new chart widgets. A URL param wins. */
   chartDefaults: ChartDefaults
   setChartDefaults: (defaults: ChartDefaults) => void
@@ -177,9 +179,10 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     writeEnum(MOTION_KEY, next)
   }, [])
 
-  const setBasemap = useCallback((next: BasemapId) => {
+  const setBasemap = useCallback((next: BasemapId | null) => {
     setExplicitBasemap(next)
-    writeEnum(BASEMAP_KEY, next)
+    if (next) writeEnum(BASEMAP_KEY, next)
+    else clearEnum(BASEMAP_KEY)
   }, [])
 
   const setChartDefaults = useCallback((next: ChartDefaults) => {
