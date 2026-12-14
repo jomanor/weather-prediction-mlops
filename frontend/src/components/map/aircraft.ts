@@ -120,6 +120,8 @@ export function useAircraft(
   getBounds: () => MapBoundsLike | null | undefined,
   load: (bbox: string, signal?: AbortSignal) => Promise<AircraftCollection> = fetchAircraft,
   pollMs: number = AIRCRAFT_POLL_MS,
+  /** Bump to refetch at once (e.g. after a zoom into the viewport budget). */
+  refreshToken = 0,
 ): AircraftState {
   const [state, setState] = useState<AircraftState>({ status: 'idle', data: null })
   const loadRef = useRef(load)
@@ -176,6 +178,12 @@ export function useAircraft(
         if (cancelled || current.signal.aborted) return
         if (error instanceof DOMException && error.name === 'AbortError') return
         setState({ status: 'unavailable', data: null })
+        /* An undeployed endpoint must cost one request, not one a minute: stop
+           the timer until the user or a viewport change asks again. */
+        if (timer !== undefined) {
+          window.clearInterval(timer)
+          timer = undefined
+        }
       }
     }
 
@@ -210,7 +218,7 @@ export function useAircraft(
       stop()
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [enabled, pollMs])
+  }, [enabled, pollMs, refreshToken])
 
   return state
 }

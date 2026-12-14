@@ -1,4 +1,4 @@
-import { ArrowUp, Navigation, type LucideIcon } from 'lucide-react'
+import { Navigation, type LucideIcon } from 'lucide-react'
 import type maplibregl from 'maplibre-gl'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -17,7 +17,6 @@ import { AIRCRAFT_TRIANGLE_IMAGE } from './aircraft'
  */
 
 export const WEATHER_IMAGE_PREFIX = 'meteoml-wc-'
-export const WIND_ARROW_IMAGE = 'meteoml-wind-arrow'
 
 const ICON_PX = 64
 const PIXEL_RATIO = 2
@@ -56,17 +55,15 @@ async function addSdfImage(map: maplibregl.Map, id: string, icon: LucideIcon): P
 }
 
 /**
- * Adds every weather glyph plus the wind arrow. A single failing image is
- * swallowed so the basemap and the remaining layers still render.
+ * Adds every weather glyph plus the aircraft triangle. A single failing image
+ * is swallowed so the basemap and the remaining layers still render. Wind is
+ * a Canvas2D field (`WindFieldCanvas`), so no arrow is rasterised here.
  */
 export async function ensureMapIcons(map: maplibregl.Map): Promise<void> {
   const jobs: Array<Promise<void>> = []
   for (const name of Object.keys(WEATHER_ICONS) as WeatherIconName[]) {
     const id = `${WEATHER_IMAGE_PREFIX}${name}`
     if (!map.hasImage(id)) jobs.push(addSdfImage(map, id, WEATHER_ICONS[name]).catch(() => {}))
-  }
-  if (!map.hasImage(WIND_ARROW_IMAGE)) {
-    jobs.push(addSdfImage(map, WIND_ARROW_IMAGE, ArrowUp).catch(() => {}))
   }
   if (!map.hasImage(AIRCRAFT_TRIANGLE_IMAGE)) {
     jobs.push(addSdfImage(map, AIRCRAFT_TRIANGLE_IMAGE, Navigation).catch(() => {}))

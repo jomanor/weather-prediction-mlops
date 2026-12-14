@@ -15,10 +15,18 @@ import type { RampName } from '@/lib/ramps'
  */
 
 export type LayerKind = 'raster' | 'vector'
-export type LayerRenderer = 'raster' | 'hillshade' | 'stations' | 'aircraft'
+export type LayerRenderer =
+  | 'raster'
+  | 'hillshade'
+  | 'stations'
+  | 'aircraft'
+  | 'wind'
+  | 'buildings'
 
 export interface LayerSourceSpec {
-  type: 'raster' | 'raster-dem' | 'geojson'
+  /* `basemap` is a layer drawn from the active vector basemap's own source
+     (`protomaps`); there is no source of our own to add or attribute. */
+  type: 'raster' | 'raster-dem' | 'geojson' | 'basemap'
   /**
    * Tile templates. `{radar}` is filled with the live RainViewer frame; a
    * layer whose template is unresolved is not added yet (the index may still
@@ -58,13 +66,15 @@ export interface MapLayerSpec {
   legend?: readonly LayerLegendSpec[]
   /** Non-blocking sentence shown under the row while the layer is on. */
   note?: string
+  /** Buildings only exist in the CARTO vector basemaps, not the raster topo one. */
+  vectorBasemapOnly?: boolean
 }
 
 /**
- * The map encodes wind over the range the network actually reports. The shared
- * 0–60 km/h token domain put every observation (1.8–12.2 km/h on the live API)
- * in its first step, so all arrows came out the same flat grey. Arrow size and
- * colour share this domain, and so does the legend, so they cannot drift.
+ * The interpolated wind field encodes the range the network actually reports.
+ * The shared 0–60 km/h token domain put every observation (1.8–12.2 km/h on
+ * the live API) in its first step, so all streamlets came out the same flat
+ * grey. The field colour and its legend share this domain, so they cannot drift.
  */
 export const MAP_WIND_DOMAIN: readonly [number, number] = [0, 20]
 
@@ -132,6 +142,47 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
     note: 'El radar llega al zoom 7 y se amplía por encima.',
   },
   {
+    /* Optional urban scale from the basemap's own vector tiles. Off by default,
+       only from zoom 14 and only on a vector basemap (see `vectorBasemapOnly`). */
+    id: 'buildings',
+    label: 'Edificios 3D',
+    kind: 'vector',
+    renderer: 'buildings',
+    source: { type: 'basemap', attribution: 'Edificios: CARTO' },
+    minzoom: 14,
+    maxzoom: 22,
+    defaultVisible: false,
+    defaultOpacity: 0.65,
+    userToggle: true,
+    vectorBasemapOnly: true,
+    note: 'Aparecen a partir del zoom 14.',
+  },
+  {
+    /* The wind is an interpolation of the visible observations, drawn by
+       `WindFieldCanvas` as a Canvas2D overlay (not a MapLibre layer). It lives
+       in the catalogue so visibility/opacity/order and the legend are the
+       same contract as every other layer. */
+    id: 'wind',
+    label: 'Viento interpolado',
+    kind: 'vector',
+    renderer: 'wind',
+    source: { type: 'geojson', attribution: 'Estaciones: API MeteoML' },
+    minzoom: 0,
+    maxzoom: 22,
+    defaultVisible: true,
+    defaultOpacity: 0.35,
+    userToggle: true,
+    legend: [
+      {
+        ramp: 'wind',
+        title: 'Viento interpolado',
+        hint: 'vel.',
+        domain: MAP_WIND_DOMAIN,
+        format: 'wind',
+      },
+    ],
+  },
+  {
     /* PLAT-07: the aircraft overlay is a catalogue layer like any other — its
        tick, opacity and z-order are the catalogue's, and its inline failure
        state is the one every layer already has. Off by default so OpenSky's
@@ -161,13 +212,6 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
     userToggle: false,
     legend: [
       { ramp: 'temp', title: 'Temperatura', hint: 'icono = temp.', format: 'temperature' },
-      {
-        ramp: 'wind',
-        title: 'Viento (flecha)',
-        hint: 'tamaño = vel.',
-        domain: MAP_WIND_DOMAIN,
-        format: 'wind',
-      },
     ],
   },
 ]

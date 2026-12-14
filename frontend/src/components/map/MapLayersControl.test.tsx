@@ -51,13 +51,19 @@ describe('MapLayersPanel (>= sm)', () => {
       'Relieve topográfico',
       'Radar de lluvia',
       'Tráfico aéreo',
+      'Edificios 3D',
     ]) {
       expect(screen.getByLabelText(label)).toBeInTheDocument()
     }
+    /* The legend reuses the layer's name, so the row is queried by its role. */
+    expect(screen.getByRole('checkbox', { name: 'Viento interpolado' })).toBeChecked()
     expect(screen.getByLabelText('Base')).toBeInTheDocument()
     expect(screen.queryByLabelText('Estaciones')).toBeNull()
     expect(screen.getByText('Temperatura')).toBeInTheDocument()
-    expect(screen.getByText('Viento (flecha)')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Viento interpolado' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
     expect(screen.getByText('20+ km/h')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^leyenda$/i })).toHaveAttribute(
       'aria-expanded',
@@ -72,6 +78,8 @@ describe('MapLayersPanel (>= sm)', () => {
     const checks = screen.getAllByRole('checkbox').map((node) => node.id)
     expect(checks).toEqual([
       'layers-panel-layer-aircraft',
+      'layers-panel-layer-wind',
+      'layers-panel-layer-buildings',
       'layers-panel-layer-radar',
       'layers-panel-layer-topo-relief',
       'layers-panel-layer-hillshade',
@@ -82,6 +90,62 @@ describe('MapLayersPanel (>= sm)', () => {
     expect(onMove).toHaveBeenCalledWith('radar', 'down')
     await userEvent.click(screen.getByRole('button', { name: 'Subir Relieve topográfico' }))
     expect(onMove).toHaveBeenCalledWith('topo-relief', 'up')
+  })
+
+  it('toggles the matching layer from its legend, with aria-pressed', async () => {
+    const onVisibleChange = vi.fn()
+    const layers = defaultLayerPrefs().map((pref) =>
+      pref.id === 'wind' ? { ...pref, visible: false } : pref,
+    )
+    render(<MapLayersPanel {...props({ layers, onVisibleChange })} />)
+
+    const legendToggle = screen.getByRole('button', { name: 'Viento interpolado' })
+    expect(legendToggle).toHaveAttribute('aria-pressed', 'false')
+    legendToggle.focus()
+    await userEvent.keyboard('{Enter}')
+    expect(onVisibleChange).toHaveBeenCalledWith('wind', true)
+  })
+
+  it('disables 3D buildings on the raster topo basemap and explains why', () => {
+    render(<MapLayersPanel {...props({ basemap: 'topo' })} />)
+
+    const buildings = screen.getByLabelText('Edificios 3D')
+    expect(buildings).toBeDisabled()
+    expect(screen.getByText('Disponible con Positron u Oscuro')).toBeInTheDocument()
+    /* Every other layer keeps working: one unavailable toggle is not a modal. */
+    expect(screen.getByLabelText('Radar de lluvia')).toBeEnabled()
+  })
+
+  it('surfaces the aircraft out-of-range state with a zoom action', async () => {
+    const onZoomToAircraft = vi.fn()
+    const layers = defaultLayerPrefs().map((pref) =>
+      pref.id === 'aircraft' ? { ...pref, visible: true } : pref,
+    )
+    render(
+      <MapLayersPanel
+        {...props({ layers, aircraftStatus: 'skipped', onZoomToAircraft })}
+      />,
+    )
+
+    expect(screen.getByText('Acerca el mapa para ver vuelos')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Acercar el mapa' }))
+    expect(onZoomToAircraft).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports empty, loading and unavailable aircraft states explicitly', () => {
+    const layers = defaultLayerPrefs().map((pref) =>
+      pref.id === 'aircraft' ? { ...pref, visible: true } : pref,
+    )
+    const { rerender } = render(
+      <MapLayersPanel {...props({ layers, aircraftStatus: 'loading' })} />,
+    )
+    expect(screen.getByText('Cargando vuelos…')).toBeInTheDocument()
+
+    rerender(<MapLayersPanel {...props({ layers, aircraftStatus: 'ready', aircraftCount: 0 })} />)
+    expect(screen.getByText('Sin vuelos en esta vista')).toBeInTheDocument()
+
+    rerender(<MapLayersPanel {...props({ layers, aircraftStatus: 'unavailable' })} />)
+    expect(screen.getByText('Tráfico aéreo no disponible')).toBeInTheDocument()
   })
 
   it('reports opacity as a 0–1 fraction', () => {

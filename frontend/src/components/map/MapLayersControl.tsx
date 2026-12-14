@@ -11,6 +11,7 @@ import type { BasemapId } from '@/app/preferences'
 import { cn } from '@/lib/cn'
 import { RAMP_DOMAINS, RAMP_STEPS, rampToken } from '@/lib/ramps'
 
+import type { AircraftStatus } from './aircraft'
 import {
   LAYER_CATALOG,
   layerById,
@@ -33,6 +34,11 @@ export interface MapLayersControlProps {
   unavailable?: Readonly<Record<string, string>>
   /** Per-layer load failures, keyed by catalogue id. */
   errors?: Readonly<Record<string, string>>
+  /** Aircraft feed state, surfaced on its own row while the layer is on. */
+  aircraftStatus?: AircraftStatus
+  aircraftCount?: number
+  /** Eases to zoom 10 keeping the centre, so the airspace fits the budget. */
+  onZoomToAircraft?: () => void
 }
 
 function legendValue(legend: LayerLegendSpec, value: number, index: number): string {
@@ -56,11 +62,16 @@ function LayerSettings({
   onBasemapChange,
   unavailable = {},
   errors = {},
+  aircraftStatus,
+  aircraftCount = 0,
+  onZoomToAircraft,
   touch = false,
 }: MapLayersControlProps & { idPrefix: string; touch?: boolean }) {
   /* The stored array is bottom → top; the control shows the top layer first. */
   const visibleOrder = [...layers].reverse()
-  const legends = catalog.flatMap((layer) => layer.legend ?? [])
+  const legends = catalog.flatMap((layer) =>
+    (layer.legend ?? []).map((legend) => ({ legend, layer })),
+  )
 
   return (
     <>
@@ -72,13 +83,19 @@ function LayerSettings({
           const canMoveUp = displayIndex > 0
           const canMoveDown = displayIndex < visibleOrder.length - 1
           const percent = Math.round(pref.opacity * 100)
+          /* Buildings read the CARTO vector tiles; the raster topo basemap has
+             no such source, so the switch explains itself instead of failing. */
+          const vectorBasemapMissing = layer.vectorBasemapOnly === true && basemap === 'topo'
+          const noteId = `${idPrefix}-note-${layer.id}`
           return (
             <div key={layer.id} className="flex flex-col gap-0.5">
               <label
                 htmlFor={`${idPrefix}-layer-${layer.id}`}
+                aria-describedby={vectorBasemapMissing ? noteId : undefined}
                 className={cn(
-                  'flex min-w-0 cursor-pointer items-center gap-2 text-xs text-fg-2 hover:text-fg',
-                  touch && 'min-h-11 text-title',
+                  'flex min-w-0 items-center gap-2 text-label text-fg-2 hover:text-fg',
+                  vectorBasemapMissing ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
+                  touch && 'min-h-11 text-body',
                 )}
               >
                 <input
@@ -86,6 +103,7 @@ function LayerSettings({
                   type="checkbox"
                   className={cn('accent-[var(--accent)]', touch ? 'h-4 w-4' : 'h-3.5 w-3.5')}
                   checked={pref.visible}
+                  disabled={vectorBasemapMissing}
                   onChange={(event) => onVisibleChange(layer.id, event.target.checked)}
                 />
                 <span className="truncate">{layer.label}</span>
@@ -137,18 +155,23 @@ function LayerSettings({
                 </label>
               </div>
 
-              {layer.note && pref.visible ? (
-                <p className={cn('pl-5 leading-tight text-fg-3', touch ? 'text-[11px]' : 'text-[10px]')}>
-                  {layer.note}
+              {vectorBasemapMissing ? (
+                <p id={noteId} className="pl-5 text-caption leading-tight text-fg-3">
+                  Disponible con Positron u Oscuro
                 </p>
+              ) : layer.note && pref.visible ? (
+                <p className="pl-5 text-caption leading-tight text-fg-3">{layer.note}</p>
               ) : null}
               {pref.visible && unavailable[layer.id] ? (
-                <p className={cn('pl-5 leading-tight text-warn', touch ? 'text-[11px]' : 'text-[10px]')}>
+                <p className="pl-5 text-caption leading-tight text-warn">
                   {unavailable[layer.id]}
                 </p>
               ) : null}
+              {pref.visible && layer.id === 'aircraft' && aircraftStatus
+                ? aircraftStatusLine(aircraftStatus, aircraftCount, onZoomToAircraft, touch)
+                : null}
               {error ? (
-                <p role="status" className={cn('pl-5 leading-tight text-warn', touch ? 'text-[11px]' : 'text-[10px]')}>
+                <p role="status" className="pl-5 text-caption leading-tight text-warn">
                   {error}
                 </p>
               ) : null}
@@ -180,9 +203,60 @@ function LayerSettings({
         <option value="topo">Relieve (OpenTopoMap)</option>
       </select>
 
-      {legends.length ? <RampLegends legends={legends} touch={touch} defaultOpen={!touch} /> : null}
+      {legends.length ? (
+        <RampLegends
+          legends={legends}
+          layers={layers}
+          onVisibleChange={onVisibleChange}
+          touch={touch}
+          defaultOpen={!touch}
+        />
+      ) : null}
     </>
   )
+}
+
+/**
+ * The aircraft feed has five visible states; each one has a sentence and, when
+ * the viewport is out of range, the action that fixes it. Nothing here blocks
+ * another layer.
+ */
+function aircraftStatusLine(
+  status: AircraftStatus,
+  count: number,
+  onZoomToAircraft: (() => void) | undefined,
+  touch: boolean,
+) {
+  const textClass = cn('pl-5 text-caption leading-tight', touch && 'text-body')
+  if (status === 'skipped' && onZoomToAircraft) {
+    return (
+      <div className="flex flex-wrap items-center gap-2 pl-5">
+        <p className="text-caption leading-tight text-fg-3">Acerca el mapa para ver vuelos</p>
+        <button
+          type="button"
+          onClick={onZoomToAircraft}
+          className={cn(
+            'inline-flex items-center rounded-[3px] border border-line px-2 text-label text-fg-2 hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
+            touch ? 'min-h-11' : 'min-h-7',
+          )}
+        >
+          Acercar el mapa
+        </button>
+      </div>
+    )
+  }
+  if (status === 'skipped') {
+    return <p className={textClass}>Acerca el mapa para ver vuelos</p>
+  }
+  if (status === 'unavailable') {
+    return <p className={cn(textClass, 'text-warn')}>Tráfico aéreo no disponible</p>
+  }
+  if (status === 'loading') return <p className={textClass}>Cargando vuelos…</p>
+  if (status === 'ready' && count === 0) {
+    return <p className={textClass}>Sin vuelos en esta vista</p>
+  }
+  if (status === 'idle') return <p className={textClass}>Tráfico aéreo en espera</p>
+  return null
 }
 
 /**
@@ -192,10 +266,14 @@ function LayerSettings({
  */
 function RampLegends({
   legends,
+  layers,
+  onVisibleChange,
   touch,
   defaultOpen,
 }: {
-  legends: readonly LayerLegendSpec[]
+  legends: ReadonlyArray<{ legend: LayerLegendSpec; layer: MapLayerSpec }>
+  layers: readonly LayerPref[]
+  onVisibleChange: (id: string, visible: boolean) => void
   touch: boolean
   defaultOpen: boolean
 }) {
@@ -221,21 +299,61 @@ function RampLegends({
       </button>
 
       <div id={contentId} hidden={!open} className={cn(open && 'pt-1')}>
-        {legends.map((legend) => (
-          <RampLegend key={`${legend.ramp}-${legend.title}`} legend={legend} className="mt-2 first:mt-0" />
-        ))}
+        {legends.map(({ legend, layer }) => {
+          const pref = layers.find((candidate) => candidate.id === layer.id)
+          return (
+            <RampLegend
+              key={`${layer.id}-${legend.ramp}-${legend.title}`}
+              legend={legend}
+              visible={pref?.visible ?? true}
+              onToggle={
+                layer.userToggle && pref
+                  ? () => onVisibleChange(layer.id, !pref.visible)
+                  : undefined
+              }
+              className="mt-2 first:mt-0"
+            />
+          )
+        })}
       </div>
     </div>
   )
 }
 
-/** One data ramp as a four-step strip with its ends labelled. */
-function RampLegend({ legend, className }: { legend: LayerLegendSpec; className?: string }) {
+/**
+ * One data ramp as a four-step strip with its ends labelled. When the legend
+ * belongs to a togglable layer its title is a real `aria-pressed` toggle, so
+ * the legend shows or hides that layer, not just the whole legend block.
+ */
+function RampLegend({
+  legend,
+  visible = true,
+  onToggle,
+  className,
+}: {
+  legend: LayerLegendSpec
+  visible?: boolean
+  onToggle?: () => void
+  className?: string
+}) {
   const domain = legend.domain ?? RAMP_DOMAINS[legend.ramp]
   const steps = RAMP_STEPS[legend.ramp]
   return (
     <div className={className}>
-      <div className="label mb-1">{legend.title}</div>
+      {onToggle ? (
+        <button
+          type="button"
+          aria-label={legend.title}
+          aria-pressed={visible}
+          onClick={onToggle}
+          className="mb-1 flex w-full items-center justify-between gap-2 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        >
+          <span className="label truncate">{legend.title}</span>
+          <span className="text-caption text-fg-3">{visible ? 'Visible' : 'Oculta'}</span>
+        </button>
+      ) : (
+        <div className="label mb-1">{legend.title}</div>
+      )}
       <div className="flex h-2 overflow-hidden rounded-[2px]" aria-hidden="true">
         {Array.from({ length: steps }, (_, step) => (
           <span key={step} className="flex-1" style={{ background: rampToken(legend.ramp, step) }} />
@@ -243,7 +361,7 @@ function RampLegend({ legend, className }: { legend: LayerLegendSpec; className?
       </div>
       {/* Three columns with minmax(0,1fr) for the hint: labels can never run
           into each other, and the hint truncates rather than overflow. */}
-      <div className="nums mt-0.5 grid grid-cols-[auto_minmax(0,1fr)_auto] items-baseline gap-1 text-[9px] text-fg-3">
+      <div className="nums mt-0.5 grid grid-cols-[auto_minmax(0,1fr)_auto] items-baseline gap-1 text-caption text-fg-3">
         <span className="whitespace-nowrap">{legendValue(legend, domain[0], 0)}</span>
         <span className="truncate text-center">{legend.hint}</span>
         <span className="whitespace-nowrap">{legendValue(legend, domain[1], 1)}</span>
@@ -335,7 +453,7 @@ export function MobileMapLayers(props: MapLayersControlProps) {
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-controls={open ? SHEET_ID : undefined}
-        className="absolute right-2 top-2 z-10 inline-flex min-h-11 items-center gap-1.5 rounded-[3px] border border-line bg-panel px-3 text-title font-medium text-fg shadow-ui sm:hidden"
+        className="absolute right-2 top-2 z-10 inline-flex min-h-11 items-center gap-1.5 rounded-[3px] border border-line bg-panel px-3 text-label font-medium text-fg shadow-ui sm:hidden"
       >
         <Layers aria-hidden className="h-4 w-4 text-fg-2" />
         Capas
@@ -363,7 +481,7 @@ export function MobileMapLayers(props: MapLayersControlProps) {
             }}
           >
             <div className="mb-1 flex items-center justify-between">
-              <h2 className="text-title font-semibold text-fg">Capas</h2>
+              <h2 className="text-h2 font-semibold text-fg">Capas</h2>
               <button
                 ref={closeRef}
                 type="button"
