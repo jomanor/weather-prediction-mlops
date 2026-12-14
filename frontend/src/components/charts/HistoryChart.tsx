@@ -75,7 +75,13 @@ export function HistoryChart({
     hasModel,
   } = useMemo(() => buildHistoryChartData(points, predictions, units), [points, predictions, units])
 
-  const hasPrecipitation = useMemo(() => rows.some((row) => row.precipitation !== null), [rows])
+  /* A rain series that is zero across the whole window adds an empty right axis
+     and a legend entry that says nothing ("Precipitación 0,0"). Only claim it
+     when something actually fell. */
+  const hasPrecipitation = useMemo(
+    () => rows.some((row) => (row.precipitation ?? 0) > 0.02),
+    [rows],
+  )
 
   const bandLabel = intervalLevel !== null ? `Banda ${formatPercent(intervalLevel * 100, 0)}` : 'Banda'
 
@@ -183,15 +189,19 @@ export function HistoryChart({
           tickFormatter: (value: number) => formatMetricTick(value, 'temperature'),
           label: metricUnit('temperature', units),
         },
-        {
-          id: 'rain',
-          orientation: 'right',
-          width: AXIS_RIGHT_RAIN,
-          domain: [0, precipitationMax],
-          tickFormatter: (value: number) =>
-            formatMetricTick(value, 'precipitation', units === 'imperial' ? 2 : 1),
-          label: metricUnit('precipitation', units),
-        },
+        ...(hasPrecipitation
+          ? [
+              {
+                id: 'rain',
+                orientation: 'right' as const,
+                width: AXIS_RIGHT_RAIN,
+                domain: [0, precipitationMax] as [number, number],
+                tickFormatter: (value: number) =>
+                  formatMetricTick(value, 'precipitation', units === 'imperial' ? 2 : 1),
+                label: metricUnit('precipitation', units),
+              },
+            ]
+          : []),
       ]
     }
     return [
@@ -203,7 +213,7 @@ export function HistoryChart({
         label: metricUnit(variable, units),
       },
     ]
-  }, [variable, units, temperatureDomain, temperatureStep, precipitationMax, windDomain])
+  }, [variable, units, temperatureDomain, temperatureStep, precipitationMax, windDomain, hasPrecipitation])
 
   return (
     <TimeSeriesChart
