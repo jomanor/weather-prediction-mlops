@@ -310,7 +310,9 @@ export function TimeSeriesChart({
             Restablecer
           </Button>
         </div>
-        <p className="text-label text-fg-3">
+        {/* Wheel and double-click do not exist on touch: keep those hints to
+            devices that can actually perform them. */}
+        <p className="hidden text-label text-fg-3 [@media(hover:hover)]:block">
           {coarse
             ? 'Arrastra para mover · usa +/− para zoom · tiradores: rango'
             : 'Rueda para zoom · arrastra para mover · doble clic para restablecer'}
@@ -368,7 +370,7 @@ export function TimeSeriesChart({
                     label={chartAxisLabel(
                       palette,
                       axis.label,
-                      axis.orientation === 'right' ? 'insideRight' : 'insideLeft',
+                      axis.orientation === 'right' ? 'insideTopRight' : 'insideTopLeft',
                     )}
                     {...axisProps}
                   />

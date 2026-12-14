@@ -107,7 +107,7 @@ export function ResidualChart({ points, height = 160, palette }: ResidualChartPr
           width={46}
           tickCount={5}
           tickFormatter={(value: number) => formatSigned(value, 1)}
-          label={chartAxisLabel(palette, unitLabel, 'insideLeft')}
+          label={chartAxisLabel(palette, unitLabel, 'insideTopLeft')}
           {...axisProps}
         />
         <Tooltip

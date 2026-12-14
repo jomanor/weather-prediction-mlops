@@ -126,15 +126,24 @@ export function chartAxisProps(palette: ChartPalette, tickSize: number = CHART_T
 }
 
 /** Rotated axis title: the unit is part of the scale, not a floating caption. */
+/**
+ * Horizontal unit caption in the axis gutter.
+ *
+ * It used to be rotated -90 at `insideLeft`, which put it at x≈4 and clipped it
+ * against the SVG edge on a 332 px phone chart. Sitting at the top of the axis
+ * keeps the unit next to the ticks at every width, and reads without tilting
+ * your head.
+ */
 export function chartAxisLabel(
   palette: ChartPalette,
   value: string,
-  position: 'insideLeft' | 'insideRight' = 'insideLeft',
+  position: 'insideTopLeft' | 'insideTopRight' = 'insideTopLeft',
 ) {
   return {
     value,
     position,
-    angle: -90,
+    angle: 0,
+    offset: 8,
     fill: palette.textMuted,
     fontSize: CHART_TICK_SIZE,
     fontFamily: CHART_FONT,
