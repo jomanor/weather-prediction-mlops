@@ -96,6 +96,16 @@ const MAP_LOCALE: Record<string, string> = {
   "NavigationControl.ZoomOut": "Alejar",
 };
 
+/* Phones put the zoom/compass pair in the top-right corner: the bottom-right
+   slot sits under the bottom navigation and the layers sheet (v3 §2.3). */
+function usesPhoneChrome(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(max-width: 767px)").matches
+  );
+}
+
 /* A touch device drags the page with one finger: on the map, that drag would
    otherwise pan the map and trap the page, so touches use cooperative gestures
    (two fingers to move the map) while the 44 px zoom pair stays one-finger. */
@@ -289,10 +299,15 @@ export function StationMap({
       trackResize: false,
     });
 
-    map.addControl(
-      new maplibregl.NavigationControl({ showCompass: false }),
-      "bottom-right",
-    );
+    const navigation = new maplibregl.NavigationControl({ showCompass: true });
+    map.addControl(navigation, usesPhoneChrome() ? "top-right" : "bottom-right");
+    /* Rotation (or a resize across 768) moves the pair without losing it. */
+    const phoneChrome = window.matchMedia("(max-width: 767px)");
+    const onChromeChange = (event: MediaQueryListEvent) => {
+      map.removeControl(navigation);
+      map.addControl(navigation, event.matches ? "top-right" : "bottom-right");
+    };
+    phoneChrome.addEventListener("change", onChromeChange);
     mapRef.current = map;
     setMapInstance(map);
 
@@ -421,6 +436,7 @@ export function StationMap({
 
     return () => {
       observer.disconnect();
+      phoneChrome.removeEventListener("change", onChromeChange);
       if (resizeFrameRef.current !== null) {
         cancelAnimationFrame(resizeFrameRef.current);
         resizeFrameRef.current = null;
