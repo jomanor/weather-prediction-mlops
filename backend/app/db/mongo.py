@@ -8,7 +8,7 @@ import logging
 from collections.abc import AsyncIterator
 
 from fastapi import Request
-from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
+from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorCollection, AsyncIOMotorDatabase
 
 from app.core.config import Settings
 
@@ -44,8 +44,13 @@ OBSOLETE_INDEXES: dict[str, list[str]] = {"cities": ["name_key_1"]}
 # ``timestamp`` is a BSON date for ``raw_weather`` (ingest/backfill) and
 # ``weather_data`` (legacy current-conditions snapshot, no live writer since the
 # ingest path replaced it); ``prediction_timestamp`` is written by the inference stage.
+#: Cutting these windows deletes history irreversibly and forces a retrain, so a
+#: shorter value needs the owner's approval plus the `retention-check` evidence;
+#: `ensure_indexes` reconciles the live TTL with this table via `collMod`, which
+#: is what makes a *future* cut actually apply (a plain `create_index` on an
+#: existing TTL raises IndexOptionsConflict and silently keeps the old window).
 TTL_INDEXES: dict[str, list[tuple[str, int]]] = {
-    "raw_weather": [("timestamp", 120 * 86400)],
+    "raw_weather": [("timestamp", 180 * 86400)],
     "weather_predictions": [("prediction_timestamp", 90 * 86400)],
     "weather_data": [("timestamp", 30 * 86400)],
 }
@@ -80,11 +85,43 @@ async def ensure_indexes(db: AsyncIOMotorDatabase) -> None:
             await db[collection].create_index(spec, unique=True)
     for collection, specs in TTL_INDEXES.items():
         for field, expire_after_seconds in specs:
-            await db[collection].create_index([(field, 1)], expireAfterSeconds=expire_after_seconds)
+            await _ensure_ttl(db[collection], field, expire_after_seconds)
     logger.info(
         "MongoDB indexes ensured for %s",
         ", ".join(sorted(set(INDEXES) | set(UNIQUE_INDEXES) | set(TTL_INDEXES))),
     )
+
+
+async def _ensure_ttl(
+    collection: AsyncIOMotorCollection, field: str, expire_after_seconds: int
+) -> None:
+    """Create the TTL index, or move an existing one to the new window.
+
+    ``create_index`` with a different ``expireAfterSeconds`` is not an upsert: on
+    an index that already exists Mongo raises ``IndexOptionsConflict`` (code 85)
+    and keeps the old window, so a changed retention policy would only log an
+    error on every boot. ``collMod`` edits the live index in place, without
+    dropping it (a drop would re-admit rows the old window had already expired).
+    """
+    name = f"{field}_1"
+    index = await collection.index_information()
+    existing = index.get(name)
+    if existing is None:
+        await collection.create_index([(field, 1)], expireAfterSeconds=expire_after_seconds)
+        return
+    if existing.get("expireAfterSeconds") != expire_after_seconds:
+        await collection.database.command(
+            {
+                "collMod": collection.name,
+                "index": {"name": name, "expireAfterSeconds": expire_after_seconds},
+            }
+        )
+        logger.info(
+            "Retention for %s.%s moved to %s days",
+            collection.name,
+            field,
+            expire_after_seconds // 86400,
+        )
 
 
 def get_client(request: Request) -> AsyncIOMotorClient:
