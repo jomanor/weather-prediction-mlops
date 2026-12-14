@@ -9,6 +9,7 @@ import {
   formatRelative,
   formatSigned,
   formatTemperature,
+  formatWind,
   isNum,
   PRECISION,
 } from '@/lib/format'
@@ -108,5 +109,14 @@ describe('formatRelative', () => {
     expect(formatRelative('2026-09-25T11:42:00Z', 'es-ES', 'short')).toBe('hace 18 min')
     expect(formatRelative('2026-09-25T09:00:00Z', 'es-ES', 'short')).toBe('hace 3 h')
     expect(formatRelative(null)).toBe('—')
+  })
+})
+
+describe('negative zero', () => {
+  it('renders 0 instead of "-0" for a station sitting exactly at zero', () => {
+    /* Open-Meteo returns -0.0 at 0 °C; Intl would otherwise print "-0,0". */
+    expect(formatNumber(-0, 1)).toBe('0,0')
+    expect(formatTemperature(-0, 'metric')).toBe('0,0°')
+    expect(formatWind(-0, 'metric')).toBe('0,0 km/h')
   })
 })

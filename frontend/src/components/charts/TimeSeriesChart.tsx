@@ -259,6 +259,20 @@ export function TimeSeriesChart({
     )
   }
 
+  /* One sample cannot make a line, and an axis frame around nothing reads as a
+     broken chart. Say what is missing instead of drawing an empty box. */
+  if (rows.length < 2) {
+    return (
+      <div style={{ minHeight: height }} className="flex items-center justify-center px-6">
+        <p className="max-w-xs text-center text-label text-fg-3">
+          {rows.length === 1
+            ? 'Con una sola observación todavía no hay tendencia. Vuelve cuando la ingesta haya acumulado más muestras.'
+            : 'Sin observaciones en esta ventana.'}
+        </p>
+      </div>
+    )
+  }
+
   const axisProps = chartAxisProps(palette)
   const brush = brushIndexes(rows, current)
 

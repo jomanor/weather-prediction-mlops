@@ -25,8 +25,10 @@ import {
 export type HistoryVariable = 'temperature' | 'precipitation' | 'wind'
 
 /** Y-axis gutters: the left scale, plus the rain scale on the temperature view. */
-const AXIS_LEFT = 46
-const AXIS_RIGHT_RAIN = 48
+/* Wide enough for a three-character tick ("-5") plus its margin; 46 clipped
+   the minus sign against the panel edge. */
+const AXIS_LEFT = 54
+const AXIS_RIGHT_RAIN = 52
 
 /* The domain is a whole multiple of the step, so the ticks stay evenly spaced. */
 function temperatureTickCount([low, high]: [number, number], step: number): number {

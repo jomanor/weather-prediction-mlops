@@ -27,7 +27,10 @@ function numberFormat(digits: number): Intl.NumberFormat {
 }
 
 function fixed(value: number, digits: number): string {
-  return numberFormat(digits).format(value)
+  /* `Intl.NumberFormat` renders negative zero as "-0,0", and a station at
+     exactly 0 °C read as "-0,0°". Normalise before formatting. */
+  const normalized = Object.is(value, -0) ? 0 : value
+  return numberFormat(digits).format(normalized)
 }
 
 export function formatNumber(value: number | null | undefined, digits = 1): string {
