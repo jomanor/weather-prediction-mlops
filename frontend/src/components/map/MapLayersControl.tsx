@@ -605,6 +605,10 @@ function ActiveLayerList({
         /* Safari may reject capture; the window listeners still work */
       }
       setDraggingId(state.id)
+      /* A previous FLIP leaves a 180 ms transition on the row; a pointer must
+         track 1:1, never ease behind the finger. */
+      const lifted = rowEls.current.get(state.id)
+      if (lifted) lifted.style.transition = 'none'
     }
 
     const start = state.rows[state.fromIndex]
@@ -676,6 +680,12 @@ function ActiveLayerList({
       if (element) {
         element.style.transition = motionEnabled() ? 'transform 180ms var(--ease-ui)' : ''
         element.style.transform = 'translate3d(0, 0, 0)'
+        if (motionEnabled()) {
+          window.setTimeout(() => {
+            element.style.transition = ''
+            element.style.transform = ''
+          }, 220)
+        }
       }
       if (changed) onReorder(state.id, beforeId)
     },
@@ -767,6 +777,13 @@ function ActiveLayerList({
         element.style.transition = 'transform 180ms var(--ease-ui)'
         element.style.transform = 'translate3d(0, 0, 0)'
       }
+      /* Clear the inline transition, or the next drag would start eased. */
+      window.setTimeout(() => {
+        for (const { element } of inverted) {
+          element.style.transition = ''
+          element.style.transform = ''
+        }
+      }, 220)
     })
     return () => cancelAnimationFrame(frame)
   }, [active])
