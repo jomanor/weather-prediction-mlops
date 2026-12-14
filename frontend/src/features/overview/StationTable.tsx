@@ -242,7 +242,10 @@ export const StationTable = memo(function StationTable({ rows }: StationTablePro
               return (
                 <tr
                   key={row.name}
-                  className="relative border-b border-line/60 transition-colors last:border-0 hover:bg-panel-2"
+                  /* Row hover (§3): the tint is a `::before` layer that only
+                     changes opacity, so no text or column ever moves. Static
+                     under reduced motion through the global rule. */
+                  className="relative border-b border-line/60 last:border-0 before:pointer-events-none before:absolute before:inset-0 before:bg-accent-soft before:opacity-0 before:transition-opacity before:duration-[var(--motion-fast)] before:ease-[var(--ease-ui)] before:content-[''] hover:before:opacity-100"
                 >
                   {columns.map((column) => {
                     switch (column.id) {

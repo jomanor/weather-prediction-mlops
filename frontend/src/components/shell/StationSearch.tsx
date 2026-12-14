@@ -6,6 +6,13 @@ import { useCities } from '@/api/queries'
 import type { City } from '@/api/schemas'
 import { cn } from '@/lib/cn'
 
+/* The hint inside the field names the shortcut of this platform: a Mac or an
+ * iPad reads ⌘K, everything else Ctrl K. */
+const IS_MAC =
+  typeof navigator !== 'undefined' &&
+  /mac|iphone|ipad/i.test(`${navigator.platform} ${navigator.userAgent}`)
+const SHORTCUT_HINT = IS_MAC ? '⌘K' : 'Ctrl K'
+
 /**
  * The one station lookup in the shell: a combobox over the cities the backend
  * knows, focused from anywhere by bare `/` or by ⌘K / Ctrl-K.
@@ -19,6 +26,9 @@ export function StationSearch() {
   const [highlight, setHighlight] = useState(0)
   const containerRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  /* Escape closes the list and focuses the field; that focus must not be read
+     as "the user just arrived here" and reopen what Escape just closed. */
+  const skipFocusOpen = useRef(false)
 
   const results = useMemo(() => {
     const term = query.trim().toLowerCase()
@@ -28,6 +38,15 @@ export function StationSearch() {
   }, [cities, query])
 
   useEffect(() => setHighlight(0), [query])
+
+  /* The result count is announced, not just painted: a screen reader only
+     reads the options when it is asked to. */
+  const countLabel =
+    results.length === 1
+      ? '1 estación'
+      : results.length === 0
+        ? 'Sin coincidencias'
+        : `${results.length} estaciones`
 
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
@@ -78,11 +97,17 @@ export function StationSearch() {
     navigate({ pathname: '/stations', search: params.toString() })
   }
 
+  /* Escape is handled on the container, so it also works from an option that
+     has focus: the list closes and focus goes back to the field. */
+  const onContainerKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    skipFocusOpen.current = true
+    setOpen(false)
+    inputRef.current?.focus()
+  }
+
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Escape') {
-      setOpen(false)
-      return
-    }
     if (!results.length) return
     if (event.key === 'ArrowDown') {
       event.preventDefault()
@@ -97,7 +122,11 @@ export function StationSearch() {
   }
 
   return (
-    <div ref={containerRef} className="relative w-full max-w-xs">
+    <div
+      ref={containerRef}
+      className="relative w-full max-w-xs"
+      onKeyDown={onContainerKeyDown}
+    >
       <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-3" />
       <input
         ref={inputRef}
@@ -105,21 +134,50 @@ export function StationSearch() {
         role="combobox"
         aria-expanded={open}
         aria-controls="station-search-results"
+        aria-activedescendant={
+          open && results.length > 0 ? `station-search-option-${highlight}` : undefined
+        }
         aria-label="Buscar estación"
-        title="Buscar estación · atajos: / o ⌘K"
-        placeholder={isLoading ? 'Cargando estaciones…' : 'Buscar estación  /'}
+        title={`Buscar estación · atajos: / o ${SHORTCUT_HINT}`}
+        placeholder={isLoading ? 'Cargando estaciones…' : 'Buscar estación…'}
         value={query}
         onChange={(event) => {
           setQuery(event.target.value)
           setOpen(true)
         }}
-        onFocus={() => setOpen(true)}
+        onFocus={() => {
+          if (skipFocusOpen.current) {
+            skipFocusOpen.current = false
+            return
+          }
+          setOpen(true)
+        }}
+        onClick={() => {
+          skipFocusOpen.current = false
+          setOpen(true)
+        }}
         onKeyDown={onKeyDown}
         className={cn(
-          'h-8 w-full rounded-[3px] border border-line bg-panel pl-8 pr-7 text-xs text-fg focus:border-accent focus:bg-panel-2 focus:outline-none',
+          /* The shortcut hint sits where the clear button appears, so the field
+             keeps one trailing slot and never changes width. */
+          'h-8 w-full rounded-[3px] border border-line bg-panel pl-8 pr-16 text-xs text-fg focus:border-accent focus:bg-panel-2 focus:outline-none',
           'placeholder:text-fg-3 focus:border-accent focus:outline-none',
         )}
       />
+      {!query ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1 text-badge font-medium text-fg-3"
+        >
+          <kbd className="rounded-chip border border-line bg-panel-2 px-1 font-mono leading-4">/</kbd>
+          <kbd className="rounded-chip border border-line bg-panel-2 px-1 font-mono leading-4">
+            {SHORTCUT_HINT}
+          </kbd>
+        </span>
+      ) : null}
+      <p role="status" aria-live="polite" className="sr-only">
+        {open ? countLabel : ''}
+      </p>
       {query ? (
         <button
           type="button"
@@ -138,14 +196,23 @@ export function StationSearch() {
         <ul
           id="station-search-results"
           role="listbox"
-          className="absolute left-0 right-0 top-full z-50 mt-1 max-h-64 overflow-y-auto rounded-[3px] border border-line bg-panel py-1"
+          /* Popover row (§3): a 4 px rise plus opacity at --motion-fast. The
+             pointer never animates the list itself. */
+          className="absolute left-0 right-0 top-full z-50 mt-1 max-h-64 overflow-y-auto rounded-[3px] border border-line bg-panel py-1 transition-[opacity,transform] duration-[var(--motion-fast)] ease-[var(--ease-ui)] starting:translate-y-1 starting:opacity-0"
         >
           {results.map((city, index) => (
-            <li key={city.name} role="option" aria-selected={index === highlight}>
+            <li
+              key={city.name}
+              id={`station-search-option-${index}`}
+              role="option"
+              aria-selected={index === highlight}
+            >
               <button
                 type="button"
                 onPointerEnter={() => setHighlight(index)}
                 onClick={() => choose(city)}
+                /* An instant background swap: arrow keys must not animate the
+                   highlight. */
                 className={cn(
                   'flex w-full items-center px-3 py-1.5 text-left text-xs',
                   index === highlight ? 'bg-panel-2 text-fg' : 'text-fg-2',

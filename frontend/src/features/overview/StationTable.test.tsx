@@ -135,3 +135,18 @@ describe('StationTable data age and sorting', () => {
     expect(dataRows()[0].textContent).toContain('Sevilla')
   })
 })
+
+describe('StationTable row hover', () => {
+  it('tints the row through a ::before opacity layer and moves no text', () => {
+    renderTable()
+    const row = screen.getByRole('row', { name: /Madrid/ })
+
+    expect(row.className).toContain('before:bg-accent-soft')
+    expect(row.className).toContain('before:opacity-0')
+    expect(row.className).toContain('before:transition-opacity')
+    expect(row.className).toContain('hover:before:opacity-100')
+    /* The old colour transition on the row itself is gone. */
+    expect(row.className).not.toContain('hover:bg-panel-2')
+    expect(row.className).not.toMatch(/(^|\s)(transition-(all|colors)|translate-|scale-)/)
+  })
+})

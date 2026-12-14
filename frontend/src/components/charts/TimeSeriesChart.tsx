@@ -242,6 +242,14 @@ export function TimeSeriesChart({
     return [...visible].sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind])
   }, [series, hidden])
 
+  /* Identity of the data actually drawn (extent + sample count), so a new
+     window or a new sample remounts the keyed layer and it crossfades at
+     --motion-fast. An unrelated re-render of the parent does not. */
+  const dataSignature = useMemo(
+    () => `${rows.length}:${rows[0]?.ts ?? 0}:${rows.at(-1)?.ts ?? 0}`,
+    [rows],
+  )
+
   /* Hooks above run unconditionally; only now is it safe to stop rendering. */
   if (!bounds || !current) {
     return (
@@ -304,125 +312,137 @@ export function TimeSeriesChart({
         style={{ height }}
         {...zoom.handlers}
       >
-        <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={rows} margin={CHART_MARGIN}>
-            <CartesianGrid {...chartGridProps(palette)} />
-            <XAxis
-              dataKey="ts"
-              type="number"
-              scale="time"
-              domain={current}
-              allowDataOverflow
-              /* Keep a tick at each end: when Recharts drops the extremes it
-                 places the survivors mid-plot and their labels collide. */
-              interval="preserveStartEnd"
-              minTickGap={96}
-              tickFormatter={xTickFormatter}
-              {...axisProps}
-              tick={<EdgeAwareTick palette={palette} />}
-            />
-
-            {/* Axes are direct children: Recharts 2 collects them by walking
-                its children, and an axis in a Fragment was silently dropped. */}
-            {axes.map((axis) => (
-              <YAxis
-                key={axis.id}
-                yAxisId={axis.id}
-                orientation={axis.orientation ?? 'left'}
-                domain={axis.domain}
-                width={axis.width}
-                tickCount={axis.tickCount}
-                tickFormatter={axis.tickFormatter}
-                label={chartAxisLabel(
-                  palette,
-                  axis.label,
-                  axis.orientation === 'right' ? 'insideRight' : 'insideLeft',
-                )}
-                {...axisProps}
-              />
-            ))}
-
-            <Tooltip
-              cursor={chartLineCursor(palette)}
-              content={
-                <ChartTooltip
-                  title={tooltip.title}
-                  format={tooltip.format}
+        {/* Chart row (§3): the plot enters with opacity + a 4 px rise at
+            --motion-chart. Nothing morphs a path afterwards: Recharts keeps
+            `isAnimationActive={false}` on every series, and the only update
+            motion is the opacity crossfade below. */}
+        <div data-testid="chart-enter" className="h-full transition-[opacity,transform] duration-[var(--motion-chart,320ms)] ease-[var(--ease-ui)] starting:translate-y-1 starting:opacity-0 motion-reduce:starting:translate-y-0">
+          <div
+            key={dataSignature}
+            data-testid="chart-crossfade"
+            className="h-full transition-opacity duration-[var(--motion-fast)] ease-[var(--ease-ui)] starting:opacity-0"
+          >
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart data={rows} margin={CHART_MARGIN}>
+                <CartesianGrid {...chartGridProps(palette)} />
+                <XAxis
+                  dataKey="ts"
+                  type="number"
+                  scale="time"
+                  domain={current}
+                  allowDataOverflow
+                  /* Keep a tick at each end: when Recharts drops the extremes it
+                     places the survivors mid-plot and their labels collide. */
+                  interval="preserveStartEnd"
+                  minTickGap={96}
+                  tickFormatter={xTickFormatter}
+                  {...axisProps}
+                  tick={<EdgeAwareTick palette={palette} />}
                 />
-              }
-            />
 
-            {ordered.map((entry) => {
-              const tooltipType = entry.tooltip === false ? ('none' as const) : undefined
-              const axis = entry.axis ?? axes[0]?.id
-
-              if (entry.kind === 'area') {
-                return (
-                  <Area
-                    key={entry.key}
-                    yAxisId={axis}
-                    type={curve}
-                    dataKey={entry.dataKey}
-                    name={entry.name}
-                    stackId={entry.stackId}
-                    stroke="none"
-                    fill={entry.color}
-                    fillOpacity={entry.fillOpacity ?? 0.16}
-                    connectNulls={connectNulls}
-                    isAnimationActive={false}
-                    tooltipType={tooltipType}
+                {/* Axes are direct children: Recharts 2 collects them by walking
+                    its children, and an axis in a Fragment was silently dropped. */}
+                {axes.map((axis) => (
+                  <YAxis
+                    key={axis.id}
+                    yAxisId={axis.id}
+                    orientation={axis.orientation ?? 'left'}
+                    domain={axis.domain}
+                    width={axis.width}
+                    tickCount={axis.tickCount}
+                    tickFormatter={axis.tickFormatter}
+                    label={chartAxisLabel(
+                      palette,
+                      axis.label,
+                      axis.orientation === 'right' ? 'insideRight' : 'insideLeft',
+                    )}
+                    {...axisProps}
                   />
-                )
-              }
+                ))}
 
-              if (entry.kind === 'bar') {
-                return (
-                  <Bar
-                    key={entry.key}
-                    yAxisId={axis}
-                    dataKey={entry.dataKey}
-                    name={entry.name}
-                    fill={entry.color}
-                    fillOpacity={entry.fillOpacity ?? 0.6}
-                    maxBarSize={14}
-                    isAnimationActive={false}
-                    tooltipType={tooltipType}
-                  />
-                )
-              }
-
-              return (
-                <Line
-                  key={entry.key}
-                  yAxisId={axis}
-                  type={curve}
-                  dataKey={entry.dataKey}
-                  name={entry.name}
-                  stroke={entry.color}
-                  strokeWidth={entry.strokeWidth ?? SERIES_WIDTH}
-                  strokeDasharray={entry.dash}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  dot={false}
-                  activeDot={{ r: 3, strokeWidth: 0, fill: entry.color }}
-                  connectNulls={connectNulls}
-                  isAnimationActive={false}
-                  tooltipType={tooltipType}
+                <Tooltip
+                  cursor={chartLineCursor(palette)}
+                  content={
+                    <ChartTooltip
+                      title={tooltip.title}
+                      format={tooltip.format}
+                    />
+                  }
                 />
-              )
-            })}
 
-            {rows.length > 1 ? (
-              <ChartBrush
-                rows={rows}
-                palette={palette}
-                startIndex={brush.startIndex}
-                endIndex={brush.endIndex}
-                onSelect={setView}
-              />
-            ) : null}
-          </ComposedChart>
-        </ResponsiveContainer>
+                {ordered.map((entry) => {
+                  const tooltipType = entry.tooltip === false ? ('none' as const) : undefined
+                  const axis = entry.axis ?? axes[0]?.id
+
+                  if (entry.kind === 'area') {
+                    return (
+                      <Area
+                        key={entry.key}
+                        yAxisId={axis}
+                        type={curve}
+                        dataKey={entry.dataKey}
+                        name={entry.name}
+                        stackId={entry.stackId}
+                        stroke="none"
+                        fill={entry.color}
+                        fillOpacity={entry.fillOpacity ?? 0.16}
+                        connectNulls={connectNulls}
+                        isAnimationActive={false}
+                        tooltipType={tooltipType}
+                      />
+                    )
+                  }
+
+                  if (entry.kind === 'bar') {
+                    return (
+                      <Bar
+                        key={entry.key}
+                        yAxisId={axis}
+                        dataKey={entry.dataKey}
+                        name={entry.name}
+                        fill={entry.color}
+                        fillOpacity={entry.fillOpacity ?? 0.6}
+                        maxBarSize={14}
+                        isAnimationActive={false}
+                        tooltipType={tooltipType}
+                      />
+                    )
+                  }
+
+                  return (
+                    <Line
+                      key={entry.key}
+                      yAxisId={axis}
+                      type={curve}
+                      dataKey={entry.dataKey}
+                      name={entry.name}
+                      stroke={entry.color}
+                      strokeWidth={entry.strokeWidth ?? SERIES_WIDTH}
+                      strokeDasharray={entry.dash}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      dot={false}
+                      activeDot={{ r: 3, strokeWidth: 0, fill: entry.color }}
+                      connectNulls={connectNulls}
+                      isAnimationActive={false}
+                      tooltipType={tooltipType}
+                    />
+                  )
+                })}
+
+                {rows.length > 1 ? (
+                  <ChartBrush
+                    rows={rows}
+                    palette={palette}
+                    startIndex={brush.startIndex}
+                    endIndex={brush.endIndex}
+                    onSelect={setView}
+                  />
+                ) : null}
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
       </div>
 
       <SeriesLegend items={legend} onToggle={toggle} label={legendLabel} className="px-1" />
