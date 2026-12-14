@@ -476,7 +476,6 @@ export function StationMap({
       if (cancelled || mapRef.current !== map) return;
       const panel = palette.panel;
       const lineStrong = palette.lineStrong;
-      const line = palette.line;
       const fg = palette.text;
       const accent = palette.accent;
       const hillshadeShadow = isDark
@@ -535,11 +534,15 @@ export function StationMap({
             source: STATIONS_SOURCE,
             filter: UNCLUSTERED_FILTER,
             paint: {
-              "circle-color": panel,
-              "circle-stroke-color": line,
-              "circle-stroke-width": 1,
-              "circle-radius": 14,
-              "circle-opacity": 0.92,
+              /* A ring, not a filled disc: an opaque 28 px circle painted over
+                 the basemap sliced city labels in half ("Mad|rid"). The wind
+                 canvas already clears a 40 px hole around each station, so the
+                 glyph keeps its contrast without hiding the map's own text. */
+              "circle-color": "transparent",
+              "circle-stroke-color": lineStrong,
+              "circle-stroke-width": 1.5,
+              "circle-radius": 13,
+              "circle-translate": [0, -18],
             },
           });
         }
@@ -554,6 +557,7 @@ export function StationMap({
               "circle-stroke-color": accent,
               "circle-stroke-width": 2,
               "circle-radius": 17,
+              "circle-translate": [0, -18],
             },
           });
         }
@@ -574,6 +578,9 @@ export function StationMap({
               "icon-ignore-placement": true,
             },
             paint: {
+              /* Sit above the basemap's anchor dot and its city label; at the
+                 point itself the glyph covered the last letters of "Bilbao". */
+              "icon-translate": [0, -18],
               "icon-color": rampStepExpression("temp", "temperature"),
               "icon-halo-color": fg,
               "icon-halo-width": 0.7,

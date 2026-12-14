@@ -103,11 +103,20 @@ export function MobileMapLayers({ map, ...settings }: MobileMapLayersProps) {
       map && typeof map.getContainer === 'function'
         ? map.getContainer().getBoundingClientRect().top
         : 0
-    const top = Math.max(PEEK_HEIGHT, mapTop + PEEK_HEIGHT)
+    /* Keep the map's own controls (top 12-56 px) visible, but never let the
+       page's header position squeeze the sheet into a single usable detent:
+       with the map low on the page, `mapTop + 144` left 248 px in an 844 px
+       viewport, so "Media" and "Completa" were the same height. */
+    const navHeight = 64
+    const usable = window.innerHeight - navHeight
+    const top = Math.max(
+      PEEK_HEIGHT,
+      Math.min(mapTop + PEEK_HEIGHT, usable - PEEK_HEIGHT - 240),
+    )
     sheet.style.setProperty('--map-sheet-top', `${top}px`)
-    const measured = sheet.getBoundingClientRect().height
-    const full = measured > 0 ? measured : Math.max(PEEK_HEIGHT, window.innerHeight - top - 64)
-    const half = Math.min(full, Math.max(320, Math.min(window.innerHeight * 0.5, 480)))
+    const full = Math.max(PEEK_HEIGHT + 240, usable - top)
+    /* Three distinct detents, always: half stays below full by at least 80 px. */
+    const half = Math.min(Math.max(320, Math.min(window.innerHeight * 0.5, 480)), full - 80)
     geometryRef.current = { full, half, peek: Math.min(PEEK_HEIGHT, full), top }
     applyTranslate(translateFor(detentRef.current, geometryRef.current))
   }, [applyTranslate, map])
@@ -344,7 +353,7 @@ export function MobileMapLayers({ map, ...settings }: MobileMapLayersProps) {
                 bottom: 'calc(var(--nav-h) + var(--safe-bottom))',
                 transform: `translate3d(0, ${translateRef.current}px, 0)`,
               }}
-              className="map-sheet fixed inset-x-0 z-40 flex flex-col overflow-hidden rounded-t-[4px] border-t border-line bg-panel shadow-sheet sm:hidden"
+              className="map-sheet fixed inset-x-0 z-40 flex select-none flex-col overflow-hidden rounded-t-[4px] border-t border-line bg-panel shadow-sheet sm:hidden"
             >
               <div
                 role="slider"
