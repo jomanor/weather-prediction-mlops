@@ -44,7 +44,7 @@ const STREAMLINE_STEPS = 18
 const KM_PER_DEG_LAT = 110.57
 const KM_PER_DEG_LON = 111.32
 /** Clear a disc under each station so the glyphs stay above the field. */
-const STATION_CLEAR_RADIUS_PX = 11
+const STATION_CLEAR_RADIUS_PX = 20
 /** Above this pitch the far half of the viewport is compressed; stop drawing. */
 const MAX_DRAW_PITCH = 60
 
@@ -53,10 +53,12 @@ const MAX_DRAW_PITCH = 60
  * Chosen against CARTO Positron (light) and Dark Matter (dark); pure white
  * disappears on the light basemap, so neither palette uses it.
  */
-const WIND_LIGHT = ['#64748b', '#3f5872', '#244261', '#102a46'] as const
-const WIND_DARK = ['#7b8ba1', '#9fb4ca', '#c6d8e8', '#edf6ff'] as const
-const STROKE_WIDTH = [0.7, 0.9, 1.2, 1.5] as const
-const STROKE_ALPHA = [0.35, 0.48, 0.62, 0.78] as const
+const WIND_FALLBACK_LIGHT = ['#33445f', '#2b4f6c', '#174c6c', '#083f59'] as const
+const WIND_FALLBACK_DARK = ['#8b9bb4', '#a4b6ca', '#bfd0df', '#dce8f2'] as const
+/* Constant width: speed is encoded by colour only, never by a second visual
+ * magnitude. Layer opacity (CSS) is the single alpha control, so the stroke is
+ * drawn fully opaque and never multiplied twice. */
+const STROKE_WIDTH = 1.25
 
 export interface WindFieldCanvasProps {
   /** Live MapLibre instance; `null` until the map has been created. */
@@ -96,18 +98,12 @@ function degreesPerStep(
   out[1] = (v * seconds * ADVECTION_SCALE) / KM_PER_DEG_LAT
 }
 
-interface Palettes {
-  colors: readonly string[]
-  widths: readonly number[]
-  alphas: readonly number[]
-}
-
-function paletteFor(dark: boolean): Palettes {
-  return {
-    colors: dark ? WIND_DARK : WIND_LIGHT,
-    widths: STROKE_WIDTH,
-    alphas: STROKE_ALPHA,
-  }
+function readWindRamp(dark: boolean): readonly string[] {
+  const fallback = dark ? WIND_FALLBACK_DARK : WIND_FALLBACK_LIGHT
+  if (typeof document === 'undefined') return fallback
+  const style = getComputedStyle(document.documentElement)
+  const colors = fallback.map((value, index) => style.getPropertyValue(`--wind-${index + 1}`).trim() || value)
+  return colors
 }
 
 /** Ramp index for a sampled speed, clamped to the four-step legend domain. */
@@ -162,7 +158,7 @@ export function WindFieldCanvas({
     const sample = new Float32Array(2)
     const delta = new Float32Array(2)
 
-    const palettes = paletteFor(
+    const windRamp = readWindRamp(
       typeof document !== 'undefined' && document.documentElement.classList.contains('dark'),
     )
     const width = { value: 0 }
@@ -275,9 +271,9 @@ export function WindFieldCanvas({
           }
           ctx.lineTo(projected.x, projected.y)
         }
-        ctx.strokeStyle = palettes.colors[step]
-        ctx.lineWidth = palettes.widths[step]
-        ctx.globalAlpha = palettes.alphas[step]
+        ctx.strokeStyle = windRamp[step]
+        ctx.lineWidth = STROKE_WIDTH
+        ctx.globalAlpha = 1
         ctx.stroke()
       }
       ctx.globalAlpha = 1
@@ -338,9 +334,9 @@ export function WindFieldCanvas({
         x[index] = projected.x
         y[index] = projected.y
         const step = rampIndex(speed)
-        ctx.strokeStyle = palettes.colors[step]
-        ctx.lineWidth = palettes.widths[step]
-        ctx.globalAlpha = palettes.alphas[step]
+        ctx.strokeStyle = windRamp[step]
+        ctx.lineWidth = STROKE_WIDTH
+        ctx.globalAlpha = 1
         ctx.beginPath()
         ctx.moveTo(fromX, fromY)
         ctx.lineTo(projected.x, projected.y)
@@ -388,6 +384,18 @@ export function WindFieldCanvas({
       moving = true
       stop()
       clear()
+    }
+    /* Following the camera means re-projecting the whole field; doing that per
+       `move` event was the cost that made panning stutter. One static frame per
+       animation frame keeps the field attached without the pile-up. */
+    let moveFrame = 0
+    const onMove = () => {
+      if (moveFrame) return
+      moveFrame = requestAnimationFrame(() => {
+        moveFrame = 0
+        if (disposed || !moving) return
+        drawStreamlines()
+      })
     }
     const onMoveEnd = () => {
       moving = false
@@ -437,6 +445,7 @@ export function WindFieldCanvas({
     else start()
 
     map.on('movestart', onMoveStart)
+    map.on('move', onMove)
     map.on('moveend', onMoveEnd)
     map.on('resize', onResize)
     document.addEventListener('visibilitychange', onVisibility)
@@ -450,6 +459,8 @@ export function WindFieldCanvas({
          instance starts from a clean bitmap. */
       clear()
       map.off('movestart', onMoveStart)
+      map.off('move', onMove)
+      if (moveFrame) cancelAnimationFrame(moveFrame)
       map.off('moveend', onMoveEnd)
       map.off('resize', onResize)
       document.removeEventListener('visibilitychange', onVisibility)

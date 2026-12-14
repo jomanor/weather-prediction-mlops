@@ -170,9 +170,9 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
     minzoom: 0,
     maxzoom: 22,
     defaultVisible: true,
-    /* 35 % washed out to nothing on the light basemap; 65 % is the value the
-       streamlet palette was tuned against. */
-    defaultOpacity: 0.65,
+    /* 35 % washed out to nothing on the light basemap; 60 % is the value the
+       v3 ramp was tuned against. */
+    defaultOpacity: 0.6,
     userToggle: true,
     /* The field is drawn from 14 observations, not from a model: say so where
        the layer is switched on, not only in a tooltip. */

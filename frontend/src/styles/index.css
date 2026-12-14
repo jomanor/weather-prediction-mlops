@@ -126,10 +126,11 @@
   --rain-4: #2373b0;
   --rain-5: #123f73;
 
-  --wind-1: #aeb8c8;
-  --wind-2: #8593a8;
-  --wind-3: #5b6b85;
-  --wind-4: #33445f;
+  /* Wind ramp tuned for Positron/Topo: dark enough to read as thin strokes. */
+  --wind-1: #33445f;
+  --wind-2: #2b4f6c;
+  --wind-3: #174c6c;
+  --wind-4: #083f59;
 
   --grid: rgb(15 20 26 / 0.08);
 
@@ -185,10 +186,10 @@
   --rain-4: #57a8d8;
   --rain-5: #8fd0f0;
 
-  --wind-1: #46536b;
-  --wind-2: #64748e;
-  --wind-3: #8b9bb4;
-  --wind-4: #b9c6d8;
+  --wind-1: #8b9bb4;
+  --wind-2: #a4b6ca;
+  --wind-3: #bfd0df;
+  --wind-4: #dce8f2;
 
   --grid: rgb(233 236 240 / 0.07);
   --shadow: 0 1px 2px rgb(0 0 0 / 0.4);

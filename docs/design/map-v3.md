@@ -38,7 +38,7 @@ Panel de mapa:   overflow-hidden
 Viewport:        h-[clamp(400px,58svh,520px)] sm:h-[520px]
                  xl:h-[clamp(560px,calc(100svh-260px),680px)]
 Panel estaciones: min-w-0 overflow-hidden
-Región de tabla: max-h-[360px] overflow-auto sm:max-h-[360px] xl:h-72
+Región de tabla: overflow-auto sm:max-h-[360px] xl:h-72
 ```
 
 `MapSkeleton`, el fallback de `Suspense`, el error y el mapa ocupan exactamente el mismo viewport. La región de la tabla, no el documento, tiene scroll horizontal y vertical. En teléfono la tabla usa su altura natural para no crear dos scrolls anidados.
@@ -61,7 +61,7 @@ A 900 px de alto, el viewport grande mide 640 px. Con el sidebar a su máximo de
 
 - En ≥768 px, `NavigationControl` con zoom **y brújula** está abajo a la derecha, a 12 px; `ScaleControl` está abajo a la izquierda, a 12 px. La brújula restaura bearing 0 y pitch 0 al activarla.
 - A 768–1279 px, el panel expandido ocupa `left:12px; top:12px; width:288px; max-height:calc(100% - 76px)`: quedan 64 px libres abajo para la escala y nunca llega a la columna de zoom.
-- En <768 px, zoom/brújula van **arriba a la derecha** a 12 px; el botón Capas va arriba a la izquierda y la escala a 64 px desde arriba. El detente completo deja libres los primeros 144 px de pantalla, por lo que tampoco tapa estos controles.
+- En <768 px, zoom/brújula van **arriba a la derecha** a 12 px; el botón Capas va arriba a la izquierda y la escala a 64 px desde arriba. El detente completo empieza como pronto 144 px por debajo del borde superior **del mapa**, por lo que tampoco tapa estos controles.
 - En coarse pointer, cada botón MapLibre mide 44 × 44. La escala usa unidades métricas/imperiales de `usePreferences`, no una segunda preferencia.
 - `RadarControls` se ancla abajo al centro, `left:50%; transform:translateX(-50%)`, con 12 px de margen y sin ocupar las zonas de escala/zoom. A 768–1279 px con panel abierto se limita al espacio libre a la derecha del panel; en teléfono queda por encima del detente peek.
 
@@ -128,7 +128,7 @@ Se reorganiza `MapLayersControl.tsx` sin duplicar la lógica entre desktop y mó
 | `LayerCatalogue` | Solo capas disponibles (`visible === false`), acción Añadir y disponibilidad. |
 | `LayerLegend` | Rampa y descripción de una sola capa; sustituye `RampLegends` global. |
 
-`MapLayersControlProps` añade `onReorder(id: LayerId, beforeId: LayerId | null): void`. `use-layer-prefs.ts` añade `reorder`, que realiza **una** actualización del array bottom→top y una escritura de `meteoml.layers.v1`; `onMove` se conserva para Alt+↑/↓. Estaciones permanece `userToggle:false`, siempre arriba y fuera del orden de overlays. No se crea otro store ni otro formato de preferencias de capa.
+`MapLayersControlProps` añade `onReorder(id: string, beforeId: string | null): void`. `use-layer-prefs.ts` añade `reorder`, que realiza **una** actualización del array bottom→top y una escritura de `meteoml.layers.v1`; `onMove` se conserva para Alt+↑/↓. Estaciones permanece `userToggle:false`, siempre arriba y fuera del orden de overlays. No se crea otro store ni otro formato de preferencias de capa.
 
 ### 4.2 Vista por defecto y primeros diez segundos
 
@@ -168,13 +168,20 @@ En una fila activa, el chevron **«Ajustes de [capa]»** revela en este orden: o
 
 ### 5.1 Detentes y geometría
 
-La sheet tiene ancho 100 %, borde superior de 1 px `--line`, `border-radius:4px 4px 0 0`, fondo opaco `--panel` y `shadow-sheet` existente. Su borde inferior queda en `calc(var(--nav-h) + var(--safe-bottom))`. Las alturas visibles son:
+La sheet tiene ancho 100 %, borde superior de 1 px `--line`, `border-radius:4px 4px 0 0`, fondo opaco `--panel` y `shadow-sheet` existente. Su borde inferior queda en `calc(var(--nav-h) + var(--safe-bottom))`. La posición se calcula respecto al mapa real, no se presupone que el mapa empiece en el píxel cero de la ventana:
+
+```css
+/* Se actualiza al abrir y en scroll/resize, coalescido a un RAF. */
+--map-sheet-top: max(144px, calc(var(--map-viewport-top) + 144px));
+```
+
+`--map-viewport-top` es `map.getContainer().getBoundingClientRect().top` en px. Así el detente completo comienza bajo la fila de controles del mapa aunque `PageHeader` o el shell ocupen la parte superior. Las alturas visibles son:
 
 | Detente | Altura visible | Contenido |
 |---|---:|---|
-| **Peek** | **144 px** | Handle 24 px, cabecera 44 px y resumen Activas/Añadir de 76 px. |
-| **Half** | **`clamp(320px, 50svh, 480px)`** | Lista activa o catálogo con scroll interno. Valor inicial al abrir. |
-| **Full** | **`calc(100svh - var(--nav-h) - var(--safe-bottom) - 144px)`** | Todo el contenido; deja 144 px superiores para Capas, escala y zoom/brújula. |
+| **Peek** | **144 px**, limitado a la altura full | Handle 24 px, cabecera 44 px y resumen Activas/Añadir de 76 px. |
+| **Half** | **`min(clamp(320px, 50svh, 480px), altura full)`** | Lista activa o catálogo con scroll interno. Valor inicial al abrir. |
+| **Full** | **`calc(100svh - var(--nav-h) - var(--safe-bottom) - var(--map-sheet-top))`** | Todo el contenido; deja visibles Capas, escala y zoom/brújula. |
 
 La caja tiene la altura full reservada y los detentes se obtienen únicamente cambiando `transform:translateY(...)`; no se transiciona height. `overflow:hidden` recorta el contenido bajo peek y el contenido de half/full usa `overflow-y:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch`. El momentum nativo se permite solo en ese scroll.
 
@@ -310,7 +317,7 @@ Solo Source Sans 3 conserva preload. Instrument Sans carga bajo demanda. Tras mi
 ### Geometría y overflow
 
 - [ ] Con almacenamiento vacío, DevTools confirma a **1440**: mapa 912 px, sidebar 256 px, estaciones 1168 × 288; a **1280**: 752/256/1008 × 288. Al contraer: mapas 1120 y 960, rail 48.
-- [ ] A **768**: mapa 720 × 520, botón 44 × 44, panel flotante 288 y alto ≤444; a **390**: mapa 358 × fórmula 58svh; a **360**: mapa 328. La sheet ocupa el ancho del viewport y sus tres alturas coinciden con §5.
+- [ ] A **768**: mapa 720 × 520, botón 44 × 44, panel flotante 288 y alto ≤444; a **390**: mapa 358 × fórmula 58svh; a **360**: mapa 328. La sheet ocupa el ancho del viewport y sus tres alturas coinciden con §5, medidas desde el borde superior real del mapa.
 - [ ] En 360, 390, 768, 1280 y 1440, `document.documentElement.scrollWidth <= innerWidth`. Repetir al 200 % de zoom y con la leyenda más larga abierta. Solo tabla/lista/sheet desplazan su propia región.
 - [ ] Los rects de sidebar/panel/sheet no intersectan zoom, brújula ni escala en abierto, contraído, resize extremo y los tres detentes. RadarControls tampoco los tapa.
 - [ ] Skeleton, error y éxito tienen idéntico viewport; `PerformanceObserver` registra CLS ≤0,02 sin interacción. Abrir, cerrar y redimensionar no desplaza `PageHeader` ni nav y no produce saltos al recargar preferencias.

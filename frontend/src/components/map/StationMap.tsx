@@ -495,7 +495,7 @@ export function StationMap({
               "circle-color": panel,
               "circle-stroke-color": line,
               "circle-stroke-width": 1,
-              "circle-radius": 9,
+              "circle-radius": 14,
               "circle-opacity": 0.92,
             },
           });
@@ -510,7 +510,7 @@ export function StationMap({
               "circle-color": "transparent",
               "circle-stroke-color": accent,
               "circle-stroke-width": 2,
-              "circle-radius": 12,
+              "circle-radius": 17,
             },
           });
         }

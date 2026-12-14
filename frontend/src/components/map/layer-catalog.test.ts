@@ -58,7 +58,7 @@ describe('layer catalogue', () => {
     expect(layerById('wind')).toMatchObject({
       renderer: 'wind',
       defaultVisible: true,
-      defaultOpacity: 0.65,
+      defaultOpacity: 0.6,
       userToggle: true,
     })
     /* Honesty: the layer says what it is where it is switched on. */
@@ -112,7 +112,7 @@ describe('stored layer prefs', () => {
       visible: false,
       opacity: layerById('topo-relief')!.defaultOpacity,
     })
-    expect(parsed[4]).toEqual({ id: 'wind', visible: true, opacity: 0.65 })
+    expect(parsed[4]).toEqual({ id: 'wind', visible: true, opacity: 0.6 })
   })
 
   it('keeps the user order and round-trips through serialize', () => {
