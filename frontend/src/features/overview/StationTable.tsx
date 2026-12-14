@@ -201,8 +201,15 @@ export const StationTable = memo(function StationTable({ rows }: StationTablePro
           />
         </div>
       </div>
-      <div className="overflow-x-auto">
-        <table className="w-full table-fixed border-collapse text-xs">
+      <div
+        /* A wide table scrolls inside its own labelled region instead of
+           squeezing every cell into an ellipsis. */
+        role="region"
+        aria-label="Tabla de estaciones"
+        tabIndex={0}
+        className="overflow-x-auto"
+      >
+        <table className="w-full min-w-[30rem] border-collapse text-xs">
           <colgroup>
             {columns.map((column) => (
               <col key={column.id} style={{ width: column.width }} />

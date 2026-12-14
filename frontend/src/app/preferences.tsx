@@ -21,6 +21,7 @@ import {
   UNITS_KEY,
   readChartDefaults,
   readEnum,
+  readOptionalEnum,
   writeChartDefaults,
   writeEnum,
   type AccentId,
@@ -106,10 +107,11 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   const [systemDark, setSystemDark] = useState(prefersDark)
   const [systemReduced, setSystemReduced] = useState(prefersReducedMotion)
   const [chartDefaults, setChartDefaultsState] = useState<ChartDefaults>(readChartDefaults)
-  /* Explicit choice wins; before the first choice the basemap follows the OS
-     theme so the initial view still matches the rest of the shell. */
-  const [basemap, setBasemapState] = useState<BasemapId>(() =>
-    readEnum(BASEMAP_KEY, BASEMAPS, prefersDark() ? 'dark' : 'positron'),
+  /* Explicit choice wins; until there is one the basemap follows the *resolved*
+     theme, so flipping to dark does not leave a white map in a dark shell.
+     `null` is what distinguishes "never chosen" from "chose positron". */
+  const [explicitBasemap, setExplicitBasemap] = useState<BasemapId | null>(() =>
+    readOptionalEnum(BASEMAP_KEY, BASEMAPS),
   )
 
   useEffect(() => {
@@ -128,6 +130,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const isDark = theme === 'dark' || (theme === 'system' && systemDark)
+  const basemap: BasemapId = explicitBasemap ?? (isDark ? 'dark' : 'positron')
   const effectiveMotion = resolveMotion(motion, systemReduced)
 
   /* The `dark` class and the preference attributes live on <html>, so the chart
@@ -175,7 +178,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const setBasemap = useCallback((next: BasemapId) => {
-    setBasemapState(next)
+    setExplicitBasemap(next)
     writeEnum(BASEMAP_KEY, next)
   }, [])
 

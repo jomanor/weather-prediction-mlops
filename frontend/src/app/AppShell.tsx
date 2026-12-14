@@ -33,6 +33,14 @@ export function AppShell() {
 
   return (
     <div className="min-h-screen bg-bg">
+      {/* Keyboard entry point: the rail has eleven focusable items before the
+          content, so a skip link is the difference between usable and hostile. */}
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-control focus:border focus:border-line focus:bg-panel focus:px-3 focus:py-2 focus:text-body focus:text-fg"
+      >
+        Saltar al contenido
+      </a>
       <aside
         aria-label="MeteoML"
         className={cn(
@@ -53,14 +61,14 @@ export function AppShell() {
           </NavLink>
         </div>
 
-        <div className="col-start-2 row-start-1 flex items-center gap-2 pr-3 md:pr-4 xl:row-start-4 xl:mt-auto xl:flex-col xl:items-stretch xl:gap-3 xl:border-t xl:border-line xl:p-4">
+        <div className="col-start-2 row-start-1 flex items-center gap-2 pr-3 md:pr-4 xl:col-start-1 xl:row-start-4 xl:mt-auto xl:flex-col xl:items-stretch xl:gap-3 xl:border-t xl:border-line xl:p-4">
           <div className="hidden text-caption text-fg-3 xl:block">Unidades</div>
           <UnitToggle />
           <div className="hidden text-caption text-fg-3 xl:mt-2 xl:block">Tema</div>
           <ThemeToggle />
         </div>
 
-        <div className="col-span-2 row-start-2 min-w-0 border-t border-line px-4 py-2 md:col-span-1 md:col-start-2 md:row-start-1 md:flex md:items-center md:border-0 md:px-0 md:py-0 xl:col-auto xl:row-start-2 xl:block xl:px-4 xl:py-0">
+        <div className="col-span-2 row-start-2 min-w-0 border-t border-line px-4 py-2 md:col-span-1 md:col-start-2 md:row-start-1 md:flex md:items-center md:border-0 md:px-0 md:py-0 xl:col-span-1 xl:row-start-2 xl:block xl:px-4 xl:py-0">
           <StationSearch />
         </div>
 
@@ -69,7 +77,7 @@ export function AppShell() {
           className={cn(
             'fixed inset-x-0 bottom-0 z-40 grid h-[calc(var(--nav-h)+var(--safe-bottom))] grid-cols-4 border-t border-line bg-panel pb-[var(--safe-bottom)]',
             'md:static md:col-span-3 md:row-start-2 md:flex md:h-11 md:items-stretch md:justify-center md:border-t md:border-b-0 md:pb-0',
-            'xl:col-auto xl:row-start-3 xl:flex-col xl:items-stretch xl:justify-start xl:gap-0.5 xl:self-start xl:border-t-0 xl:px-2 xl:pt-2',
+            'xl:col-span-1 xl:row-start-3 xl:flex-col xl:items-stretch xl:justify-start xl:gap-0.5 xl:self-start xl:border-t-0 xl:px-2 xl:pt-2',
           )}
         >
           {NAV_ITEMS.map((item) => {
@@ -99,7 +107,7 @@ export function AppShell() {
       </aside>
 
       <div className="flex min-h-screen flex-col xl:pl-56">
-        <main ref={main} className="min-w-0 flex-1">
+        <main id="main" ref={main} tabIndex={-1} className="min-w-0 flex-1 focus:outline-none">
           <div key={location.pathname} className="route-enter mx-auto w-full max-w-[90rem]">
             <Outlet />
           </div>

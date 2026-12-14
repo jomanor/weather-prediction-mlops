@@ -64,6 +64,21 @@ function isOneOf<T extends string | number>(
 }
 
 /** Read an enum value; anything else (missing, corrupt, blocked) is the default. */
+/**
+ * Like `readEnum`, but `null` when nothing valid is stored — the difference
+ * between "the user chose positron" and "nobody chose anything yet". The basemap
+ * needs it: without an explicit choice it follows the theme, and a stored value
+ * would freeze the light basemap into a dark shell.
+ */
+export function readOptionalEnum<T extends string>(key: string, options: readonly T[]): T | null {
+  try {
+    const value = localStorage.getItem(key)
+    return isOneOf(options, value) ? value : null
+  } catch {
+    return null
+  }
+}
+
 export function readEnum<T extends string>(
   key: string,
   options: readonly T[],
