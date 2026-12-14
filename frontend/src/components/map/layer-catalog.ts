@@ -316,6 +316,37 @@ export function serializeLayers(prefs: readonly LayerPref[]): string {
   })
 }
 
+/**
+ * Move one overlay so it sits immediately above `beforeId` in the control's
+ * top→bottom view. `beforeId === null` puts it below every visible overlay.
+ *
+ * The array stays bottom→top, so "above the target row" is the target's index
+ * plus one. Hidden entries are never reordered among themselves; only the
+ * dragged entry changes slots, which is invisible until the layer is shown
+ * again.
+ */
+export function reorderLayerPref(
+  prefs: readonly LayerPref[],
+  id: string,
+  beforeId: string | null,
+): LayerPref[] {
+  const moving = prefs.find((pref) => pref.id === id)
+  if (!moving) return [...prefs]
+  const rest = prefs.filter((pref) => pref.id !== id)
+  let index: number
+  if (beforeId === null) {
+    const lowestVisible = rest.find((pref) => pref.visible)
+    index = lowestVisible ? rest.indexOf(lowestVisible) : 0
+  } else {
+    const target = rest.findIndex((pref) => pref.id === beforeId)
+    if (target < 0) return [...prefs]
+    index = target + 1
+  }
+  const next = [...rest]
+  next.splice(index, 0, moving)
+  return next
+}
+
 /** Move one step in MapLibre's stack: `up` is higher z (later in the array). */
 export function moveLayerPref(prefs: readonly LayerPref[], id: string, direction: 'up' | 'down'): LayerPref[] {
   const index = prefs.findIndex((pref) => pref.id === id)

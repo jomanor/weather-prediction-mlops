@@ -7,7 +7,7 @@ does not carry, and dropping the value when it is a stringly-typed number.
 
 from datetime import datetime, timedelta, timezone
 
-from app.repositories.city_repo import city_from_doc
+from app.repositories.city_repo import CityRepository, city_from_doc
 from app.repositories.model_repo import SLIM_PROJECTION, ModelRepository, model_from_doc
 from app.repositories.prediction_repo import PredictionRepository, prediction_from_doc
 from tests.fakes import FakeMongoCollection, FakeMongoDb
@@ -384,3 +384,55 @@ def test_city_from_doc_recovers_the_seed_country_of_a_pre_migration_row():
 def test_city_from_doc_still_refuses_an_unknown_name_without_a_country():
     """Refusing an unknown row beats guessing a country and colliding two stations."""
     assert city_from_doc({"name": "Nowhere", "latitude": 1.0, "longitude": 2.0}) is None
+
+
+class _Cities:
+    """Minimal Motor double for the registry identity rules."""
+
+    def __init__(self, documents):
+        self.documents = list(documents)
+
+    async def find_one(self, query):
+        for document in self.documents:
+            if all(document.get(key) == value for key, value in query.items()):
+                return document
+        return None
+
+    async def replace_one(self, query, document, upsert=False):
+        for index, existing in enumerate(self.documents):
+            if all(existing.get(key) == value for key, value in query.items()):
+                self.documents[index] = document
+                return
+        if upsert:
+            self.documents.append(document)
+
+
+class _Db:
+    def __init__(self, cities):
+        self.cities = cities
+
+    def __getitem__(self, name):
+        assert name == "cities"
+        return self.cities
+
+
+async def test_get_sees_a_pre_migration_row_so_upsert_does_not_duplicate_it():
+    """A legacy row without `country` must still be the same station.
+
+    Otherwise POSTing an existing seeded city inserted a second document, and the
+    read fallback then served both as the same station.
+    """
+    cities = _Cities([{"name": "Madrid", "name_key": "madrid", "latitude": 40.4, "longitude": -3.7}])
+    repo = CityRepository(_Db(cities))
+
+    found = await repo.get("Madrid", "ES")
+
+    assert found is not None
+    assert found.country == "ES"
+
+
+async def test_get_still_rejects_a_legacy_row_from_another_country():
+    cities = _Cities([{"name": "Pasadena", "name_key": "pasadenana", "latitude": 1.0, "longitude": 2.0}])
+    repo = CityRepository(_Db(cities))
+
+    assert await repo.get("Nowhere", "ES") is None

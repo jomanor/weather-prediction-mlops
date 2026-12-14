@@ -389,11 +389,25 @@ export function WindFieldCanvas({
        `move` event was the cost that made panning stutter. One static frame per
        animation frame keeps the field attached without the pile-up. */
     let moveFrame = 0
+    let lastMoveDraw = 0
     const onMove = () => {
       if (moveFrame) return
-      moveFrame = requestAnimationFrame(() => {
+      moveFrame = requestAnimationFrame((time) => {
         moveFrame = 0
         if (disposed || !moving) return
+        /* Same 24 fps budget as the advecting loop: a static frame is still
+           1 000 x 18 samples + projections, and the camera gesture is the
+           moment the main thread is busiest. */
+        if (time - lastMoveDraw < FRAME_MS) {
+          moveFrame = requestAnimationFrame((next) => {
+            moveFrame = 0
+            if (disposed || !moving) return
+            lastMoveDraw = next
+            drawStreamlines()
+          })
+          return
+        }
+        lastMoveDraw = time
         drawStreamlines()
       })
     }

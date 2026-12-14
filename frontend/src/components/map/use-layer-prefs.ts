@@ -6,6 +6,7 @@ import {
   defaultLayerPrefs,
   moveLayerPref,
   parseStoredLayers,
+  reorderLayerPref,
   serializeLayers,
   type LayerPref,
   type MapLayerSpec,
@@ -83,5 +84,12 @@ export function useLayerPrefs(catalog: readonly MapLayerSpec[] = LAYER_CATALOG) 
     setLayers((previous) => moveLayerPref(previous, id, direction))
   }, [])
 
-  return { layers, setVisible, setOpacity, move }
+  /* Pointer drags commit once on release: one array update, one persisted
+     write. Kept separate from `move` because the target is a row id, not a
+     direction, and Alt+↑/↓ must not go through the drag geometry. */
+  const reorder = useCallback((id: string, beforeId: string | null) => {
+    setLayers((previous) => reorderLayerPref(previous, id, beforeId))
+  }, [])
+
+  return { layers, setVisible, setOpacity, move, reorder }
 }
