@@ -64,6 +64,8 @@ export interface MapLayerSpec {
   /** Gets visibility/opacity/order controls. The station layer never does. */
   userToggle: boolean
   legend?: readonly LayerLegendSpec[]
+  /** One plain sentence, shown in the catalogue while the layer is available. */
+  description?: string
   /** Non-blocking sentence shown under the row while the layer is on. */
   note?: string
   /** Buildings only exist in the CARTO vector basemaps, not the raster topo one. */
@@ -97,6 +99,7 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
     defaultVisible: false,
     defaultOpacity: 0.35,
     userToggle: true,
+    description: 'Sombreado del terreno para leer el relieve.',
   },
   {
     /* The extra layer UI-11 asked for: a real, keyless raster added through the
@@ -120,6 +123,7 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
     defaultVisible: false,
     defaultOpacity: 0.75,
     userToggle: true,
+    description: 'Mapa topográfico raster, independiente del basemap.',
   },
   {
     id: 'radar',
@@ -139,6 +143,7 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
     defaultOpacity: 0.7,
     fade: { from: 7, to: 10.5 },
     userToggle: true,
+    description: 'Precipitación observada en el último intervalo del radar.',
     note: 'El radar llega al zoom 7 y se amplía por encima.',
   },
   {
@@ -155,6 +160,7 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
     defaultOpacity: 0.65,
     userToggle: true,
     vectorBasemapOnly: true,
+    description: 'Volúmenes de edificios a partir del zoom 14.',
     note: 'Aparecen a partir del zoom 14.',
   },
   {
@@ -174,6 +180,7 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
        v3 ramp was tuned against. */
     defaultOpacity: 0.6,
     userToggle: true,
+    description: 'Campo estimado a partir de las observaciones visibles.',
     /* The field is drawn from 14 observations, not from a model: say so where
        the layer is switched on, not only in a tooltip. */
     note: 'Interpolación IDW de observaciones; no es un campo de modelo ni un pronóstico.',
@@ -181,7 +188,7 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
       {
         ramp: 'wind',
         title: 'Viento interpolado',
-        hint: 'vel.',
+        hint: 'Estimación a partir de observaciones de estaciones; no mide el viento en cada punto.',
         domain: MAP_WIND_DOMAIN,
         format: 'wind',
       },
@@ -202,6 +209,7 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
     defaultVisible: false,
     defaultOpacity: 1,
     userToggle: true,
+    description: 'Posiciones ADS-B cerca del mapa, con datos de OpenSky.',
     note: 'Solo con el mapa a menos de 10° de ancho; se actualiza cada 60 s.',
   },
   {
@@ -216,7 +224,12 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
     defaultOpacity: 1,
     userToggle: false,
     legend: [
-      { ramp: 'temp', title: 'Temperatura', hint: 'icono = temp.', format: 'temperature' },
+      {
+        ramp: 'temp',
+        title: 'Temperatura',
+        hint: 'El color y el icono codifican la temperatura observada.',
+        format: 'temperature',
+      },
     ],
   },
 ]
@@ -314,6 +327,36 @@ export function serializeLayers(prefs: readonly LayerPref[]): string {
       opacity: clampOpacity(opacity),
     })),
   })
+}
+
+/**
+ * Move one overlay so it sits immediately above `beforeId` in the control's
+ * top→bottom view; `beforeId === null` puts it below every visible overlay.
+ *
+ * The stored array stays bottom→top, so "above the target row" is the target's
+ * index plus one. Hidden entries never reorder among themselves: only the
+ * dragged entry changes slot, which is invisible until that layer is shown.
+ */
+export function reorderLayerPref(
+  prefs: readonly LayerPref[],
+  id: string,
+  beforeId: string | null,
+): LayerPref[] {
+  const moving = prefs.find((pref) => pref.id === id)
+  if (!moving) return [...prefs]
+  const rest = prefs.filter((pref) => pref.id !== id)
+  let index: number
+  if (beforeId === null) {
+    const lowestVisible = rest.find((pref) => pref.visible)
+    index = lowestVisible ? rest.indexOf(lowestVisible) : 0
+  } else {
+    const target = rest.findIndex((pref) => pref.id === beforeId)
+    if (target < 0) return [...prefs]
+    index = target + 1
+  }
+  const next = [...rest]
+  next.splice(index, 0, moving)
+  return next
 }
 
 /** Move one step in MapLibre's stack: `up` is higher z (later in the array). */

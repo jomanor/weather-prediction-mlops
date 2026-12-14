@@ -70,6 +70,40 @@ describe('useLayerPrefs', () => {
     })
   })
 
+  it('reorders a dragged overlay around a visible target', async () => {
+    const { result } = renderHook(() => useLayerPrefs())
+
+    act(() => result.current.setVisible('aircraft', true))
+    /* Display is top → bottom: aircraft, wind. Put wind above aircraft. */
+    act(() => result.current.reorder('wind', 'aircraft'))
+
+    await waitFor(() => {
+      expect(stored()?.layers.map((pref) => pref.id)).toEqual([
+        'hillshade',
+        'topo-relief',
+        'radar',
+        'buildings',
+        'aircraft',
+        'wind',
+      ])
+    })
+    /* Hidden entries keep their slots; the wind moved as one array write. */
+    expect(result.current.layers.find((pref) => pref.id === 'wind')?.opacity).toBe(0.6)
+  })
+
+  it('drops an overlay below every visible layer with beforeId null', async () => {
+    const { result } = renderHook(() => useLayerPrefs())
+
+    act(() => result.current.setVisible('radar', true))
+    act(() => result.current.reorder('wind', null))
+
+    await waitFor(() => {
+      /* Array is bottom → top: wind below the radar row. */
+      const ids = stored()?.layers.map((pref) => pref.id) ?? []
+      expect(ids.indexOf('wind')).toBeLessThan(ids.indexOf('radar'))
+    })
+  })
+
   it('repairs a corrupt or stale blob with the catalogue defaults', async () => {
     localStorage.setItem(LAYER_STORAGE_KEY, '{"version":99,"layers":"nope"}')
 

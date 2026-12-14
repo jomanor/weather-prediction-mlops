@@ -41,7 +41,8 @@ import {
   sourceSpecFor,
 } from "./layer-engine";
 import { LAYER_CATALOG } from "./layer-catalog";
-import { MapLayersPanel, MobileMapLayers } from "./MapLayersControl";
+import { MapLayersPanel } from "./MapLayersControl";
+import { MobileMapLayers } from "./MobileMapLayers";
 import { RadarControls } from "./RadarControls";
 import { radarTileUrl, useRadar } from "./radar";
 import { stationSourceSpec, toStationGeoJSON } from "./station-geojson";
@@ -116,12 +117,9 @@ const CLUSTERS_LAYER = "meteoml-stations-clusters";
 const CLUSTER_COUNT_LAYER = "meteoml-stations-cluster-count";
 const UNCLUSTERED_FILTER: FilterSpecification = ["!", ["has", "point_count"]];
 
-/** Map transitions follow the OS motion preference. */
-function motionDuration(ms: number): number {
-  return typeof window !== "undefined" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    ? 0
-    : ms;
+/** Map transitions follow the resolved motion setting, in-app + OS. */
+function motionDuration(ms: number, motion: string): number {
+  return motion === "full" ? ms : 0;
 }
 
 /** Data-driven `['step', …]` expression straight from the token ramp. */
@@ -155,15 +153,30 @@ export function StationMap({
   className,
 }: StationMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const resizeFrameRef = useRef<number | null>(null);
   /* State, not just the ref, so the wind canvas can attach to the instance. */
   const [mapInstance, setMapInstance] = useState<maplibregl.Map | null>(null);
-  const { isDark, palette, basemap, setBasemap, units } = usePreferences();
+  const { isDark, palette, basemap, setBasemap, units, effectiveMotion } =
+    usePreferences();
+  const effectiveMotionRef = useRef(effectiveMotion);
   const layerPrefs = useLayerPrefs();
   const radarVisible =
     layerPrefs.layers.find((pref) => pref.id === "radar")?.visible === true;
   const radar = useRadar(radarVisible);
   const [layerErrors, setLayerErrors] = useState<Record<string, string>>({});
+
+  /* One resize per frame, shared by the ResizeObserver, the sidebar track and
+     the collapse animation: dragging the separator cannot queue two calls. */
+  const scheduleResize = useCallback(() => {
+    if (mapRef.current === null) return;
+    if (resizeFrameRef.current !== null) return;
+    resizeFrameRef.current = requestAnimationFrame(() => {
+      resizeFrameRef.current = null;
+      mapRef.current?.resize();
+    });
+  }, []);
 
   const geoJson = useMemo(() => toStationGeoJSON(collection), [collection]);
 
@@ -200,8 +213,11 @@ export function StationMap({
   const aircraft = useAircraft(aircraftVisible, getBounds, undefined, undefined, aircraftRefresh);
   const aircraftCount = aircraft.data?.aircraft.length ?? 0;
   const zoomToAircraft = useCallback(() => {
-    mapRef.current?.easeTo({ zoom: 10, duration: motionDuration(480) });
-  }, []);
+    mapRef.current?.easeTo({
+      zoom: 10,
+      duration: motionDuration(480, effectiveMotion),
+    });
+  }, [effectiveMotion]);
   const aircraftGeoJson = useMemo(
     () => toAircraftGeoJSON(aircraft.data),
     [aircraft.data],
@@ -244,6 +260,9 @@ export function StationMap({
   useEffect(() => {
     geoJsonRef.current = geoJson;
   }, [geoJson]);
+  useEffect(() => {
+    effectiveMotionRef.current = effectiveMotion;
+  }, [effectiveMotion]);
   useEffect(() => {
     aircraftGeoJsonRef.current = aircraftGeoJson;
   }, [aircraftGeoJson]);
@@ -295,7 +314,7 @@ export function StationMap({
             map.easeTo({
               center: geometry.coordinates as [number, number],
               zoom,
-              duration: motionDuration(500),
+              duration: motionDuration(500, effectiveMotionRef.current),
             });
           });
           return;
@@ -391,13 +410,18 @@ export function StationMap({
     map.on("sourcedata", handleLayerData);
 
     // The container can settle after mount (lazy load, fonts, layout shifts),
-    // which leaves the canvas short of its box. Track it explicitly.
-    const observer = new ResizeObserver(() => map.resize());
+    // which leaves the canvas short of its box. Track it explicitly, through
+    // the same frame scheduler the sidebar uses.
+    const observer = new ResizeObserver(() => scheduleResize());
     observer.observe(containerRef.current);
-    map.once("load", () => map.resize());
+    map.once("load", () => scheduleResize());
 
     return () => {
       observer.disconnect();
+      if (resizeFrameRef.current !== null) {
+        cancelAnimationFrame(resizeFrameRef.current);
+        resizeFrameRef.current = null;
+      }
       map.off("click", handleClick);
       map.off("mousemove", handleMove);
       map.off("error", handleLayerError);
@@ -733,9 +757,9 @@ export function StationMap({
     map.easeTo({
       center: feature.geometry.coordinates as [number, number],
       zoom: Math.max(map.getZoom(), 7),
-      duration: motionDuration(700),
+      duration: motionDuration(700, effectiveMotion),
     });
-  }, [selectedCity, geoJson]);
+  }, [selectedCity, geoJson, effectiveMotion]);
 
   /* Keep the popover pinned to its station while the map pans or zooms. The
      layer/preference state is never touched, so zoom and overlays survive. */
@@ -865,8 +889,10 @@ export function StationMap({
     onVisibleChange: changeLayer,
     onOpacityChange: layerPrefs.setOpacity,
     onMove: layerPrefs.move,
+    onReorder: layerPrefs.reorder,
     basemap,
     onBasemapChange: setBasemap,
+    units,
     unavailable,
     errors: layerErrors,
     aircraftStatus: aircraft.status,
@@ -875,10 +901,27 @@ export function StationMap({
   };
 
   return (
-    <div className={cn("flex h-full w-full", className)}>
-      {/* The canvas column. Every overlay is positioned against it, so a docked
-          layers column cannot shift a popup or the radar scrubber. */}
-      <div className="relative min-w-0 flex-1">
+    <div
+      ref={workspaceRef}
+      data-layers-open="true"
+      className={cn(
+        /* v3 §3.1: the sidebar owns a track of its own; below xl the panel
+           floats over the map, and below md it leaves the DOM flow entirely.
+           The track variable is written by MapLayersPanel from refs. */
+        "map-workspace relative grid h-full w-full min-w-0 grid-cols-1",
+        "xl:grid-cols-[var(--map-layers-w,256px)_minmax(0,1fr)]",
+        className,
+      )}
+    >
+      <MapLayersPanel
+        {...layerControlProps}
+        workspaceRef={workspaceRef}
+        scheduleResize={scheduleResize}
+      />
+
+      {/* The canvas column. Every overlay is positioned against it, so the
+          sidebar track cannot shift a popup or the radar scrubber. */}
+      <div className="map-viewport relative min-w-0 overflow-hidden">
         {/* MapLibre owns the canvas, so the container carries the name. A bare
             `aria-label` on a div is dropped by every screen reader; `region` is
             what makes the label real, and the station data itself lives in the
@@ -902,7 +945,7 @@ export function StationMap({
         />
 
         {/* Phone: the same content behind "Capas". */}
-        <MobileMapLayers {...layerControlProps} />
+        <MobileMapLayers {...layerControlProps} map={mapInstance} />
 
         {aircraftTip ? (
           <div
@@ -949,9 +992,6 @@ export function StationMap({
           />
         ) : null}
       </div>
-
-      {/* Desktop: docked beside the map. */}
-      <MapLayersPanel {...layerControlProps} />
     </div>
   );
 }

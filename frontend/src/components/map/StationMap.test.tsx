@@ -244,6 +244,10 @@ describe('StationMap catalogue overlays', () => {
   })
 
   it('surfaces one broken layer inline and keeps the rest of the map alive', async () => {
+    const layers = defaultLayerPrefs().map((pref) =>
+      pref.id === 'topo-relief' ? { ...pref, visible: true } : pref,
+    )
+    localStorage.setItem('meteoml.layers.v1', JSON.stringify({ version: 1, layers }))
     renderMap()
     await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
     const map = mocks.maps[0] as { emit: (event: string, payload: unknown) => void }
@@ -255,9 +259,13 @@ describe('StationMap catalogue overlays', () => {
       }),
     )
 
-    expect(await screen.findByRole('status')).toHaveTextContent('No se pudo cargar esta capa.')
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Ajustes de Relieve topográfico' }),
+    )
+    expect(await screen.findByText('No se pudo cargar esta capa.')).toBeInTheDocument()
     expect(mocks.addSource.mock.calls.some(([id]) => id === 'meteoml-stations')).toBe(true)
     expect(mocks.addLayer.mock.calls.some(([layer]) => (layer as { id: string }).id === 'meteoml-stations-points')).toBe(true)
+    localStorage.clear()
   })
 })
 
@@ -346,6 +354,9 @@ describe('StationMap aircraft out of range', () => {
 
     renderMap()
 
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Ajustes de Tráfico aéreo' }),
+    )
     expect(await screen.findByText('Acerca el mapa para ver vuelos')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Acercar el mapa' }))
     expect(mocks.easeTo).toHaveBeenCalledWith({ zoom: 10, duration: 480 })
@@ -408,7 +419,7 @@ describe('StationMap layer controls on a phone', () => {
   beforeEach(() => localStorage.clear())
   afterEach(() => localStorage.clear())
 
-  it('keeps the sheet open while a layer is toggled, and persists the toggle', async () => {
+  it('keeps the sheet open while a layer is added, and persists it', async () => {
     const user = userEvent.setup()
     renderMap()
 
@@ -418,17 +429,21 @@ describe('StationMap layer controls on a phone', () => {
     const sheet = () => within(screen.getByRole('dialog', { name: 'Capas del mapa' }))
 
     await user.click(trigger())
-    await user.click(sheet().getByLabelText('Relieve'))
+    await user.click(sheet().getByRole('button', { name: 'Añadir capa' }))
+    await user.click(sheet().getByRole('button', { name: 'Añadir Relieve' }))
 
-    /* Both toggles stay reachable: the sheet does not close on a change. */
-    expect(sheet().getByLabelText('Relieve')).toBeChecked()
-    expect(sheet().getByLabelText('Radar de lluvia')).toBeInTheDocument()
-    expect(screen.getByRole('dialog', { name: 'Capas del mapa' })).toBeInTheDocument()
+    /* Adding leaves the sheet open and removes the row from the available
+       catalogue; the row is now in Activas. */
+    expect(
+      screen.getByRole('dialog', { name: 'Capas del mapa' }),
+    ).toBeInTheDocument()
+    expect(sheet().queryByRole('button', { name: 'Añadir Relieve' })).toBeNull()
 
-    await user.click(sheet().getByLabelText('Radar de lluvia'))
-    expect(sheet().getByLabelText('Radar de lluvia')).toBeChecked()
-    /* One elevation setting: turning radar on cannot uncheck relief. */
-    expect(sheet().getByLabelText('Relieve')).toBeChecked()
+    await user.click(sheet().getByRole('button', { name: 'Añadir Radar de lluvia' }))
+    expect(sheet().queryByRole('button', { name: 'Añadir Radar de lluvia' })).toBeNull()
+    await user.click(sheet().getByRole('tab', { name: 'Activas' }))
+    expect(sheet().getByText('Relieve')).toBeInTheDocument()
+    expect(sheet().getByText('Radar de lluvia')).toBeInTheDocument()
     const stored = JSON.parse(localStorage.getItem('meteoml.layers.v1') ?? '{}') as {
       version: number
       layers: Array<{ id: string; visible: boolean }>
@@ -449,8 +464,8 @@ describe('StationMap layer controls on a phone', () => {
 
     expect(screen.getByRole('button', { name: /^capas$/i })).toBeInTheDocument()
     /* Closed sheet: only the desktop panel's content is mounted. */
-    expect(screen.getAllByLabelText('Radar de lluvia')).toHaveLength(1)
-    expect(screen.getAllByLabelText('Base')).toHaveLength(1)
+    expect(screen.getAllByLabelText('Mapa base')).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: 'Añadir capa' })).toHaveLength(1)
   })
 })
 
