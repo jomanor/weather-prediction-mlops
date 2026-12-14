@@ -614,6 +614,13 @@ html[data-motion='subtle'] .animate-in {
   animation: route-fade var(--motion-fast) var(--ease-ui) both;
 }
 
+/* A surface that uses `starting:translate-y-*` keeps its fade but drops the
+   displacement under Subtle: same comprehension, no movement. */
+html[data-motion='subtle'] .motion-flat {
+  translate: none !important;
+  transform: none !important;
+}
+
 html[data-motion='off'] *,
 html[data-motion='off'] *::before,
 html[data-motion='off'] *::after {

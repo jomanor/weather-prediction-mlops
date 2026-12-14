@@ -458,6 +458,18 @@ export function WindFieldCanvas({
     if (reducedMotion) drawStreamlines()
     else start()
 
+    /* The in-app intensity lives on `<html data-motion>`; a MediaQueryListener
+       only sees the OS setting, so without this the RAF survives switching to
+       "Sutil" or "Ninguna" until something remounts the layer. */
+    const motionObserver =
+      typeof MutationObserver === 'function'
+        ? new MutationObserver(() => onMotion())
+        : null
+    motionObserver?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-motion'],
+    })
+
     map.on('movestart', onMoveStart)
     map.on('move', onMove)
     map.on('moveend', onMoveEnd)
@@ -472,6 +484,7 @@ export function WindFieldCanvas({
       /* Leaving the last frame on a detached canvas is a leak: the next
          instance starts from a clean bitmap. */
       clear()
+      motionObserver?.disconnect()
       map.off('movestart', onMoveStart)
       map.off('move', onMove)
       if (moveFrame) cancelAnimationFrame(moveFrame)
