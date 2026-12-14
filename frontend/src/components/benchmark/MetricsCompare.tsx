@@ -32,7 +32,7 @@ export function MetricsCompare({ model, aemet }: { model: Metrics; aemet: Metric
             <tr key={row.key} className="border-b border-line/60 last:border-0">
               <td className="px-4 py-2.5">
                 <span className="font-medium text-fg-2">{row.label}</span>
-                <span className="ml-2 hidden text-badge text-fg-3 sm:inline">{row.hint}</span>
+                <span className="ml-2 hidden text-caption text-fg-3 sm:inline">{row.hint}</span>
               </td>
               <td
                 className={cn(

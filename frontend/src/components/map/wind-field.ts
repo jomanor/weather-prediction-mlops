@@ -167,7 +167,7 @@ export function cellAt(field: WindField, lat: number, lon: number): { r: number;
  * than drawing a fabricated direction).
  */
 export function sampleWind(field: WindField, lat: number, lon: number): [number, number] | null {
-  const { bounds, step, cols, rows, vectors, confidence } = field
+  const { bounds, step, cols, vectors, confidence } = field
   if (lat < bounds.south || lat > bounds.north || lon < bounds.west || lon > bounds.east) return null
 
   const { r, c } = cellAt(field, lat, lon)

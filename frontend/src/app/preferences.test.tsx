@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { PreferencesProvider, usePreferences } from '@/app/preferences'
+import { PreferencesProvider, resolveMotion, usePreferences } from '@/app/preferences'
 
 const LIGHT: Record<string, string> = { '--obs': '#0f141a' }
 const DARK: Record<string, string> = { '--obs': '#f1f3f6' }
@@ -61,9 +61,7 @@ describe('PreferencesProvider chart palette', () => {
   })
 })
 
-describe('PreferencesProvider map layers', () => {
-  /* Same reason as the basemap suite: a previous suite restores all mocks and
-     clears the global matchMedia stub from test/setup.ts. */
+describe('PreferencesProvider device preferences', () => {
   beforeEach(() => {
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
       matches: false,
@@ -79,57 +77,60 @@ describe('PreferencesProvider map layers', () => {
 
   afterEach(() => {
     localStorage.clear()
+    delete document.documentElement.dataset.accent
+    delete document.documentElement.dataset.density
+    delete document.documentElement.dataset.motion
   })
 
-  function LayersProbe() {
-    const { mapLayers, setMapLayers } = usePreferences()
+  function DeviceProbe() {
+    const { accent, setAccent, density, setDensity, motion, setMotion, effectiveMotion } =
+      usePreferences()
     return (
       <>
-        <output data-testid="layers">{JSON.stringify(mapLayers)}</output>
-        <button onClick={() => setMapLayers({ ...mapLayers, radar: !mapLayers.radar })}>
-          Radar
-        </button>
+        <output data-testid="accent">{accent}</output>
+        <output data-testid="density">{density}</output>
+        <output data-testid="motion">{motion}</output>
+        <output data-testid="effective">{effectiveMotion}</output>
+        <button onClick={() => setAccent('teja')}>Acento teja</button>
+        <button onClick={() => setDensity('compact')}>Densidad compacta</button>
+        <button onClick={() => setMotion('off')}>Sin movimiento</button>
       </>
     )
   }
 
-  /* Finding 16: there is one elevation setting, so the removed keys must not be
-     resurrected by a stored preference — no migration, they are just dropped. */
-  it('drops the removed terrain3d/buildings3d keys from stored preferences', async () => {
-    localStorage.setItem(
-      'meteoml.map',
-      JSON.stringify({ hillshade: true, radar: true, terrain3d: true, buildings3d: true }),
-    )
+  it('restores and persists accent, density and motion under their exact keys', async () => {
+    localStorage.setItem('meteoml.accent', 'oceano')
+    localStorage.setItem('meteoml.density', 'compact')
+    localStorage.setItem('meteoml.motion', 'subtle')
 
     render(
       <PreferencesProvider>
-        <LayersProbe />
+        <DeviceProbe />
       </PreferencesProvider>,
     )
 
-    expect(JSON.parse(screen.getByTestId('layers').textContent ?? '{}')).toEqual({
-      hillshade: true,
-      radar: true,
-    })
+    expect(screen.getByTestId('accent')).toHaveTextContent('oceano')
+    expect(screen.getByTestId('density')).toHaveTextContent('compact')
+    expect(screen.getByTestId('motion')).toHaveTextContent('subtle')
+    expect(screen.getByTestId('effective')).toHaveTextContent('subtle')
+    expect(document.documentElement.dataset.motion).toBe('subtle')
 
-    /* …and a write serialises only the two surviving keys. */
-    await userEvent.click(screen.getByRole('button', { name: 'Radar' }))
-    expect(JSON.parse(localStorage.getItem('meteoml.map') ?? '{}')).toEqual({
-      hillshade: true,
-      radar: false,
-    })
+    await userEvent.click(screen.getByRole('button', { name: 'Acento teja' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Densidad compacta' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Sin movimiento' }))
+
+    expect(localStorage.getItem('meteoml.accent')).toBe('teja')
+    expect(localStorage.getItem('meteoml.density')).toBe('compact')
+    expect(localStorage.getItem('meteoml.motion')).toBe('off')
+    expect(document.documentElement.dataset.accent).toBe('teja')
+    expect(document.documentElement.dataset.motion).toBe('off')
   })
 
-  it('defaults both overlays off with no stored preference', () => {
-    render(
-      <PreferencesProvider>
-        <LayersProbe />
-      </PreferencesProvider>,
-    )
-    expect(JSON.parse(screen.getByTestId('layers').textContent ?? '{}')).toEqual({
-      hillshade: false,
-      radar: false,
-    })
+  it('never lets the stored choice override an OS reduction', () => {
+    expect(resolveMotion('system', true)).toBe('subtle')
+    expect(resolveMotion('subtle', false)).toBe('subtle')
+    expect(resolveMotion('off', false)).toBe('off')
+    expect(resolveMotion('system', false)).toBe('full')
   })
 })
 

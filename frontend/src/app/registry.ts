@@ -1,6 +1,7 @@
 import { orderNavItems, type FeatureManifest, type NavItem } from '@/app/nav'
 import { dashboardFeature } from '@/features/dashboard'
 import { overviewFeature } from '@/features/overview'
+import { settingsFeature } from '@/features/settings'
 import { stationFeature } from '@/features/station'
 import { systemFeature } from '@/features/system'
 
@@ -11,15 +12,17 @@ import { systemFeature } from '@/features/system'
  * Explicit imports (not `import.meta.glob`) keep the graph statically analysable
  * so each feature still code-splits into its own lazy chunk.
  *
- * Four surfaces: Resumen, Estación, Sistema, Panel. Quality, models and
- * benchmark live inside Sistema, behind `?tab=`; the climate views open as a
- * dialog from the station page; Panel is the dashboard the user composes, and
- * it is stored in the browser, not on the server.
+ * Four primary destinations: Resumen, Estación, Sistema, Ajustes. Quality,
+ * models and benchmark live inside Sistema, behind `?tab=`; the climate views
+ * open as a dialog from the station page. The user-composed dashboard is no
+ * longer a tab: `/panel` stays a registered route, linked from Resumen and
+ * Ajustes, and its layout is still stored in the browser only.
  */
 export const FEATURES: FeatureManifest[] = [
   overviewFeature,
   stationFeature,
   systemFeature,
+  settingsFeature,
   dashboardFeature,
 ]
 

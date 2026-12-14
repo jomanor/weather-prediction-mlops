@@ -126,7 +126,7 @@ export function ClimateViewsDialog({ city }: { city: string }) {
           >
             <header className="flex items-start justify-between gap-3 border-b border-line px-4 py-3">
               <div className="min-w-0">
-                <h2 id={titleId} className="text-title font-semibold leading-tight text-fg">
+                <h2 id={titleId} className="text-h2 font-display font-semibold leading-tight text-fg">
                   Clima de la estación
                 </h2>
                 <p className="mt-1 text-body leading-tight text-fg-3">
@@ -191,7 +191,7 @@ function ClimateViews({ city, days }: { city: string; days: DayRange }) {
         <div className="flex items-baseline justify-between gap-2">
           <h3 className="label">Ciclo diurno por estación</h3>
           {diurnal.data ? (
-            <span className="nums text-badge text-fg-3">{formatInteger(cells.length)} celdas</span>
+            <span className="nums text-caption text-fg-3">{formatInteger(cells.length)} celdas</span>
           ) : null}
         </div>
         {diurnal.isLoading ? (

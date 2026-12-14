@@ -50,21 +50,27 @@ const NO_POINTS: WeatherPoint[] = []
 const HORIZON_OPTIONS: ReadonlyArray<{ value: PredictionHorizon; label: string }> =
   PREDICTION_HORIZONS.map((value) => ({ value, label: `+${value} h` }))
 
-/* URL state: the station is shared app-wide; range, variable and horizon are local views. */
-const STATION_SCHEMA: {
-  hours: UrlCodec<StationHours>
-  var: UrlCodec<HistoryVariable>
-  horizon: UrlCodec<PredictionHorizon>
-} = {
-  hours: urlOption(HOURS, 48),
-  var: urlOption(['temperature', 'precipitation', 'wind'] as const, 'temperature'),
-  horizon: urlOption(PREDICTION_HORIZONS, 1),
-}
+/* URL state: the station is shared app-wide; range, variable and horizon are
+   local views. The fallbacks are the stored chart defaults, so an explicit URL
+   param always wins but a bare `/stations` follows Ajustes. */
+const VARIABLE_VALUES = ['temperature', 'precipitation', 'wind'] as const
 
 export function StationPage() {
-  const [state, setState] = useUrlState(STATION_SCHEMA)
   const { selectedCity, selectCity } = useStationSelection()
-  const { palette } = usePreferences()
+  const { palette, chartDefaults } = usePreferences()
+  const schema: {
+    hours: UrlCodec<StationHours>
+    var: UrlCodec<HistoryVariable>
+    horizon: UrlCodec<PredictionHorizon>
+  } = useMemo(
+    () => ({
+      hours: urlOption(HOURS, chartDefaults.hours),
+      var: urlOption(VARIABLE_VALUES, chartDefaults.variable),
+      horizon: urlOption(PREDICTION_HORIZONS, chartDefaults.horizon),
+    }),
+    [chartDefaults.hours, chartDefaults.variable, chartDefaults.horizon],
+  )
+  const [state, setState] = useUrlState(schema)
   const { data: cityList } = useCities()
   const cities = useMemo(() => cityList?.map((c) => c.name) ?? [], [cityList])
 
@@ -90,7 +96,9 @@ export function StationPage() {
   const run = useMemo(() => latestRun(predictions.data ?? []), [predictions.data])
   const selectedPrediction = useMemo(() => pickHorizon(run, horizon), [run, horizon])
   const intervalLevel =
-    selectedPrediction !== undefined && isNum(selectedPrediction.interval_level)
+    chartDefaults.interval &&
+    selectedPrediction !== undefined &&
+    isNum(selectedPrediction.interval_level)
       ? selectedPrediction.interval_level
       : null
 
@@ -148,7 +156,7 @@ export function StationPage() {
               </Panel>
             ) : series.isLoading ? (
               <Panel>
-                <LoadingBlock />
+                <LoadingBlock label="Cargando observaciones…" />
               </Panel>
             ) : observation ? (
               <CurrentConditions station={observation} />
@@ -159,7 +167,7 @@ export function StationPage() {
                  of refetching the same empty one (audit S3). */
               <Panel>
                 <EmptyState
-                  title="Sin observaciones recientes"
+                  title="Todavía no hay observaciones en esta ventana"
                   description={
                     hours === WIDEST_HOURS
                       ? `No hay observaciones de ${city} en las últimas ${hours} h. Revisa la ingesta: la ventana ya es la más amplia.`

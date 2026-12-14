@@ -16,10 +16,10 @@ import { describe, expect, it } from 'vitest'
 const ROOT = process.cwd()
 const CSS_PATH = path.join(ROOT, 'src/styles/index.css')
 
-/** The only allowed type steps, in px. */
-const TYPE_STEPS = [10, 11, 12, 13, 14, 16, 18, 22]
-/** Nothing above this may exist in the scale, whatever a consumer writes. */
-const TYPE_CEILING = 22
+/** The only allowed type steps, in px (§2). */
+const TYPE_STEPS = [12, 13, 16, 22, 28, 30, 40]
+/** The display role is the one step above the old 22 px ceiling. */
+const TYPE_CEILING = 40
 const RADIUS_CEILING = 6
 
 const BANNED: { pattern: RegExp; why: string }[] = [
@@ -44,7 +44,9 @@ function sourceFiles(dir: string): string[] {
 
 /** Token declarations of one `@theme` namespace, in px. */
 function tokensInPx(css: string, prefix: string): { name: string; px: number }[] {
-  const pattern = new RegExp(`--${prefix}-([a-z0-9-]+):\\s*([\\d.]+)(rem|px);`, 'g')
+  /* `[a-z0-9]+` (no hyphens) skips the `--line-height`/`--letter-spacing`
+     sub-tokens, which carry rem values of their own. */
+  const pattern = new RegExp(`--${prefix}-([a-z0-9]+):\\s*([\\d.]+)(rem|px);`, 'g')
   return [...css.matchAll(pattern)].map(([, name, raw, unit]) => ({
     name,
     px: unit === 'rem' ? Number(raw) * 16 : Number(raw),
@@ -54,14 +56,19 @@ function tokensInPx(css: string, prefix: string): { name: string; px: number }[]
 describe('design tokens', () => {
   const css = readFileSync(CSS_PATH, 'utf8')
 
-  it('declares the eight-step type scale and nothing above 22 px', () => {
+  it('declares the seven-role type scale and nothing above the display step', () => {
     const sizes = tokensInPx(css, 'text')
-    expect(sizes.length).toBeGreaterThanOrEqual(8)
+    expect(sizes.length).toBeGreaterThanOrEqual(7)
     for (const token of sizes) {
-      expect(token.px, `--text-${token.name} is above the 22 px ceiling`).toBeLessThanOrEqual(
+      expect(token.px, `--text-${token.name} is above the 40 px ceiling`).toBeLessThanOrEqual(
         TYPE_CEILING,
       )
       expect(TYPE_STEPS, `--text-${token.name} is off the type scale`).toContain(token.px)
+    }
+    /* The old scale is gone; only the documented `title` bridge for the map
+       and chart worktrees may remain. */
+    for (const removed of ['badge', 'value', 'lead', 'page', 'hero']) {
+      expect(css, `--text-${removed} must not survive`).not.toContain(`--text-${removed}:`)
     }
   })
 
@@ -76,14 +83,24 @@ describe('design tokens', () => {
       '--shadow:',
       '--shadow-sheet:',
       '--motion-fast:',
+      '--motion-base:',
       '--motion-slow:',
+      '--motion-chart:',
+      '--motion-map:',
+      '--motion-field:',
       '--ease-ui:',
+      '--ease-exit:',
+      '--ease-linear:',
       '--nav-h:',
       '--safe-bottom:',
       'prefers-reduced-motion: reduce',
+      'data-motion',
+      '@starting-style',
     ]) {
       expect(css, `${required} missing from index.css`).toContain(required)
     }
+    /* Motion never animates layout or every property at once. */
+    expect(css).not.toMatch(/transition:\s*all\s*;/)
     /* The sheet/elevation pair is the whole scale: no third shadow token. */
     const shadowTokens = new Set([...css.matchAll(/(--shadow[a-z-]*):/g)].map(([, name]) => name))
     expect([...shadowTokens].sort()).toEqual(['--shadow', '--shadow-sheet'])
@@ -109,17 +126,20 @@ describe('typography', () => {
   const css = readFileSync(CSS_PATH, 'utf8')
   const html = readFileSync(path.join(ROOT, 'index.html'), 'utf8')
 
-  it('wires IBM Plex Sans and Mono with a real system fallback', () => {
+  it('wires Bricolage Grotesque, Source Sans 3 and Mono with real fallbacks', () => {
     const token = (name: string) => css.match(new RegExp(`--${name}:\\s*([^;]+);`))?.[1] ?? ''
     const sans = token('font-sans')
+    const display = token('font-display')
     const mono = token('font-mono')
 
-    expect(sans).toContain("'IBM Plex Sans'")
+    expect(sans).toContain("'Source Sans 3'")
     expect(sans).toMatch(/\b(ui-sans-serif|system-ui|sans-serif)\b/)
+    expect(display).toContain("'Bricolage Grotesque'")
+    expect(display).toMatch(/\b(ui-sans-serif|system-ui|sans-serif)\b/)
     expect(mono).toContain("'IBM Plex Mono'")
     expect(mono).toMatch(/\b(ui-monospace|monospace)\b/)
     /* The old faces must not survive as dead imports or fallbacks. */
-    expect(css).not.toMatch(/Inter|JetBrains|@fontsource/)
+    expect(css).not.toMatch(/IBM Plex\s+Sans|Inter|JetBrains|@fontsource/)
   })
 
   it('ships every declared face, swaps it in, and never calls a third-party origin', () => {
@@ -142,7 +162,7 @@ describe('typography', () => {
     /* Exactly one face above the fold: the sans the shell paints with. */
     const preloads = [...html.matchAll(/<link\b[^>]*\bas="font"[^>]*>/g)].map(([tag]) => tag)
     expect(preloads).toHaveLength(1)
-    expect(preloads[0]).toContain('ibm-plex-sans')
+    expect(preloads[0]).toContain('source-sans-3')
   })
 })
 

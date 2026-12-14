@@ -1,4 +1,5 @@
-import { NavLink, Outlet } from 'react-router-dom'
+import { useEffect, useRef } from 'react'
+import { NavLink, Outlet, useLocation, useNavigationType } from 'react-router-dom'
 
 import { NAV_ITEMS } from '@/app/registry'
 import { StationSearch } from '@/components/shell/StationSearch'
@@ -7,129 +8,131 @@ import { UnitToggle } from '@/components/shell/UnitToggle'
 import { cn } from '@/lib/cn'
 
 /**
- * The shell: brand, the three-section navigation, the one station search and the
- * preferences. There is a single search instance — inline in the bar from `md`
- * up, a full-bleed second row below it on a phone — so the results list has one
- * id and the `/` and ⌘K accelerators are bound once (`StationSearch`).
+ * The shell — rail ≥1280, two-row header 768–1279, compact header + bottom nav
+ * below that (docs/design/ui-v2.md §4). One search instance, one navigation
+ * tree; CSS decides where each sits, so there are no duplicate comboboxes or
+ * global key listeners.
+ *
+ * Route changes scroll to the top only on PUSH (`POP` restores the browser's
+ * position) and move focus to the new `h1`; filter/city changes keep focus.
  */
 export function AppShell() {
+  const location = useLocation()
+  const navigationType = useNavigationType()
+  const main = useRef<HTMLElement>(null)
+  const previousPath = useRef(location.pathname)
+
+  useEffect(() => {
+    if (previousPath.current === location.pathname) return
+    previousPath.current = location.pathname
+
+    if (navigationType === 'PUSH') window.scrollTo({ top: 0, left: 0 })
+    const heading = main.current?.querySelector('h1')
+    heading?.focus?.({ preventScroll: navigationType === 'POP' })
+  }, [location.pathname, navigationType])
+
   return (
-    <div className="flex min-h-screen flex-col bg-bg">
-      <header className="sticky top-0 z-40 border-b border-line bg-panel">
-        <div className="flex flex-wrap items-center gap-x-6 px-4">
+    <div className="min-h-screen bg-bg">
+      <aside
+        aria-label="MeteoML"
+        className={cn(
+          'sticky top-0 z-40 grid border-b border-line bg-panel',
+          'grid-cols-[minmax(0,1fr)_auto] grid-rows-[3.5rem_3rem]',
+          'md:grid-cols-[auto_minmax(0,1fr)_auto] md:grid-rows-[4rem_2.75rem]',
+          'xl:fixed xl:inset-y-0 xl:left-0 xl:w-56 xl:grid-cols-1 xl:grid-rows-[auto_auto_1fr_auto] xl:border-r xl:border-b-0',
+        )}
+      >
+        <div className="col-start-1 row-start-1 flex min-w-0 items-center px-4 xl:px-4">
           <NavLink
             to="/"
-            className="flex h-12 shrink-0 items-center text-[15px] font-semibold leading-none text-fg"
+            aria-label="MeteoML, inicio"
+            className="brand-mark flex min-h-11 items-center gap-2 text-body font-semibold text-fg xl:min-h-14"
           >
-            meteoml
+            <BrandMark />
+            <span>meteoml</span>
           </NavLink>
+        </div>
 
-          <nav aria-label="Secciones" className="hidden h-12 items-center sm:flex">
-            {NAV_ITEMS.map((item) => (
+        <div className="col-start-2 row-start-1 flex items-center gap-2 pr-3 md:pr-4 xl:row-start-4 xl:mt-auto xl:flex-col xl:items-stretch xl:gap-3 xl:border-t xl:border-line xl:p-4">
+          <div className="hidden text-caption text-fg-3 xl:block">Unidades</div>
+          <UnitToggle />
+          <div className="hidden text-caption text-fg-3 xl:mt-2 xl:block">Tema</div>
+          <ThemeToggle />
+        </div>
+
+        <div className="col-span-2 row-start-2 min-w-0 border-t border-line px-4 py-2 md:col-span-1 md:col-start-2 md:row-start-1 md:flex md:items-center md:border-0 md:px-0 md:py-0 xl:col-auto xl:row-start-2 xl:block xl:px-4 xl:py-0">
+          <StationSearch />
+        </div>
+
+        <nav
+          aria-label="Secciones"
+          className={cn(
+            'fixed inset-x-0 bottom-0 z-40 grid h-[calc(var(--nav-h)+var(--safe-bottom))] grid-cols-4 border-t border-line bg-panel pb-[var(--safe-bottom)]',
+            'md:static md:col-span-3 md:row-start-2 md:flex md:h-11 md:items-stretch md:justify-center md:border-t md:border-b-0 md:pb-0',
+            'xl:col-auto xl:row-start-3 xl:flex-col xl:items-stretch xl:justify-start xl:gap-0.5 xl:self-start xl:border-t-0 xl:px-2 xl:pt-2',
+          )}
+        >
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon
+            return (
               <NavLink
                 key={item.to}
                 to={item.to}
                 end={item.to === '/'}
-                /* Warm the page's chunk before the click; see `NavItem.load`. */
                 onPointerEnter={() => void item.load?.()}
                 onFocus={() => void item.load?.()}
                 className={({ isActive }) =>
                   cn(
-                    'flex h-full items-center border-b-2 px-3 text-[13px] transition-colors',
-                    isActive
-                      ? 'border-fg font-medium text-fg'
-                      : 'border-transparent text-fg-2 hover:text-fg',
+                    'nav-indicator nav-indicator--bar nav-indicator--rail flex min-h-16 flex-col items-center justify-center gap-1 px-2 text-caption',
+                    'md:min-h-0 md:flex-row md:gap-2 md:px-3 md:text-label',
+                    'xl:min-h-11 xl:justify-start xl:gap-2.5 xl:rounded-control xl:px-3 xl:text-label',
+                    isActive ? 'bg-accent-soft text-fg' : 'text-fg-2 hover:text-fg',
                   )
                 }
               >
-                {item.label}
+                {Icon ? <Icon aria-hidden className="h-4 w-4 shrink-0 xl:h-4 xl:w-4" /> : null}
+                <span>{item.label}</span>
               </NavLink>
-            ))}
-          </nav>
+            )
+          })}
+        </nav>
+      </aside>
 
-          <div className="ml-auto flex h-12 items-center gap-3 md:ml-0">
-            <div className="hidden sm:block">
-              <UnitToggle />
-            </div>
-            <ThemeToggle />
+      <div className="flex min-h-screen flex-col xl:pl-56">
+        <main ref={main} className="min-w-0 flex-1">
+          <div key={location.pathname} className="route-enter mx-auto w-full max-w-[90rem]">
+            <Outlet />
           </div>
+        </main>
 
-          {/* `basis-full` wraps the search onto its own row under `md`; the
-              negative margin makes that row's divider run edge to edge. From
-              `md` up it is a normal inline item pushed to the right. It comes
-              after the controls in the DOM so focus order matches what a phone
-              shows (search on the second row, below the controls). */}
-          <div className="-mx-4 w-full basis-full border-t border-line px-4 py-2 md:mx-0 md:ml-auto md:w-auto md:basis-auto md:border-0 md:px-0 md:py-0">
-            <StationSearch />
+        <footer className="border-t border-line px-4 pt-2.5 pb-[calc(var(--nav-h)+var(--safe-bottom)+0.5rem)] text-caption text-fg-3 md:pb-2.5">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-1">
+            <span>Datos: Open-Meteo · AEMET OpenData · Radar: RainViewer · Relieve: AWS Terrain</span>
+            <span className="nums">
+              meteoml · {new Date().getFullYear()} · {__BUILD__}
+            </span>
           </div>
-        </div>
-      </header>
-
-      <main className="min-w-0 flex-1">
-        <Outlet />
-      </main>
-
-      {/* The nav offset lives on the footer, not on `main`: the footer is the
-          last block, so padding here is what keeps its text above the fixed
-          nav. On `main` it only widened the gap before the footer and left the
-          footer itself underneath the nav. */}
-      <footer className="border-t border-line px-4 pt-2.5 pb-[calc(var(--nav-h)+var(--safe-bottom)+0.5rem)] text-[11px] text-fg-3 md:pb-2.5">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-1">
-          <span>Datos: Open-Meteo · AEMET OpenData · Radar: RainViewer · Relieve: AWS Terrain</span>
-          <span className="nums">
-            meteoml · {new Date().getFullYear()} · {__BUILD__}
-          </span>
-        </div>
-      </footer>
-
-      <nav
-        aria-label="Secciones"
-        className="fixed inset-x-0 bottom-0 z-40 grid border-t border-line bg-panel md:hidden"
-        style={{
-          gridTemplateColumns: `repeat(${NAV_ITEMS.length}, minmax(0, 1fr))`,
-          /* `--nav-h` is the nav's own height and the home indicator is added
-             on top. Three items share the row, so each is a full-width touch
-             target well above 44 px at 360 px. */
-          height: 'calc(var(--nav-h) + var(--safe-bottom))',
-          paddingBottom: 'var(--safe-bottom)',
-        }}
-      >
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon
-          return (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.to === '/'}
-              onPointerDown={() => void item.load?.()}
-              onFocus={() => void item.load?.()}
-              className={({ isActive }) =>
-                cn(
-                  'flex flex-col items-center justify-center gap-1 text-[10px]',
-                  isActive ? 'text-fg' : 'text-fg-3',
-                )
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  {Icon ? (
-                    <Icon
-                      aria-hidden
-                      className={cn('h-3.5 w-3.5', isActive ? 'text-fg' : 'text-fg-3')}
-                    />
-                  ) : (
-                    <span
-                      aria-hidden
-                      className={cn('h-0.5 w-4 rounded-full', isActive ? 'bg-fg' : 'bg-transparent')}
-                    />
-                  )}
-                  {item.label}
-                </>
-              )}
-            </NavLink>
-          )
-        })}
-      </nav>
+        </footer>
+      </div>
     </div>
+  )
+}
+
+/** Three isobars; they shift 2 px once on hover/focus (CSS `brand-isobars`). */
+function BrandMark() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 20 20"
+      className="h-5 w-5 shrink-0 text-accent"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+    >
+      <path className="brand-isobar origin-center" d="M2 6.5c2.5-2 5.5 2 8 0s5.5 2 8 0" />
+      <path className="brand-isobar origin-center" d="M2 10c2.5-2 5.5 2 8 0s5.5 2 8 0" />
+      <path className="brand-isobar origin-center" d="M2 13.5c2.5-2 5.5 2 8 0s5.5 2 8 0" />
+    </svg>
   )
 }

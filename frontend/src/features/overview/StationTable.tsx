@@ -167,7 +167,7 @@ export const StationTable = memo(function StationTable({ rows }: StationTablePro
         )}
       >
         {label}
-        <span aria-hidden className={cn('text-[9px]', !active && 'opacity-0')}>
+        <span aria-hidden className={cn('text-caption', !active && 'opacity-0')}>
           {sort.dir === 'asc' ? '↑' : '↓'}
         </span>
       </button>
@@ -242,7 +242,7 @@ export const StationTable = memo(function StationTable({ rows }: StationTablePro
               return (
                 <tr
                   key={row.name}
-                  className="relative border-b border-line/60 transition-colors last:border-0 hover:bg-panel-2"
+                  className="density-row row-hover relative border-b border-line/60 last:border-0"
                 >
                   {columns.map((column) => {
                     switch (column.id) {
@@ -268,7 +268,7 @@ export const StationTable = memo(function StationTable({ rows }: StationTablePro
                                 >
                                   {row.name}
                                 </Link>
-                                <span className="block truncate text-[10px] text-fg-3">
+                                <span className="block truncate text-caption text-fg-3">
                                   {weather?.label ?? 'esperando ingesta'}
                                 </span>
                               </span>
@@ -299,11 +299,11 @@ export const StationTable = memo(function StationTable({ rows }: StationTablePro
                         return (
                           <td key={column.id} className="px-2 py-2 text-right sm:px-3">
                             {station ? (
-                              <span className="nums block truncate text-[11px] text-fg-3">
+                              <span className="nums block truncate text-caption text-fg-3">
                                 {formatRelative(station.observed_at, 'es-ES', 'short')}
                               </span>
                             ) : (
-                              <span className="text-[11px] text-fg-3">—</span>
+                              <span className="text-caption text-fg-3">—</span>
                             )}
                           </td>
                         )
@@ -327,7 +327,7 @@ export const StationTable = memo(function StationTable({ rows }: StationTablePro
           </tbody>
         </table>
         {withObservations.length < rows.length ? (
-          <p className="border-t border-line px-3 py-2 text-[11px] text-fg-3">
+          <p className="border-t border-line px-3 py-2 text-caption text-fg-3">
             Las estaciones sin observación aparecen vacías hasta la próxima ingesta del productor.
           </p>
         ) : null}

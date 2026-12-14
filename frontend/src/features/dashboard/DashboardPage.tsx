@@ -1,6 +1,7 @@
 import { LayoutGrid } from 'lucide-react'
 import { useCallback, useEffect, useId, useState } from 'react'
 
+import { usePreferences } from '@/app/preferences'
 import { Button } from '@/components/ui/Button'
 import { EmptyState } from '@/components/ui/Feedback'
 import { PageHeader } from '@/components/ui/PageHeader'
@@ -30,6 +31,7 @@ import { createWidgetId, readDashboard, writeDashboard } from '@/features/dashbo
  * unstyleable, blocks the tab and cannot be translated by the page.
  */
 export function DashboardPage() {
+  const { chartDefaults } = usePreferences()
   const [widgets, setWidgets] = useState<DashboardWidget[]>(readDashboard)
   const [choosing, setChoosing] = useState(false)
   const [confirmingReset, setConfirmingReset] = useState(false)
@@ -49,7 +51,16 @@ export function DashboardPage() {
     setWidgets((current) =>
       current.length >= MAX_WIDGETS
         ? current
-        : [...current, { id: createWidgetId(), type, ...definition.defaultConfig }],
+        : [
+            ...current,
+            {
+              id: createWidgetId(),
+              type,
+              ...definition.defaultConfig,
+              /* A new series follows Ajustes; saved widgets keep their own config. */
+              ...(type === 'series' ? { hours: chartDefaults.hours } : {}),
+            },
+          ],
     )
     setChoosing(false)
   }
@@ -89,8 +100,8 @@ export function DashboardPage() {
   return (
     <div className="space-y-4 pb-8">
       <PageHeader
-        title="Panel"
-        description="Tu panel: elige las vistas y su orden. Se guarda solo en este navegador."
+        title="Mi panel"
+        description="Tus vistas y su orden. Se guarda solo en este navegador."
         actions={
           <>
             {widgets.length > 0 ? (

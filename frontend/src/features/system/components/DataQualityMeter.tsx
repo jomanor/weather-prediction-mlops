@@ -61,7 +61,7 @@ export function DataQualityMeter({ className }: { className?: string }) {
         actions={
           <>
             {data?.generated_at ? (
-              <span className="nums mr-1 text-[10px] text-fg-3">
+              <span className="nums mr-1 text-caption text-fg-3">
                 {formatRelative(data.generated_at)}
               </span>
             ) : null}
@@ -169,7 +169,7 @@ export function DataQualityMeter({ className }: { className?: string }) {
             </div>
           )}
 
-          <p className="border-t border-line px-4 py-2 text-[11px] leading-relaxed text-fg-3">
+          <p className="border-t border-line px-4 py-2 text-caption leading-relaxed text-fg-3">
             Solo estaciones con cobertura AEMET.
           </p>
         </>

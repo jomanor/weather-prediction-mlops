@@ -267,7 +267,7 @@ describe('StationPage derives hero and chart from one series', () => {
     }
     renderPage('?city=Madrid')
 
-    expect(screen.getByText('Sin observaciones recientes')).toBeInTheDocument()
+    expect(screen.getByText('Todavía no hay observaciones en esta ventana')).toBeInTheDocument()
     expect(screen.getByText(/No hay observaciones de Madrid en las últimas 48 h/)).toBeInTheDocument()
     expect(screen.queryByText('Observación')).not.toBeInTheDocument()
   })

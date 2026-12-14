@@ -40,7 +40,7 @@ export function CurrentConditions({ station }: { station: CurrentWeather }) {
             className={cn('h-6 w-6 shrink-0', toneClass[weather.tone])}
             strokeWidth={1.5}
           />
-          <span className="nums text-hero font-medium leading-none tracking-[-0.02em] text-fg">
+          <span className="nums text-display font-semibold leading-none text-fg">
             {formatTemperature(station.temperature, units).replace('°', '')}
             <span className="text-fg-3">°</span>
           </span>

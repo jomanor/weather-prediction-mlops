@@ -158,7 +158,7 @@ export function WindRose({
         })}
       </svg>
 
-      <div className="flex items-center gap-2 text-badge text-fg-3">
+      <div className="flex items-center gap-2 text-caption text-fg-3">
         <span className="nums">{formatNumber(convertWind(domain[0], units), 0)}</span>
         <span className="flex" aria-hidden>
           {Array.from({ length: 4 }, (_, step) => (
