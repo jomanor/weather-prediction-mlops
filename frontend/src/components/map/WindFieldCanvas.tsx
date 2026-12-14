@@ -34,8 +34,14 @@ const MAX_STEP_SECONDS = 0.08
 const DPR_CAP = 1.5
 /** Wind km/h -> degrees/s factor: makes a 10 km/h wind readable, not a blur. */
 const ADVECTION_SCALE = 8
-/** A streamlet may not jump more than this per frame, whatever the zoom. */
-const MAX_PIXEL_STEP = 4
+/** Floor for one on-screen step: below this the field reads as dust, not flow. */
+const MIN_PIXEL_STEP = 3
+/**
+ * Ceiling for one on-screen step. Below it the step is geographic, so a slow
+ * wind draws a short tick and a strong one a long stroke: speed stays visible,
+ * and the cap only stops a fast wind from becoming a screen-wide slash.
+ */
+const MAX_PIXEL_STEP = 14
 /** Particle lifetime, in seconds, before it is reseeded somewhere in the view. */
 const MAX_AGE_SECONDS = 14
 /** Reduced-motion streamlines: forward integration steps per particle. */
@@ -288,7 +294,7 @@ export function WindFieldCanvas({
       }
       /* Fade the previous frame to leave streamlet trails behind each particle. */
       ctx.globalCompositeOperation = 'destination-out'
-      ctx.fillStyle = 'rgba(0,0,0,0.055)'
+      ctx.fillStyle = 'rgba(0,0,0,0.1)'
       ctx.fillRect(0, 0, width.value, height.value)
       ctx.globalCompositeOperation = 'source-over'
       ctx.lineCap = 'round'
@@ -309,17 +315,36 @@ export function WindFieldCanvas({
         }
 
         degreesPerStep(sample[0], sample[1], dtSeconds, lat[index], delta)
-        lon[index] += delta[0]
-        lat[index] += delta[1]
-
-        const projected = map.project([lon[index], lat[index]])
+        /* One geographic step must stay a short segment on screen. At zoom 7 a
+           0.05 deg step is tens of pixels: without this cap the trails became
+           long slashes that read as rain, not wind. Shorten the step, never the
+           direction. */
+        const nextLon = lon[index] + delta[0]
+        const nextLat = lat[index] + delta[1]
+        let projected = map.project([nextLon, nextLat])
         const fromX = x[index]
         const fromY = y[index]
-        const dx = projected.x - fromX
-        const dy = projected.y - fromY
+        const segment = Math.hypot(projected.x - fromX, projected.y - fromY)
+        /* Keep the step inside a readable band. The geography decides the
+           direction (so a rotated map stays correct); the band decides how far
+           it travels on screen, which is what makes a 9 km/h wind look like
+           flow at national zoom and not a 100 px slash at city zoom. Speed
+           still shows inside the band: a calm wind sits at the floor, a strong
+           one at the ceiling. */
+        const bounded = Math.min(MAX_PIXEL_STEP, Math.max(MIN_PIXEL_STEP, segment))
+        if (segment > 0 && bounded !== segment) {
+          const fraction = bounded / segment
+          lon[index] += delta[0] * fraction
+          lat[index] += delta[1] * fraction
+          projected = map.project([lon[index], lat[index]])
+        } else {
+          lon[index] = nextLon
+          lat[index] = nextLat
+        }
         /* A jump means the particle left the viewport or the camera changed
            under it: reseed instead of drawing a line across the map. */
-        const jumped = Math.hypot(dx, dy) > MAX_PIXEL_STEP * 4
+        const jumped =
+          Math.hypot(projected.x - fromX, projected.y - fromY) > MAX_PIXEL_STEP * 4
         if (
           jumped ||
           projected.x < -24 ||

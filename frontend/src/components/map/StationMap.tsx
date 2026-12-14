@@ -223,10 +223,17 @@ export function StationMap({
   const aircraft = useAircraft(aircraftVisible, getBounds, undefined, undefined, aircraftRefresh);
   const aircraftCount = aircraft.data?.aircraft.length ?? 0;
   const zoomToAircraft = useCallback(() => {
-    mapRef.current?.easeTo({
-      zoom: 10,
-      duration: motionDuration(480, effectiveMotion),
-    });
+    const map = mapRef.current;
+    if (!map) return;
+    /* Fit roughly 6 degrees across the viewport instead of a fixed zoom 10.
+       Zoom 10 on an 810 px map is a 0.6 deg box, which routinely contains no
+       aircraft at all — the action looked broken. The 10 deg cap is the
+       request budget, not a target. */
+    const width = map.getContainer().clientWidth || 800;
+    const targetSpan = 6;
+    const fitted = Math.log2((360 * width) / (512 * targetSpan));
+    const zoom = Math.max(map.getZoom(), Math.min(10, fitted));
+    map.easeTo({ zoom, duration: motionDuration(480, effectiveMotion) });
   }, [effectiveMotion]);
   const aircraftGeoJson = useMemo(
     () => toAircraftGeoJSON(aircraft.data),

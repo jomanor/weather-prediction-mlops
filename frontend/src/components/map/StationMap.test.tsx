@@ -83,6 +83,13 @@ vi.mock('maplibre-gl', () => {
     easeTo(options: unknown) {
       mocks.easeTo(options)
     }
+    getContainer() {
+      return {
+        clientWidth: 810,
+        clientHeight: 640,
+        getBoundingClientRect: () => ({ top: 320, left: 224, width: 810, height: 640 }),
+      }
+    }
     getBounds() {
       return {
         getWest: () => mocks.bounds[0],
@@ -344,7 +351,7 @@ describe('StationMap 3D buildings', () => {
 describe('StationMap aircraft out of range', () => {
   afterEach(() => localStorage.clear())
 
-  it('shows the zoom hint and eases to zoom 10 keeping the centre', async () => {
+  it('shows the zoom hint and eases to a view that fits the traffic budget', async () => {
     const layers = defaultLayerPrefs().map((pref) =>
       pref.id === 'aircraft' ? { ...pref, visible: true } : pref,
     )
@@ -359,7 +366,12 @@ describe('StationMap aircraft out of range', () => {
     )
     expect(await screen.findByText('Acerca el mapa para ver vuelos')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Acercar el mapa' }))
-    expect(mocks.easeTo).toHaveBeenCalledWith({ zoom: 10, duration: 480 })
+    /* Fitted to ~6 degrees across the container, never above the 10 deg budget.
+       Zoom 10 was a 0.6 deg box that routinely held no aircraft at all. */
+    const call = mocks.easeTo.mock.calls.at(-1)?.[0] as { zoom: number; duration: number }
+    expect(call.duration).toBe(480)
+    expect(call.zoom).toBeGreaterThan(4)
+    expect(call.zoom).toBeLessThanOrEqual(10)
   })
 })
 
