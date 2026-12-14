@@ -180,13 +180,15 @@ export function OverviewPage() {
         </p>
       </div>
 
-      <div className="grid items-start gap-4 px-4 sm:px-6 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+      {/* Map-first (§2.1): one column, the map keeps the full useful width and
+          the station list sits below with its own scroll region. */}
+      <div className="grid grid-cols-1 items-start gap-4 px-4 sm:px-6">
         <Panel flush className="overflow-hidden">
           <PanelHeader
             title="Mapa de estaciones"
-            subtitle="Icono por tiempo, color y tamaño por temperatura y viento"
+            subtitle="Observaciones y capas meteorológicas"
           />
-          <div className="h-[320px] sm:h-[420px] xl:h-[560px]">
+          <div className="h-[clamp(400px,58svh,520px)] sm:h-[520px] xl:h-[clamp(560px,calc(100svh_-_260px),680px)]">
             {mapStationsQuery.isLoading ? (
               <MapSkeleton />
             ) : mapStationsQuery.isError ? (
@@ -207,15 +209,17 @@ export function OverviewPage() {
           </div>
         </Panel>
 
-        <Panel flush className="overflow-hidden">
+        <Panel flush className="min-w-0 overflow-hidden">
           <PanelHeader
             title="Estaciones"
             subtitle="Abre una estación para ver su evolución y su predicción"
           />
           {stationsQuery.isLoading ? (
-            <TableSkeleton />
+            <div className="sm:max-h-[360px] xl:h-72">
+              <TableSkeleton />
+            </div>
           ) : stations.length === 0 ? (
-            <div className="flex flex-col items-center py-12 text-fg-3">
+            <div className="flex flex-col items-center py-12 text-fg-3 sm:max-h-[360px] xl:h-72">
               <CloudOff className="h-5 w-5" />
               <p className="mt-3 text-xs">Sin observaciones disponibles</p>
             </div>
