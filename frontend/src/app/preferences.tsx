@@ -9,87 +9,107 @@ import {
   type ReactNode,
 } from 'react'
 
+import {
+  ACCENTS,
+  ACCENT_KEY,
+  BASEMAP_KEY,
+  DENSITIES,
+  DENSITY_KEY,
+  MOTION_KEY,
+  MOTION_PREFERENCES,
+  THEME_KEY,
+  UNITS_KEY,
+  readChartDefaults,
+  readEnum,
+  writeChartDefaults,
+  writeEnum,
+  type AccentId,
+  type ChartDefaults,
+  type Density,
+  type EffectiveMotion,
+  type MotionPreference,
+} from '@/features/settings/storage'
 import { readChartPalette, type ChartPalette, type ThemeChoice } from '@/lib/chart-theme'
 import type { UnitSystem } from '@/lib/format'
 
-const THEME_KEY = 'meteoml.theme'
-const UNITS_KEY = 'meteoml.units'
-const MAP_KEY = 'meteoml.map'
-const BASEMAP_KEY = 'meteoml.basemap'
-
 export type BasemapId = 'positron' | 'dark' | 'topo'
 const BASEMAPS = ['positron', 'dark', 'topo'] as const
-
-/**
- * The map's two independent overlays. There is exactly one elevation setting:
- * `hillshade`. The former `terrain3d`/`buildings3d` keys are gone (audit 16) —
- * a stored blob from an older build keeps them in JSON, and `readMap` simply
- * drops them; there is no migration, because both settings had no state worth
- * carrying over.
- */
-export interface MapLayers {
-  hillshade: boolean
-  radar: boolean
-}
-
-const DEFAULT_MAP: MapLayers = { hillshade: false, radar: false }
-
-function readMap(): MapLayers {
-  try {
-    const raw = localStorage.getItem(MAP_KEY)
-    if (!raw) return DEFAULT_MAP
-    const parsed: unknown = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object') return DEFAULT_MAP
-    const record = parsed as Record<string, unknown>
-    return { hillshade: record.hillshade === true, radar: record.radar === true }
-  } catch {
-    return DEFAULT_MAP
-  }
-}
 
 interface PreferencesValue {
   theme: ThemeChoice
   isDark: boolean
   setTheme: (theme: ThemeChoice) => void
+  /** Bounded accent pair; only interaction colour changes. */
+  accent: AccentId
+  setAccent: (accent: AccentId) => void
+  density: Density
+  setDensity: (density: Density) => void
   units: UnitSystem
   setUnits: (units: UnitSystem) => void
-  mapLayers: MapLayers
-  setMapLayers: (layers: MapLayers) => void
+  /** Stored intensity; the OS reduction is applied on top. */
+  motion: MotionPreference
+  setMotion: (motion: MotionPreference) => void
+  /** Resolved mode written to `<html data-motion>`. */
+  effectiveMotion: EffectiveMotion
   /** Keyless basemap choice; defaults to the OS theme on first run. */
   basemap: BasemapId
   setBasemap: (basemap: BasemapId) => void
+  /** Defaults for the station page and new chart widgets. A URL param wins. */
+  chartDefaults: ChartDefaults
+  setChartDefaults: (defaults: ChartDefaults) => void
   locale: string
   palette: ChartPalette
 }
 
 const PreferencesContext = createContext<PreferencesValue | null>(null)
 
-function readStored<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
-  try {
-    const value = localStorage.getItem(key)
-    return allowed.includes(value as T) ? (value as T) : fallback
-  } catch {
-    return fallback
-  }
-}
-
 function prefersDark(): boolean {
   return typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
 }
 
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
+  )
+}
+
+/**
+ * The effective mode can only get stricter than the stored one: if the OS asks
+ * for reduction, no option can re-enable movement.
+ */
+export function resolveMotion(
+  preference: MotionPreference,
+  systemReduced: boolean,
+): EffectiveMotion {
+  if (preference === 'off') return 'off'
+  if (preference === 'subtle') return 'subtle'
+  return systemReduced ? 'subtle' : 'full'
+}
+
 export function PreferencesProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<ThemeChoice>(() =>
-    readStored(THEME_KEY, ['light', 'dark', 'system'] as const, 'system'),
+    readEnum(THEME_KEY, ['light', 'dark', 'system'] as const, 'system'),
+  )
+  const [accent, setAccentState] = useState<AccentId>(() =>
+    readEnum(ACCENT_KEY, ACCENTS, 'cielo'),
+  )
+  const [density, setDensityState] = useState<Density>(() =>
+    readEnum(DENSITY_KEY, DENSITIES, 'comfortable'),
   )
   const [units, setUnitsState] = useState<UnitSystem>(() =>
-    readStored(UNITS_KEY, ['metric', 'imperial'] as const, 'metric'),
+    readEnum(UNITS_KEY, ['metric', 'imperial'] as const, 'metric'),
+  )
+  const [motion, setMotionState] = useState<MotionPreference>(() =>
+    readEnum(MOTION_KEY, MOTION_PREFERENCES, 'system'),
   )
   const [systemDark, setSystemDark] = useState(prefersDark)
-  const [mapLayers, setMapLayersState] = useState<MapLayers>(readMap)
+  const [systemReduced, setSystemReduced] = useState(prefersReducedMotion)
+  const [chartDefaults, setChartDefaultsState] = useState<ChartDefaults>(readChartDefaults)
   /* Explicit choice wins; before the first choice the basemap follows the OS
      theme so the initial view still matches the rest of the shell. */
   const [basemap, setBasemapState] = useState<BasemapId>(() =>
-    readStored(BASEMAP_KEY, BASEMAPS, prefersDark() ? 'dark' : 'positron'),
+    readEnum(BASEMAP_KEY, BASEMAPS, prefersDark() ? 'dark' : 'positron'),
   )
 
   useEffect(() => {
@@ -99,76 +119,93 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     return () => media.removeEventListener('change', onChange)
   }, [])
 
-  const isDark = theme === 'dark' || (theme === 'system' && systemDark)
+  useEffect(() => {
+    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+    if (!media) return
+    const onChange = (event: MediaQueryListEvent) => setSystemReduced(event.matches)
+    media.addEventListener?.('change', onChange)
+    return () => media.removeEventListener?.('change', onChange)
+  }, [])
 
-  /* The `dark` class lives on <html>, so the chart palette read from
-   * `getComputedStyle` must run *after* it flips. A post-paint effect leaves
-   * the charts one theme behind until the next toggle; a layout effect applies
-   * the class before paint and `appliedDark` mirrors what is actually on the
-   * DOM, so the palette recomputes in the same commit. */
-  const [appliedDark, setAppliedDark] = useState(
-    () => typeof document !== 'undefined' && document.documentElement.classList.contains('dark'),
-  )
+  const isDark = theme === 'dark' || (theme === 'system' && systemDark)
+  const effectiveMotion = resolveMotion(motion, systemReduced)
+
+  /* The `dark` class and the preference attributes live on <html>, so the chart
+   * palette read from `getComputedStyle` must run *after* they flip. A post-paint
+   * effect leaves the charts one theme behind until the next toggle; a layout
+   * effect applies them before paint and `applied` mirrors what is actually on
+   * the DOM, so the palette recomputes in the same commit. */
+  const [applied, setApplied] = useState(() => ({
+    dark: typeof document !== 'undefined' && document.documentElement.classList.contains('dark'),
+    accent: typeof document !== 'undefined' ? (document.documentElement.dataset.accent ?? '') : '',
+  }))
 
   useLayoutEffect(() => {
-    document.documentElement.classList.toggle('dark', isDark)
-    setAppliedDark(isDark)
-  }, [isDark])
+    const root = document.documentElement
+    root.classList.toggle('dark', isDark)
+    root.dataset.accent = accent
+    root.dataset.density = density
+    root.dataset.motion = effectiveMotion
+    setApplied({ dark: isDark, accent })
+  }, [accent, density, effectiveMotion, isDark])
 
   const setTheme = useCallback((next: ThemeChoice) => {
     setThemeState(next)
-    try {
-      localStorage.setItem(THEME_KEY, next)
-    } catch {
-      /* storage unavailable */
-    }
+    writeEnum(THEME_KEY, next)
+  }, [])
+
+  const setAccent = useCallback((next: AccentId) => {
+    setAccentState(next)
+    writeEnum(ACCENT_KEY, next)
+  }, [])
+
+  const setDensity = useCallback((next: Density) => {
+    setDensityState(next)
+    writeEnum(DENSITY_KEY, next)
   }, [])
 
   const setUnits = useCallback((next: UnitSystem) => {
     setUnitsState(next)
-    try {
-      localStorage.setItem(UNITS_KEY, next)
-    } catch {
-      /* storage unavailable */
-    }
+    writeEnum(UNITS_KEY, next)
   }, [])
 
-  const setMapLayers = useCallback((next: MapLayers) => {
-    setMapLayersState(next)
-    try {
-      /* Serialised field by field: a stale key cannot survive a write. */
-      localStorage.setItem(
-        MAP_KEY,
-        JSON.stringify({ hillshade: next.hillshade, radar: next.radar }),
-      )
-    } catch {
-      /* storage unavailable */
-    }
+  const setMotion = useCallback((next: MotionPreference) => {
+    setMotionState(next)
+    writeEnum(MOTION_KEY, next)
   }, [])
 
   const setBasemap = useCallback((next: BasemapId) => {
     setBasemapState(next)
-    try {
-      localStorage.setItem(BASEMAP_KEY, next)
-    } catch {
-      /* storage unavailable */
-    }
+    writeEnum(BASEMAP_KEY, next)
   }, [])
 
-  /* Recomputed from the theme actually applied to the DOM, never the pending one. */
-  const palette = useMemo(() => readChartPalette(appliedDark), [appliedDark])
+  const setChartDefaults = useCallback((next: ChartDefaults) => {
+    setChartDefaultsState(next)
+    writeChartDefaults(next)
+  }, [])
+
+  /* Recomputed from the attributes actually applied to the DOM, never the
+     pending values. Accent is part of the palette (focus/link colour). */
+  const palette = useMemo(() => readChartPalette(applied.dark), [applied])
 
   const value = useMemo<PreferencesValue>(
     () => ({
       theme,
       isDark,
       setTheme,
+      accent,
+      setAccent,
+      density,
+      setDensity,
       units,
       setUnits,
-      mapLayers,
-      setMapLayers,
+      motion,
+      setMotion,
+      effectiveMotion,
       basemap,
       setBasemap,
+      chartDefaults,
+      setChartDefaults,
       locale: 'es-ES',
       palette,
     }),
@@ -176,12 +213,19 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       theme,
       isDark,
       setTheme,
+      accent,
+      setAccent,
+      density,
+      setDensity,
       units,
       setUnits,
-      mapLayers,
-      setMapLayers,
+      motion,
+      setMotion,
+      effectiveMotion,
       basemap,
       setBasemap,
+      chartDefaults,
+      setChartDefaults,
       palette,
     ],
   )

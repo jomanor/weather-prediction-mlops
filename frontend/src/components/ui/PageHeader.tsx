@@ -10,7 +10,10 @@ interface PageHeaderProps {
   className?: string
 }
 
-/** Plain document heading: no eyebrow, no display type, no decoration. */
+/**
+ * Route heading: the one `h1` of a route. It is programmatically focusable so
+ * navigation can move focus here (`AppShell`), without a visible change.
+ */
 export function PageHeader({ title, description, actions, className }: PageHeaderProps) {
   return (
     <header
@@ -20,10 +23,13 @@ export function PageHeader({ title, description, actions, className }: PageHeade
       )}
     >
       <div className="min-w-0">
-        <h1 className="text-page font-semibold leading-tight text-fg">{title}</h1>
-        {description ? (
-          <p className="mt-1 text-title leading-snug text-fg-2">{description}</p>
-        ) : null}
+        <h1
+          tabIndex={-1}
+          className="text-h1 font-display font-semibold leading-tight text-fg focus:outline-none"
+        >
+          {title}
+        </h1>
+        {description ? <p className="mt-1 text-body leading-snug text-fg-2">{description}</p> : null}
       </div>
       {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </header>

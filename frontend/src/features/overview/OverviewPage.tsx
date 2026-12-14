@@ -1,6 +1,6 @@
-import { CloudOff, RefreshCw } from 'lucide-react'
-import { lazy, Suspense, useCallback, useEffect, useMemo } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { ArrowUpRight, CloudOff, RefreshCw } from 'lucide-react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 
 import { useCities } from '@/api/queries'
 import { Button } from '@/components/ui/Button'
@@ -109,7 +109,24 @@ export function OverviewPage() {
   /* Keyed on the derived age, not on `newest`: the age can exist (from the
      server) while there is no payload timestamp to compare it against, and the
      '>12 h' line must still appear in that case. */
-  const stale = ageSeconds !== null && !isFresh
+   const stale = ageSeconds !== null && !isFresh
+
+  /* One pulse per successful refetch (S10): keyed on `dataUpdatedAt`, never a
+     loop. The first payload is the initial load, not a refetch. */
+  const [pulseKey, setPulseKey] = useState(0)
+  const seenUpdate = useRef<number | null>(null)
+  useEffect(() => {
+    const updatedAt = stationsQuery.dataUpdatedAt
+    if (!updatedAt) return
+    if (seenUpdate.current === null) {
+      seenUpdate.current = updatedAt
+      return
+    }
+    if (updatedAt !== seenUpdate.current) {
+      seenUpdate.current = updatedAt
+      setPulseKey((key) => key + 1)
+    }
+  }, [stationsQuery.dataUpdatedAt])
 
   if (stationsQuery.isError || citiesQuery.isError) {
     return (
@@ -133,12 +150,28 @@ export function OverviewPage() {
       <PageHeader
         title="Resumen"
         description="Observación en vivo de las estaciones monitorizadas."
+        actions={
+          <Link
+            to="/panel"
+            className="flex min-h-11 items-center gap-1.5 rounded-control px-2 text-label text-accent underline-offset-2 hover:underline"
+          >
+            Mi panel
+            <ArrowUpRight aria-hidden className="h-3.5 w-3.5" />
+          </Link>
+        }
       />
 
       <div className="px-4 sm:px-6">
         {/* The one freshness sentence for the whole network (S10): a state dot
             here restated it in colour, and colour is never the only signal. */}
-        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-fg-3">
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-label text-fg-3">
+          {pulseKey > 0 ? (
+            <span
+              key={pulseKey}
+              aria-hidden="true"
+              className="freshness-pulse relative inline-block h-1.5 w-1.5 rounded-full bg-accent"
+            />
+          ) : null}
           <span className="nums">
             {stations.length} estaciones · actualizado a las{' '}
             {newest ? formatTime(newest) : '—'}

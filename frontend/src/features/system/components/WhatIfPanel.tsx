@@ -485,7 +485,7 @@ export function WhatIfPanel() {
               ))}
             </select>
             {citiesFailed ? (
-              <p id="whatif-city-error" className="mt-1 text-[11px] text-warning">
+              <p id="whatif-city-error" className="mt-1 text-caption text-warning">
                 No se pudieron cargar las ciudades.
               </p>
             ) : null}

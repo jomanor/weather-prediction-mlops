@@ -141,10 +141,9 @@ describe('StationTable row hover', () => {
     renderTable()
     const row = screen.getByRole('row', { name: /Madrid/ })
 
-    expect(row.className).toContain('before:bg-accent-soft')
-    expect(row.className).toContain('before:opacity-0')
-    expect(row.className).toContain('before:transition-opacity')
-    expect(row.className).toContain('hover:before:opacity-100')
+    /* The tint comes from one shared `.row-hover` utility (its `::before`
+       opacity rule is pinned in design-system.test.ts), not per-row classes. */
+    expect(row.className).toContain('row-hover')
     /* The old colour transition on the row itself is gone. */
     expect(row.className).not.toContain('hover:bg-panel-2')
     expect(row.className).not.toMatch(/(^|\s)(transition-(all|colors)|translate-|scale-)/)

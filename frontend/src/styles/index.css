@@ -1,24 +1,33 @@
 @import 'tailwindcss';
 
 /*
- * IBM Plex Sans + IBM Plex Mono, self-hosted (SIL OFL 1.1, see
- * `public/fonts/OFL.txt`). No third-party origin: the faces ship with the
- * bundle, so the CSP and the offline build stay unchanged.
+ * Three self-hosted families (SIL OFL 1.1, see `public/fonts/`): Bricolage
+ * Grotesque for brand and display, Source Sans 3 for UI, reading and figures,
+ * and IBM Plex Mono for identifiers and technical coordinates only. No
+ * third-party origin: the faces ship with the bundle, so the CSP and the
+ * offline build stay unchanged.
  *
- * The sans face is the variable wght axis (100–700) in the Latin subset; the
- * UI uses 400/500/600, which therefore cost one 45.7 kB woff2 instead of three
- * static files (71 kB). Mono keeps three static weights (400/500/600) because
- * Plex Mono has no variable release. Latin covers Spanish (á é í ó ú ñ ü) and
- * the punctuation the readouts use (· ° ± →). `font-display: swap` means the
+ * Both new faces are variable and Latin-subset. `font-display: swap` means the
  * system fallback paints first and is replaced on load; the stacks below end
- * in real sans/mono generics, never in Times.
+ * in real sans/mono generics, never in Times. The subset covers Spanish
+ * (á é í ó ú ñ ü), ° ± · → and the typographic minus.
  */
 @font-face {
-  font-family: 'IBM Plex Sans';
+  font-family: 'Bricolage Grotesque';
   font-style: normal;
-  font-weight: 100 700;
+  font-weight: 200 800;
   font-display: swap;
-  src: url('/fonts/ibm-plex-sans-latin-var.woff2') format('woff2-variations');
+  src: url('/fonts/bricolage-grotesque-latin-var.woff2') format('woff2-variations');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
+    U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'Source Sans 3';
+  font-style: normal;
+  font-weight: 200 900;
+  font-display: swap;
+  src: url('/fonts/source-sans-3-latin-var.woff2') format('woff2-variations');
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
     U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
@@ -64,7 +73,7 @@
  *
  * The contract (docs/app-rethink.md §3), enforced by `src/test/design-system`:
  *
- *   type    10/11/12/13/14/16/18/22 px only — `text-badge` … `text-hero`
+ *   type    display/h1/h2/body/label/numeric/caption — `text-display` …
  *   spacing 4 px grid: 4/8/12/16/20/24/32 (Tailwind's default `--spacing`)
  *   radius  `rounded-chip` 2 · `rounded-control` 3 · `rounded-panel` 4 · max 6
  *   border  hairline `--line`, strong `--line-strong`, on every container edge
@@ -132,7 +141,7 @@
   /* Mobile shell. `--nav-h` is the bottom navigation's own height; the
      safe-area inset (iOS home indicator) is added on top, so the nav, the
      station sheet and the page's bottom padding all agree on one offset. */
-  --nav-h: 3.25rem;
+  --nav-h: 4rem;
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
@@ -186,9 +195,32 @@
   --shadow-sheet: 0 -8px 24px rgb(0 0 0 / 0.45);
 }
 
+/* Bounded accent choices, in both themes. `--accent-soft` derives from the
+   active pair; data colours never follow the accent. */
+:root[data-accent='oceano'] {
+  --accent: #087f8c;
+  --accent-fg: #ffffff;
+}
+
+:root[data-accent='teja'] {
+  --accent: #a43d27;
+  --accent-fg: #ffffff;
+}
+
+:root.dark[data-accent='oceano'] {
+  --accent: #55d6e6;
+  --accent-fg: #062b30;
+}
+
+:root.dark[data-accent='teja'] {
+  --accent: #ff9a7a;
+  --accent-fg: #38140b;
+}
+
 @theme inline {
-  --font-sans:
-    'IBM Plex Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-sans: 'Source Sans 3', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-display:
+    'Bricolage Grotesque', 'Source Sans 3', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   --color-bg: var(--bg);
@@ -227,59 +259,59 @@
   --color-wind-4: var(--wind-4);
 
   /* ------------------------------------------------------------------
-   * Type scale — eight steps, 10 px → 22 px, and nothing above.
+   * Type scale — seven roles, decided in docs/design/ui-v2.md §2.
    *
-   *   text-badge 10  badges, map-pin city
-   *   text-label 11  field labels, hints, chart legend, axis title
-   *   text-body  12  body copy, table cells, tooltip rows
-   *   text-title 13  panel title, page description
-   *   text-value 14  readout, empty/error title
-   *   text-lead  16  prose blocks (rare; not a hero)
-   *   text-page  18  page title (h1)
-   *   text-hero  22  a single emphasised readout
-   *
-   * The stock `text-xl`…`text-5xl` steps are clamped to the 22 px ceiling so
-   * a stray display class cannot re-introduce the generated hero look.
+   *   text-display 40/44  one protagonist figure per view
+   *   text-h1      30/36  route title (PageHeader)
+   *   text-h2      22/28  PanelHeader and settings groups
+   *   text-body    16/24  text, cells, controls, descriptions
+   *   text-label   13/16  labels, axes, legends, compact nav
+   *   text-numeric 28/32  secondary readout; `.nums` at any size
+   *   text-caption 12/16  help and metadata, never essential alone
    * ------------------------------------------------------------------ */
-  --text-badge: 0.625rem;
-  --text-badge--line-height: 1.2;
-  --text-label: 0.6875rem;
-  --text-label--line-height: 1.25;
-  --text-body: 0.75rem;
-  --text-body--line-height: 1.45;
+  --text-display: 2.5rem;
+  --text-display--line-height: 2.75rem;
+  --text-display--letter-spacing: -0.025em;
+  --text-h1: 1.875rem;
+  --text-h1--line-height: 2.25rem;
+  --text-h1--letter-spacing: -0.02em;
+  --text-h2: 1.375rem;
+  --text-h2--line-height: 1.75rem;
+  --text-h2--letter-spacing: -0.01em;
+  --text-body: 1rem;
+  --text-body--line-height: 1.5rem;
+  --text-body--letter-spacing: 0;
+  --text-label: 0.8125rem;
+  --text-label--line-height: 1rem;
+  --text-label--letter-spacing: 0.01em;
+  --text-numeric: 1.75rem;
+  --text-numeric--line-height: 2rem;
+  --text-numeric--letter-spacing: -0.015em;
+  --text-caption: 0.75rem;
+  --text-caption--line-height: 1rem;
+  --text-caption--letter-spacing: 0.01em;
+
+  /* Deprecated: removed once the map and chart worktrees migrate their own
+     `text-title` usages (StationPopup, MapLayersControl). */
   --text-title: 0.8125rem;
   --text-title--line-height: 1.3;
-  --text-value: 0.875rem;
-  --text-value--line-height: 1.25;
-  --text-lead: 1rem;
-  --text-lead--line-height: 1.4;
-  --text-page: 1.125rem;
-  --text-page--line-height: 1.25;
-  --text-hero: 1.375rem;
-  --text-hero--line-height: 1.1;
-
-  --text-xl: 1.375rem;
-  --text-xl--line-height: 1.1;
-  --text-2xl: 1.375rem;
-  --text-2xl--line-height: 1.1;
-  --text-3xl: 1.375rem;
-  --text-3xl--line-height: 1.1;
-  --text-4xl: 1.375rem;
-  --text-4xl--line-height: 1.1;
-  --text-5xl: 1.375rem;
-  --text-5xl--line-height: 1.1;
 
   /* Radii: three steps, 6 px is the ceiling. */
   --radius-chip: 2px; /* chart cells, ramp bars, skeleton blocks */
   --radius-control: 3px; /* buttons, inputs, tabs, tooltips */
   --radius-panel: 0.25rem; /* 4 px: panels, popovers, sheets */
 
-  /* Motion: one duration ladder (120–240 ms) and one easing curve. Nothing
-     animates layout — only colour, opacity and a ≤4 px fade-rise. */
+  /* Motion: one duration ladder and one shared curve. Nothing animates
+     layout — only transform and opacity. */
   --motion-fast: 120ms;
   --motion-base: 180ms;
   --motion-slow: 240ms;
+  --motion-chart: 320ms;
+  --motion-map: 480ms;
+  --motion-field: 12000ms;
   --ease-ui: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --ease-linear: linear;
   --default-transition-duration: 120ms;
   --default-transition-timing-function: var(--ease-ui);
 }
@@ -297,8 +329,36 @@
     background-color: var(--bg);
     color: var(--fg);
     font-family: var(--font-sans);
+    font-size: var(--text-body);
+    line-height: 1.5rem;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+  }
+
+  h1,
+  h2 {
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
+  }
+
+  /* Density: comfortable is the default (20 px panel padding); compact is the
+     opt-in device preference (16 px). Rows use the same switch. */
+  html[data-density='comfortable'] .density-panel {
+    padding: 1.25rem;
+  }
+
+  html[data-density='compact'] .density-panel {
+    padding: 1rem;
+  }
+
+  @media (min-width: 768px) {
+    .density-row {
+      height: 2.75rem;
+    }
+
+    html[data-density='compact'] .density-row {
+      height: 2.25rem;
+    }
   }
 
   ::selection {
@@ -336,10 +396,239 @@
 }
 
 @utility motion-ui {
-  transition-property:
-    color, background-color, border-color, outline-color, fill, stroke, opacity, transform;
+  transition-property: transform, opacity;
   transition-duration: var(--motion-fast);
   transition-timing-function: var(--ease-ui);
+}
+
+/* Navigation indicator (§3): opacity plus a half-to-full scale on the active
+   link. Text and `aria-current` change immediately; only the rule animates. */
+@layer components {
+  .nav-indicator {
+    position: relative;
+  }
+
+  .nav-indicator::after {
+    content: '';
+    position: absolute;
+    background: var(--fg);
+    opacity: 0;
+    transform: scaleX(0.5);
+    transition:
+      opacity var(--motion-base) var(--ease-ui),
+      transform var(--motion-base) var(--ease-ui);
+  }
+
+  .nav-indicator[aria-current='page']::after {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+
+  @media (max-width: 1279px) {
+    .nav-indicator--bar::after {
+      right: 0.625rem;
+      bottom: 0;
+      left: 0.625rem;
+      height: 2px;
+      transform-origin: left center;
+    }
+  }
+
+  @media (min-width: 1280px) {
+    .nav-indicator--rail::after {
+      top: 0.375rem;
+      bottom: 0.375rem;
+      left: 0;
+      width: 3px;
+      height: auto;
+      transform: scaleY(0.5);
+      transform-origin: center;
+    }
+
+    .nav-indicator--rail[aria-current='page']::after {
+      transform: scaleY(1);
+    }
+  }
+
+  /* Route enter (§3): 4 px rise and a fade; the shell stays fixed. */
+  .route-enter {
+    animation: route-in var(--motion-base) var(--ease-ui) both;
+  }
+
+  /* Popover, dialog and sheet enter via `@starting-style`; exit is opacity
+     only. Position never chases the pointer. */
+  .popover-surface,
+  .dialog-surface,
+  .sheet-surface,
+  .toast-surface {
+    opacity: 1;
+    transform: none;
+    transition:
+      opacity var(--motion-fast) var(--ease-ui),
+      transform var(--motion-fast) var(--ease-ui);
+  }
+
+  @starting-style {
+    .popover-surface {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+
+    .dialog-surface {
+      opacity: 0;
+      transform: scale(0.98);
+    }
+
+    .sheet-surface {
+      opacity: 0;
+      transform: translateY(16px);
+    }
+
+    .toast-surface {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+
+  .popover-surface[data-leaving='true'],
+  .dialog-surface[data-leaving='true'],
+  .sheet-surface[data-leaving='true'],
+  .toast-surface[data-leaving='true'] {
+    opacity: 0;
+    transform: none;
+    transition:
+      opacity var(--motion-fast) var(--ease-exit),
+      transform var(--motion-fast) var(--ease-exit);
+  }
+
+  /* Freshness (§3): one halo per successful refetch, never a loop. */
+  .freshness-pulse::after {
+    content: '';
+    position: absolute;
+    inset: -3px;
+    border-radius: 999px;
+    border: 1px solid var(--accent);
+    pointer-events: none;
+    animation: freshness-pulse var(--motion-slow) var(--ease-ui) 1 both;
+  }
+
+  /* Brand (§3): three isobars shift once on hover/focus, never loop. */
+  .brand-mark:hover .brand-isobar,
+  .brand-mark:focus-visible .brand-isobar {
+    animation: brand-isobars var(--motion-slow) var(--ease-ui) 1;
+  }
+
+  /* Layer toggle thumb and halo. */
+  .layer-thumb {
+    transform: translateX(0);
+    transition: transform var(--motion-fast) var(--ease-ui);
+  }
+
+  [data-state='on'] .layer-thumb {
+    transform: translateX(16px);
+  }
+
+  .layer-check {
+    opacity: 0;
+    transition: opacity var(--motion-fast) var(--ease-ui);
+  }
+
+  [data-state='on'] .layer-check {
+    opacity: 1;
+  }
+
+  /* Row/list hover: the background fades in on a pseudo-element; text never
+     moves. */
+  .row-hover {
+    position: relative;
+  }
+
+  .row-hover::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: var(--accent-soft);
+    opacity: 0;
+    transition: opacity var(--motion-fast) var(--ease-ui);
+    pointer-events: none;
+  }
+
+  .row-hover:hover::before,
+  .row-hover:focus-within::before {
+    opacity: 1;
+  }
+}
+
+/* Reduced-motion variants share the same classes as the full behaviour and are
+   driven by the resolved `data-motion` attribute (§3). The OS media query is
+   the pre-hydration fallback; `PreferencesProvider` always writes the effective
+   mode, so there is one implementation. */
+html[data-motion='subtle'] .route-enter {
+  animation: route-fade var(--motion-fast) var(--ease-ui) both;
+}
+
+html[data-motion='off'] .route-enter {
+  animation: none;
+}
+
+html[data-motion='subtle'] .nav-indicator::after {
+  transform: none;
+  transition: opacity var(--motion-fast) var(--ease-ui);
+}
+
+html[data-motion='subtle'] .nav-indicator--rail::after,
+html[data-motion='subtle'] .nav-indicator[aria-current='page']::after {
+  transform: none;
+}
+
+html[data-motion='off'] .nav-indicator::after {
+  transition: none;
+}
+
+html[data-motion='subtle'] .popover-surface,
+html[data-motion='subtle'] .dialog-surface,
+html[data-motion='subtle'] .sheet-surface,
+html[data-motion='subtle'] .toast-surface {
+  transition: opacity var(--motion-fast) var(--ease-ui);
+}
+
+html[data-motion='subtle'] .freshness-pulse::after,
+html[data-motion='off'] .freshness-pulse::after,
+html[data-motion='off'] .brand-mark:hover .brand-isobar,
+html[data-motion='off'] .brand-mark:focus-visible .brand-isobar {
+  animation: none;
+}
+
+/* Subtle: skeletons stop shimmering and the final crossfade is opacity only. */
+html[data-motion='subtle'] .shimmer::after {
+  animation: none;
+}
+
+html[data-motion='subtle'] .animate-in {
+  animation: route-fade var(--motion-fast) var(--ease-ui) both;
+}
+
+html[data-motion='off'] *,
+html[data-motion='off'] *::before,
+html[data-motion='off'] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+html[data-motion='off'] .shimmer::after {
+  display: none;
+}
+
+/* Pre-hydration fallback: before the attribute exists, the OS preference still
+   gets the gentler variant. */
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion='off']) .route-enter {
+    animation: route-fade var(--motion-fast) var(--ease-ui) both;
+  }
+
+  html:not([data-motion='off']) .freshness-pulse::after {
+    animation: none;
+  }
 }
 
 /* Centred modal enter (audit 16): opacity + a 0.96 scale, 180 ms, never
@@ -363,22 +652,20 @@
 }
 
 @layer utilities {
-  /* Tabular figures for every number that sits in a column or a readout. */
+  /* Tabular figures for every number that sits in a column or a readout.
+     Source Sans 3 carries the figures; Plex Mono is not a general substitute. */
   .nums {
-    font-family: var(--font-mono);
-    /* Plex Mono is fixed-advance; the declaration keeps a fallback metric
-       (SF Mono, Menlo, Consolas) on tabular figures too, so a failed load
-       cannot misalign a numeric column. Plex Sans digits are tabular by
-       default as well: 0–9 all advance 600/1000 em. */
+    font-family: var(--font-sans);
     font-variant-numeric: tabular-nums;
-    letter-spacing: -0.01em;
+    font-feature-settings: 'tnum' 1;
   }
 
   /* Field label: plain, small, quiet. */
   .label {
     font-size: var(--text-label);
-    line-height: 1.25;
+    line-height: 1rem;
     letter-spacing: 0.01em;
+    font-weight: 600;
     color: var(--fg-3);
   }
 
@@ -424,6 +711,47 @@
   }
 }
 
+@keyframes route-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes route-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes freshness-pulse {
+  from {
+    opacity: 0.45;
+    transform: scale(0.8);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.15);
+  }
+}
+
+@keyframes brand-isobars {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  50% {
+    transform: translateX(2px);
+  }
+}
+
 @keyframes dialog-in {
   from {
     opacity: 0;
@@ -445,9 +773,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
+  /* The resolved `subtle` mode is the gentler variant, not "no motion"; it
+     keeps the 120 ms opacity transitions. Everything else collapses. */
+  html:not([data-motion='subtle']) *,
+  html:not([data-motion='subtle']) *::before,
+  html:not([data-motion='subtle']) *::after {
     animation-duration: 0.001ms !important;
     transition-duration: 0.001ms !important;
   }

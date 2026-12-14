@@ -4,11 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <!-- One face above the fold: the variable sans the shell paints with. The
-         mono faces are below it and load on demand. -->
+    <!-- One face above the fold: the sans the shell paints with. Bricolage
+         Grotesque and the mono faces load on demand. -->
     <link
       rel="preload"
-      href="/fonts/ibm-plex-sans-latin-var.woff2"
+      href="/fonts/source-sans-3-latin-var.woff2"
       as="font"
       type="font/woff2"
       crossorigin
@@ -29,8 +29,23 @@
             ((!stored || stored === 'system') &&
               window.matchMedia('(prefers-color-scheme: dark)').matches)
           document.documentElement.classList.toggle('dark', dark)
+          const accent = localStorage.getItem('meteoml.accent')
+          document.documentElement.dataset.accent =
+            accent === 'oceano' || accent === 'teja' ? accent : 'cielo'
+          const density = localStorage.getItem('meteoml.density')
+          document.documentElement.dataset.density = density === 'compact' ? 'compact' : 'comfortable'
+          const motion = localStorage.getItem('meteoml.motion')
+          const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          document.documentElement.dataset.motion =
+            motion === 'off'
+              ? 'off'
+              : motion === 'subtle' || (!motion && reduced)
+                ? 'subtle'
+                : motion === 'system' && reduced
+                  ? 'subtle'
+                  : 'full'
         } catch {
-          /* private mode: keep the default dark class */
+          document.documentElement.dataset.motion = 'full'
         }
       })()
     </script>

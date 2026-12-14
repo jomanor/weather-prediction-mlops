@@ -1,5 +1,5 @@
 import { AlertTriangle, Inbox, Loader2, type LucideIcon } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion'
 import { cn } from '@/lib/cn'
@@ -110,7 +110,7 @@ export function EmptyState({ icon: Icon = Inbox, title, description, action, cla
   return (
     <div className={cn('flex flex-col items-center justify-center px-6 py-12 text-center', className)}>
       <Icon aria-hidden="true" className="h-5 w-5 text-fg-3" />
-      <p className="mt-3 text-value font-medium text-fg-2">{title}</p>
+      <p className="mt-3 text-h2 font-display font-semibold text-fg-2">{title}</p>
       {description ? (
         <p className="mt-1 max-w-sm text-body leading-relaxed text-fg-3">{description}</p>
       ) : null}
@@ -128,5 +128,56 @@ export function ErrorState({ title, description, action, className }: Omit<State
       action={action}
       className={className}
     />
+  )
+}
+
+interface ToastProps {
+  message: string
+  onDismiss: () => void
+  /** Auto-dismiss delay; hover/focus pauses it. */
+  duration?: number
+}
+
+/**
+ * Non-blocking feedback (§3/§6 item 9): polite live region, enter via
+ * `@starting-style`, exit with WAAPI (opacity only). Hover or focus pauses the
+ * timer so the message can actually be read.
+ */
+export function Toast({ message, onDismiss, duration = 4000 }: ToastProps) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [paused, setPaused] = useState(false)
+
+  useEffect(() => {
+    if (paused) return
+    const timer = window.setTimeout(() => {
+      const node = ref.current
+      if (node && typeof node.animate === 'function') {
+        const exit = node.animate([{ opacity: 1 }, { opacity: 0 }], {
+          duration: 120,
+          easing: 'cubic-bezier(0.4, 0, 1, 1)',
+          fill: 'forwards',
+        })
+        exit.onfinish = onDismiss
+      } else {
+        onDismiss()
+      }
+    }, duration)
+    return () => window.clearTimeout(timer)
+  }, [duration, onDismiss, paused])
+
+  return (
+    <div
+      ref={ref}
+      role="status"
+      aria-live="polite"
+      data-leaving="false"
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onFocus={() => setPaused(true)}
+      onBlur={() => setPaused(false)}
+      className="toast-surface pointer-events-auto flex items-center gap-2 rounded-panel border border-line bg-panel px-4 py-3 text-body text-fg shadow-ui"
+    >
+      {message}
+    </div>
   )
 }

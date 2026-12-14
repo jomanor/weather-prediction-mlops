@@ -3,16 +3,16 @@ import type { ReactNode } from 'react'
 import { cn } from '@/lib/cn'
 
 /**
- * Four steps on the type scale, nothing larger. `md` is the default readout
- * (14 px); `hero` is the 22 px ceiling for a single emphasised value.
+ * Readout steps from §2. `md` is the normal numeric readout (28 px); `lg` and
+ * `hero` are the one protagonist figure a view may carry (40 px, semibold).
  */
 type ReadoutSize = 'sm' | 'md' | 'lg' | 'hero'
 
 const VALUE_SIZES: Record<ReadoutSize, string> = {
   sm: 'text-body',
-  md: 'text-value',
-  lg: 'text-page',
-  hero: 'text-hero',
+  md: 'text-numeric',
+  lg: 'text-display font-semibold',
+  hero: 'text-display font-semibold',
 }
 
 interface ReadoutProps {

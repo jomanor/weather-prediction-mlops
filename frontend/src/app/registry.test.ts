@@ -3,21 +3,20 @@ import { describe, expect, it } from 'vitest'
 import { FEATURES, NAV_ITEMS, REDIRECTS, ROUTES } from '@/app/registry'
 
 describe('feature registry', () => {
-  it('exposes exactly the four surfaces, Panel last', () => {
+  it('exposes exactly four primary destinations, Ajustes last', () => {
     expect(NAV_ITEMS.map((item) => [item.label, item.to])).toEqual([
       ['Resumen', '/'],
       ['Estación', '/stations'],
       ['Sistema', '/sistema'],
-      /* The user-composed dashboard sits after the three read surfaces: it is
-         something you build, not something the backend serves. */
-      ['Panel', '/panel'],
+      ['Ajustes', '/ajustes'],
     ])
-    expect(FEATURES).toHaveLength(4)
+    expect(FEATURES).toHaveLength(5)
   })
 
-  it('routes /panel to its own lazy page, in one list', () => {
+  it('routes /panel without promoting it to a tab', () => {
     const panel = ROUTES.find((route) => route.to === '/panel')
     expect(panel?.id).toBe('dashboard')
+    expect(NAV_ITEMS.some((item) => item.to === '/panel')).toBe(false)
     /* One list: the nav is the manifests' own items, never a parallel array. */
     expect(NAV_ITEMS).toHaveLength(FEATURES.filter((feature) => feature.navItem).length)
   })

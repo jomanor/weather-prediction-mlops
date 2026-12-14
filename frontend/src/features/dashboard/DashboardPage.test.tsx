@@ -166,7 +166,7 @@ describe('Panel empty state', () => {
   it('explains that the layout lives in this browser and offers one action', () => {
     renderPage()
 
-    expect(screen.getByRole('heading', { level: 1, name: 'Panel' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Mi panel' })).toBeInTheDocument()
     expect(screen.getByText('Tu panel está vacío')).toBeInTheDocument()
     /* No account, no server: the one thing a user must know before building it. */
     expect(
@@ -427,7 +427,7 @@ describe('Panel cap', () => {
 })
 
 describe('Panel surface', () => {
-  it('is the fourth nav item and /panel renders it', async () => {
+  it('is a secondary destination: four tabs plus the routable /panel', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <QueryClientProvider client={client}>
@@ -439,14 +439,12 @@ describe('Panel surface', () => {
       </QueryClientProvider>,
     )
 
-    /* Both navs (desktop bar and the fixed phone bar) derive from the registry. */
-    const navs = screen.getAllByRole('navigation', { name: 'Secciones' })
-    expect(navs).toHaveLength(2)
-    for (const nav of navs) {
-      expect(within(nav).getAllByRole('link')).toHaveLength(4)
-      expect(within(nav).getAllByRole('link')[3]).toHaveAccessibleName('Panel')
-    }
+    /* One navigation tree derives from the registry; CSS places it. */
+    const nav = screen.getByRole('navigation', { name: 'Secciones' })
+    expect(within(nav).getAllByRole('link')).toHaveLength(4)
+    expect(within(nav).getAllByRole('link')[3]).toHaveAccessibleName('Ajustes')
+    expect(within(nav).queryByRole('link', { name: 'Mi panel' })).toBeNull()
 
-    expect(await screen.findByRole('heading', { level: 1, name: 'Panel' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Mi panel' })).toBeInTheDocument()
   })
 })

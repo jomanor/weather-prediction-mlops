@@ -287,7 +287,7 @@ export function ModelsPanel() {
                     onResize={table.resize}
                     onReset={table.reset}
                   />
-                  <span className="nums text-[10px] text-fg-3">
+                  <span className="nums text-caption text-fg-3">
                     {table.filtersActive ? `${shown.length} de ${total}` : `${total} artefactos`}
                   </span>
                 </div>
@@ -466,12 +466,12 @@ function modelCell(
           <div className="truncate font-medium text-fg" title={model.name}>
             {options.wide ? model.name : modelAlgorithm(model.name)}
           </div>
-          <div className="nums text-[10px] text-fg-3">{model.version}</div>
+          <div className="nums text-caption text-fg-3">{model.version}</div>
           {/* On a phone the target/horizon columns are off by default; keep the
               fact under the name rather than losing it, but only while both are
               hidden (a visible column needs no echo). */}
           {options.showMeta ? (
-            <div className="truncate text-[10px] text-fg-3">
+            <div className="truncate text-caption text-fg-3">
               {model.target} · +{model.horizon_hours} h
             </div>
           ) : null}
@@ -505,7 +505,7 @@ function modelCell(
             ? formatPercent(model.metrics.coverage * 100, PRECISION.percent)
             : '—'}
           {isNum(model.interval?.level) ? (
-            <span className="ml-1 text-[10px] text-fg-3">
+            <span className="ml-1 text-caption text-fg-3">
               {`n${formatPercent((model.interval?.level ?? 0) * 100, PRECISION.percent)}`}
             </span>
           ) : null}

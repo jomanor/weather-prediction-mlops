@@ -232,7 +232,7 @@ export function BenchmarkPanel() {
                     city={cityEntry}
                   />
                   {verdict ? (
-                    <p className="flex items-start gap-2 border-t border-line px-4 py-3 text-[11px] leading-relaxed text-fg-2">
+                    <p className="flex items-start gap-2 border-t border-line px-4 py-3 text-caption leading-relaxed text-fg-2">
                       <Info className="mt-0.5 h-3 w-3 shrink-0 text-accent" />
                       {verdict}
                     </p>

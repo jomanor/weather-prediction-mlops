@@ -193,7 +193,7 @@ describe('station series empty and failure states', () => {
     }
     renderPage()
 
-    expect(await screen.findByText('Sin observaciones recientes')).toBeInTheDocument()
+    expect(await screen.findByText('Todavía no hay observaciones en esta ventana')).toBeInTheDocument()
     /* `/series` has no per-city 404, so nothing was retried through the old
        endpoints to "find" the observation. */
     expect(mocks.paths.filter((path) => path.startsWith('/weather/current'))).toEqual([])
@@ -209,7 +209,7 @@ describe('station series empty and failure states', () => {
     }
     renderPage()
 
-    expect(await screen.findByText('Sin observaciones recientes')).toBeInTheDocument()
+    expect(await screen.findByText('Todavía no hay observaciones en esta ventana')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Ampliar a 7 días' }))
 
     await waitFor(() =>
