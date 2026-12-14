@@ -141,13 +141,28 @@ export function useAircraft(
     let cancelled = false
     let timer: number | undefined
     let controller: AbortController | null = null
+    let retry: number | undefined = undefined
+    let skips = 0
 
     const tick = async () => {
       const bbox = viewportBbox(boundsRef.current())
       if (!bbox) {
+        /* The map is not ready on the first tick, and a viewport can shrink into
+           the 10° budget after a zoom. Waiting a whole poll interval left the
+           layer blank for a minute; retry quickly a few times, then fall back to
+           the interval so a permanently wide viewport costs one timer a minute. */
         setState({ status: 'skipped', data: null })
+        const delay = skips < 3 ? 2_000 : pollMs
+        skips += 1
+        if (retry === undefined && !cancelled) {
+          retry = window.setTimeout(() => {
+            retry = undefined
+            void tick()
+          }, delay)
+        }
         return
       }
+      skips = 0
       controller?.abort()
       const current = new AbortController()
       controller = current
@@ -175,6 +190,10 @@ export function useAircraft(
       if (timer !== undefined) {
         window.clearInterval(timer)
         timer = undefined
+      }
+      if (retry !== undefined) {
+        window.clearTimeout(retry)
+        retry = undefined
       }
       controller?.abort()
       controller = null

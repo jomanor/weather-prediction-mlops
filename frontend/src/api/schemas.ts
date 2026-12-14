@@ -375,8 +375,16 @@ export type SeriesResponse = z.infer<typeof seriesResponseSchema>
 /** Station registry entry, as served by the `cities` collection. */
 export const citySchema = z.object({
   name: z.string(),
-  /** ISO 3166-1 alpha-2, upper-case (the key is `(name, country)`). */
-  country: z.string().regex(/^[A-Z]{2}$/),
+  /**
+   * ISO 3166-1 alpha-2, upper-case; the registry keys on `(name, country)`.
+   * Optional on purpose: the field arrived with that key change, and a client
+   * bundle that outlives the backend it was built against (a cached tab, or a
+   * Netlify deploy that lands before Render's) must still parse the payload.
+   */
+  country: z
+    .string()
+    .regex(/^[A-Z]{2}$/)
+    .optional(),
   latitude: z.number(),
   longitude: z.number(),
 })

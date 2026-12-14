@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   benchmarkSchema,
+  citySchema,
   currentWeatherSchema,
   modelsResponseSchema,
   predictionSchema,
@@ -11,6 +12,26 @@ import {
   stationsResponseSchema,
   weatherQualitySchema,
 } from '@/api/schemas'
+
+describe('citySchema', () => {
+  it('parses a registry entry from a backend that predates the country key', () => {
+    /* A cached client bundle can outlive the API it talks to; the field is
+       additive, so its absence must not blank the whole network. */
+    const city = citySchema.parse({ name: 'Madrid', latitude: 40.4, longitude: -3.7 })
+    expect(city.name).toBe('Madrid')
+    expect(city.country).toBeUndefined()
+  })
+
+  it('still rejects a malformed country code', () => {
+    const parsed = citySchema.safeParse({
+      name: 'Madrid',
+      country: 'Spain',
+      latitude: 40.4,
+      longitude: -3.7,
+    })
+    expect(parsed.success).toBe(false)
+  })
+})
 
 describe('currentWeatherSchema', () => {
   it('accepts a full contract payload', () => {

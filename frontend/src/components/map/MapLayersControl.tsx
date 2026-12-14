@@ -252,10 +252,16 @@ function RampLegend({ legend, className }: { legend: LayerLegendSpec; className?
   )
 }
 
-/** Desktop (>= `sm`): the fixed panel. */
+/**
+ * Desktop (>= `sm`): a column docked *next to* the map, not floating over it.
+ *
+ * Floating inside the map hid ~230x460 px of the canvas and covered the
+ * bottom-right zoom control whenever the list grew; as a sibling column the
+ * map keeps its full hit area and the panel scrolls on its own.
+ */
 export function MapLayersPanel(props: MapLayersControlProps) {
   return (
-    <div className="absolute right-2 top-2 z-10 hidden w-44 rounded-[3px] border border-line bg-panel p-2.5 sm:block">
+    <div className="hidden w-44 shrink-0 overflow-y-auto border-l border-line bg-panel p-2.5 sm:block">
       <div className="label mb-1.5">Capas</div>
       <LayerSettings idPrefix="layers-panel" {...props} />
     </div>

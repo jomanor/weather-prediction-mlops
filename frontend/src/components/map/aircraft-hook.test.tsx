@@ -158,6 +158,24 @@ describe('useAircraft refusals and failures', () => {
     expect(result.current.status).toBe('skipped')
   })
 
+  it('retries within seconds once the map reports bounds', async () => {
+    /* The hook runs before MapLibre has bounds on a cold load; waiting the full
+       poll interval left the layer blank for a minute. */
+    const load = loader()
+    let bounds: typeof BOUNDS | null = null
+    const { result } = renderHook(() => useAircraft(true, () => bounds, load))
+    await flush()
+    expect(load).not.toHaveBeenCalled()
+    expect(result.current.status).toBe('skipped')
+
+    bounds = BOUNDS
+    await act(async () => {
+      vi.advanceTimersByTime(2_000)
+      await Promise.resolve()
+    })
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
   it('turns a 503 into the inline unavailable state', async () => {
     const load = vi.fn(async () => {
       throw new ApiError('OpenSky is unavailable (rate_limited)', 503)
