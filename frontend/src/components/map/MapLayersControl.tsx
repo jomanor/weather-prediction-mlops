@@ -1318,6 +1318,9 @@ export function MapLayersPanel({ workspaceRef, scheduleResize, ...settings }: Ma
       data-layers-open={ui.open}
       onKeyDown={(event) => {
         if (event.key !== 'Escape' || !ui.open) return
+        /* A row drag owns Escape while it is live: abort the drag, keep the
+           panel open (v3 §4.4). The drag's own window listener does the abort. */
+        if (panelRef.current?.querySelector('[data-dragging="true"]')) return
         event.preventDefault()
         collapse()
       }}

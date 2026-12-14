@@ -284,6 +284,9 @@ export function StationMap({
       attributionControl: { compact: true },
       locale: MAP_LOCALE,
       cooperativeGestures: usesCooperativeGestures(),
+      /* One resize owner: MapLibre's own observer would add a second call per
+         frame on top of the shared scheduler below. */
+      trackResize: false,
     });
 
     map.addControl(

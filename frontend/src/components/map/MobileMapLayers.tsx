@@ -1,4 +1,5 @@
 import { Layers, X } from 'lucide-react'
+import { createPortal } from 'react-dom'
 import {
   useCallback,
   useEffect,
@@ -136,7 +137,9 @@ export function MobileMapLayers({ map, ...settings }: MobileMapLayersProps) {
       requestClose()
     }
     window.addEventListener('keydown', onKeyDown)
-    closeRef.current?.focus()
+    /* `preventScroll`: a fixed sheet inside the animated route container used
+       to scroll the page when its close button took focus. */
+    closeRef.current?.focus({ preventScroll: true })
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [open, requestClose])
 
@@ -328,54 +331,57 @@ export function MobileMapLayers({ map, ...settings }: MobileMapLayersProps) {
         <Layers aria-hidden className="h-4 w-4" />
       </button>
 
-      {open ? (
-        <div
-          ref={sheetRef}
-          id={SHEET_ID}
-          role="dialog"
-          aria-label="Capas del mapa"
-          data-detent={detent}
-          style={{
-            top: 'var(--map-sheet-top, 144px)',
-            bottom: 'calc(var(--nav-h) + var(--safe-bottom))',
-            transform: `translate3d(0, ${translateRef.current}px, 0)`,
-          }}
-          className="map-sheet fixed inset-x-0 z-40 flex flex-col overflow-hidden rounded-t-[4px] border-t border-line bg-panel shadow-sheet sm:hidden"
-        >
-          <div
-            role="slider"
-            tabIndex={0}
-            aria-label="Altura del panel de capas"
-            aria-orientation="vertical"
-            aria-valuemin={0}
-            aria-valuemax={2}
-            aria-valuenow={detent}
-            aria-valuetext={DETENT_TEXT[detent]}
-            onPointerDown={onHandlePointerDown}
-            onKeyDown={onHandleKeyDown}
-            className="flex h-11 shrink-0 cursor-ns-resize touch-none items-center justify-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-          >
-            <span aria-hidden="true" className="h-1 w-9 rounded-full bg-line-strong" />
-          </div>
-
-          <div className="flex shrink-0 items-center justify-between gap-2 px-4 pb-1">
-            <h2 className="text-h2 font-semibold text-fg">Capas</h2>
-            <button
-              ref={closeRef}
-              type="button"
-              onClick={requestClose}
-              aria-label="Cerrar capas"
-              className="-mr-2 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-control text-fg-3 hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+      {open
+        ? createPortal(
+            <div
+              ref={sheetRef}
+              id={SHEET_ID}
+              role="dialog"
+              aria-label="Capas del mapa"
+              data-detent={detent}
+              style={{
+                top: 'var(--map-sheet-top, 144px)',
+                bottom: 'calc(var(--nav-h) + var(--safe-bottom))',
+                transform: `translate3d(0, ${translateRef.current}px, 0)`,
+              }}
+              className="map-sheet fixed inset-x-0 z-40 flex flex-col overflow-hidden rounded-t-[4px] border-t border-line bg-panel shadow-sheet sm:hidden"
             >
-              <X aria-hidden className="h-4 w-4" />
-            </button>
-          </div>
+              <div
+                role="slider"
+                tabIndex={0}
+                aria-label="Altura del panel de capas"
+                aria-orientation="vertical"
+                aria-valuemin={0}
+                aria-valuemax={2}
+                aria-valuenow={detent}
+                aria-valuetext={DETENT_TEXT[detent]}
+                onPointerDown={onHandlePointerDown}
+                onKeyDown={onHandleKeyDown}
+                className="flex h-11 shrink-0 cursor-ns-resize touch-none items-center justify-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              >
+                <span aria-hidden="true" className="h-1 w-9 rounded-full bg-line-strong" />
+              </div>
 
-          <div className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain px-4 pb-3">
-            <LayerSettings idPrefix="layers-sheet" touch {...settings} />
-          </div>
-        </div>
-      ) : null}
+              <div className="flex shrink-0 items-center justify-between gap-2 px-4 pb-1">
+                <h2 className="text-h2 font-semibold text-fg">Capas</h2>
+                <button
+                  ref={closeRef}
+                  type="button"
+                  onClick={requestClose}
+                  aria-label="Cerrar capas"
+                  className="-mr-2 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-control text-fg-3 hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                >
+                  <X aria-hidden className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain px-4 pb-3">
+                <LayerSettings idPrefix="layers-sheet" touch {...settings} />
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
     </>
   )
 }
