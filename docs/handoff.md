@@ -11,6 +11,35 @@ remains is deployment-side: run the new stack once in Actions on Atlas, record t
 retrain + promote, because **the 10 live production models are still Spark artifacts the new inference
 cannot load**.
 
+## UI v2 + map v3 (2026-12-14, local commits, **not deployed**)
+
+The free Netlify deploy budget is exhausted, so this tranche is committed locally only. Deploy is one
+batched push once the quota resets; nothing here needs a migration.
+
+- **Binding specs**: `docs/design/ui-v2.md` (type scale, motion table, navigation IA, settings
+  taxonomy) and `docs/design/map-v3.md` (map-first geometry, layers sidebar, catalogue model, drag and
+  sheet interactions, wind rendering contract). They supersede the numbers in `frontend.config.json`
+  where the two disagree.
+- **Type**: Instrument Sans (display) + Source Sans 3 (UI, numerals) + IBM Plex Mono (technical), all
+  self-hosted variable WOFF2 in `frontend/public/fonts/`. Only Source Sans 3 is preloaded.
+- **Shell**: 224 px rail ≥1280, two-row header 768–1279, compact header + bottom nav <768; four
+  destinations (Resumen, Estación, Sistema, Ajustes); `/panel` is a secondary surface.
+- **Ajustes** owns every preference (theme, accent, density, units, motion, basemap, layers, chart
+  defaults, table columns, panel widgets) under `meteoml.*` keys.
+- **Map**: map-first overview; collapsible/resizable layers sidebar (`meteoml.map.layers-ui.v1`,
+  240–420 px, one `map.resize()` per frame); Activas/Catálogo split; per-layer legend and settings;
+  pointer drag reorder with FLIP; non-modal three-detent phone sheet; `lib/spring.ts` is hand-rolled
+  (no motion dependency).
+- **Wind**: `WindFieldCanvas` — lon/lat authoritative, drawn through `map.project`, cleared on
+  `movestart`, one static frame per frame while moving, 24 fps cap, 1 000 particles, constant 1.25 px
+  stroke, `--wind-1..4` ramps, 60 % default opacity, step normalised to a 3–14 px band. The layer note
+  states it is an IDW interpolation of 14 observations, not a model field.
+- **Local dev**: `t3pl-mongo` on `127.0.0.1:27018`; API `cd backend && MONGO_URI=mongodb://127.0.0.1:27018 ../.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8199`;
+  frontend `cd frontend && VITE_API_PROXY=http://127.0.0.1:8199 npx vite preview --port 5173`.
+  The deployed Render API predates these commits, so the aircraft and country fields look older there.
+- **Gates at the end of the tranche**: frontend `625 passed / 74 files`, typecheck 0, lint 0 errors,
+  build ok; backend `357 passed`; ruff/black clean.
+
 ## Current state (measured 2026-12-13, Batch E deployed)
 
 | Surface | State | How it was proved |
