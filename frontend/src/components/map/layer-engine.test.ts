@@ -101,8 +101,31 @@ describe('layer engine paint and stack', () => {
     const hidden = layerSpecFor(layerById('radar')!, pref('radar', { visible: false }), '#000')
     expect(hidden?.layout?.visibility).toBe('none')
     expect(layerSpecFor(layerById('stations')!, pref('stations'), '#000')).toBeNull()
+    /* The wind canvas is not a MapLibre layer; the catalogue only owns its UI. */
+    expect(layerSpecFor(layerById('wind')!, pref('wind'), '#000')).toBeNull()
     expect(overlayLayerId('radar')).toBe('meteoml-layer-radar')
     expect(overlaySourceId('radar')).toBe('meteoml-source-radar')
+  })
+
+  it('extrudes buildings from the basemap tiles, fading in from zoom 14 to 16', () => {
+    const layer = layerSpecFor(layerById('buildings')!, pref('buildings'), '#000', {
+      color: '#111',
+      halo: '#fff',
+      building: '#ccd',
+    })
+    if (layer?.type !== 'fill-extrusion') throw new Error('expected a fill-extrusion layer')
+    expect(layer.source).toBe('protomaps')
+    expect(layer['source-layer']).toBe('buildings')
+    expect(layer.minzoom).toBe(14)
+    expect(layer.layout?.visibility).toBe('none')
+    expect(layer.paint?.['fill-extrusion-color']).toBe('#ccd')
+    expect(layer.paint?.['fill-extrusion-height']).toEqual(['coalesce', ['get', 'height'], 0])
+    expect(layer.paint?.['fill-extrusion-base']).toEqual(['coalesce', ['get', 'min_height'], 0])
+    const opacity = layer.paint?.['fill-extrusion-opacity'] as unknown[]
+    expect(opacity[0]).toBe('interpolate')
+    expect(opacity).toEqual(['interpolate', ['linear'], ['zoom'], 14, 0, 16, 0.65])
+    /* No source of ours: the tiles belong to the CARTO vector basemap. */
+    expect(sourceSpecFor(layerById('buildings')!, null)).toBeNull()
   })
 
   it('returns the stored bottom → top order without the station layer', () => {
@@ -111,6 +134,7 @@ describe('layer engine paint and stack', () => {
       'hillshade',
       'topo-relief',
       'radar',
+      'buildings',
       'aircraft',
     ])
     const moved = [prefs[0], prefs[2], prefs[1]]

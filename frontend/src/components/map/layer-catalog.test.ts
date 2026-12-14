@@ -30,6 +30,8 @@ describe('layer catalogue', () => {
       'hillshade',
       'topo-relief',
       'radar',
+      'buildings',
+      'wind',
       'aircraft',
     ])
     expect(layerById('topo-relief')?.source.tiles?.[0]).toContain('opentopomap.org')
@@ -43,10 +45,30 @@ describe('layer catalogue', () => {
       userToggle: true,
       source: { type: 'geojson', attribution: 'OpenSky Network' },
     })
+    /* UI-11: 3D buildings are optional, off, and absent from the raster topo. */
+    expect(layerById('buildings')).toMatchObject({
+      renderer: 'buildings',
+      defaultVisible: false,
+      defaultOpacity: 0.65,
+      vectorBasemapOnly: true,
+      minzoom: 14,
+      source: { type: 'basemap' },
+    })
+    /* UI-10: the interpolated wind is on by default and carries its legend. */
+    expect(layerById('wind')).toMatchObject({
+      renderer: 'wind',
+      defaultVisible: true,
+      defaultOpacity: 0.35,
+      userToggle: true,
+    })
+    expect(layerById('wind')?.legend?.[0]).toMatchObject({
+      ramp: 'wind',
+      title: 'Viento interpolado',
+      domain: MAP_WIND_DOMAIN,
+    })
     const station = layerById('stations')
     expect(station?.userToggle).toBe(false)
-    expect(station?.legend?.map((legend) => legend.ramp)).toEqual(['temp', 'wind'])
-    expect(station?.legend?.[1].domain).toEqual(MAP_WIND_DOMAIN)
+    expect(station?.legend?.map((legend) => legend.ramp)).toEqual(['temp'])
   })
 })
 
@@ -77,6 +99,8 @@ describe('stored layer prefs', () => {
       'radar',
       'hillshade',
       'topo-relief',
+      'buildings',
+      'wind',
       'aircraft',
     ])
     expect(parsed[0]).toEqual({ id: 'radar', visible: true, opacity: 1 })
@@ -86,6 +110,7 @@ describe('stored layer prefs', () => {
       visible: false,
       opacity: layerById('topo-relief')!.defaultOpacity,
     })
+    expect(parsed[4]).toEqual({ id: 'wind', visible: true, opacity: 0.35 })
   })
 
   it('keeps the user order and round-trips through serialize', () => {
@@ -96,6 +121,8 @@ describe('stored layer prefs', () => {
       'hillshade',
       'radar',
       'topo-relief',
+      'buildings',
+      'wind',
       'aircraft',
     ])
   })
@@ -106,12 +133,16 @@ describe('stored layer prefs', () => {
       'topo-relief',
       'hillshade',
       'radar',
+      'buildings',
+      'wind',
       'aircraft',
     ])
     expect(moveLayerPref(prefs, 'radar', 'down').map((pref) => pref.id)).toEqual([
       'hillshade',
       'radar',
       'topo-relief',
+      'buildings',
+      'wind',
       'aircraft',
     ])
     /* Already at the edge: no move, no error. */

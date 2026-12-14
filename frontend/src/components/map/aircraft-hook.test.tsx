@@ -158,6 +158,25 @@ describe('useAircraft refusals and failures', () => {
     expect(result.current.status).toBe('skipped')
   })
 
+  it('refetches at once when the viewport becomes eligible (moveend)', async () => {
+    const load = loader()
+    let bounds = WIDE_BOUNDS
+    const { result, rerender } = renderHook(
+      ({ token }) => useAircraft(true, () => bounds, load, 60_000, token),
+      { initialProps: { token: 0 } },
+    )
+    await flush()
+    expect(result.current.status).toBe('skipped')
+    expect(load).not.toHaveBeenCalled()
+
+    /* Zooming into the 10° budget bumps the token: one immediate fetch. */
+    bounds = BOUNDS
+    rerender({ token: 1 })
+    await flush()
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(result.current.status).toBe('ready')
+  })
+
   it('retries within seconds once the map reports bounds', async () => {
     /* The hook runs before MapLibre has bounds on a cold load; waiting the full
        poll interval left the layer blank for a minute. */
@@ -185,5 +204,22 @@ describe('useAircraft refusals and failures', () => {
 
     expect(result.current.status).toBe('unavailable')
     expect(result.current.data).toBeNull()
+  })
+
+  it('does not retry an absent endpoint on the poll interval', async () => {
+    const load = vi.fn(async () => {
+      throw new ApiError('Not found', 404)
+    })
+    const { result } = renderHook(() => useAircraft(true, () => BOUNDS, load))
+    await flush()
+    expect(load).toHaveBeenCalledTimes(1)
+
+    /* An undeployed endpoint costs one request, not one a minute. */
+    await act(async () => {
+      vi.advanceTimersByTime(180_000)
+      await Promise.resolve()
+    })
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(result.current.status).toBe('unavailable')
   })
 })

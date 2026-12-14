@@ -162,13 +162,20 @@ export function cellAt(field: WindField, lat: number, lon: number): { r: number;
 }
 
 /**
- * Bilinear sample of the field, in km/h. Returns `null` outside the grid or
- * where confidence is zero (the renderer then leaves the pixel empty rather
- * than drawing a fabricated direction).
+ * Bilinear sample of the field, in km/h, written into `out` (index 0 = `u`,
+ * 1 = `v`). Returns `false` outside the grid or where confidence is zero
+ * (the renderer then leaves the pixel empty rather than drawing a fabricated
+ * direction), so a per-frame renderer can sample 1 000 particles without a
+ * single allocation.
  */
-export function sampleWind(field: WindField, lat: number, lon: number): [number, number] | null {
-  const { bounds, step, cols, rows, vectors, confidence } = field
-  if (lat < bounds.south || lat > bounds.north || lon < bounds.west || lon > bounds.east) return null
+export function sampleWindInto(
+  field: WindField,
+  lat: number,
+  lon: number,
+  out: Float32Array | number[],
+): boolean {
+  const { bounds, step, cols, vectors, confidence } = field
+  if (lat < bounds.south || lat > bounds.north || lon < bounds.west || lon > bounds.east) return false
 
   const { r, c } = cellAt(field, lat, lon)
   const fr = Math.min(1, Math.max(0, (lat - bounds.south) / step - r))
@@ -186,11 +193,25 @@ export function sampleWind(field: WindField, lat: number, lon: number): [number,
 
   const conf =
     confidence[i00] * w00 + confidence[i10] * w10 + confidence[i01] * w01 + confidence[i11] * w11
-  if (!(conf > 0.02)) return null
+  if (!(conf > 0.02)) return false
 
-  const u = vectors[i00 * 2] * w00 + vectors[i10 * 2] * w10 + vectors[i01 * 2] * w01 + vectors[i11 * 2] * w11
-  const v = vectors[i00 * 2 + 1] * w00 + vectors[i10 * 2 + 1] * w10 + vectors[i01 * 2 + 1] * w01 + vectors[i11 * 2 + 1] * w11
-  return [u, v]
+  out[0] = vectors[i00 * 2] * w00 + vectors[i10 * 2] * w10 + vectors[i01 * 2] * w01 + vectors[i11 * 2] * w11
+  out[1] =
+    vectors[i00 * 2 + 1] * w00 +
+    vectors[i10 * 2 + 1] * w10 +
+    vectors[i01 * 2 + 1] * w01 +
+    vectors[i11 * 2 + 1] * w11
+  return true
+}
+
+/**
+ * Bilinear sample of the field, in km/h. Returns `null` outside the grid or
+ * where confidence is zero. The tuple-returning form is for callers that
+ * sample once; the renderer uses `sampleWindInto` to stay allocation-free.
+ */
+export function sampleWind(field: WindField, lat: number, lon: number): [number, number] | null {
+  const out = new Float32Array(2)
+  return sampleWindInto(field, lat, lon, out) ? [out[0], out[1]] : null
 }
 
 /** Compact payload for the renderer: u,v per cell as a flat array. */

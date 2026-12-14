@@ -68,10 +68,10 @@ export function StationPopup({
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <h3 id={titleId} className="truncate text-title font-semibold text-fg">
+          <h3 id={titleId} className="truncate text-h2 font-semibold text-fg">
             {station.city}
           </h3>
-          <p className="flex items-center gap-1 truncate text-[11px] text-fg-2">
+          <p className="flex items-center gap-1 truncate text-caption text-fg-2">
             <WeatherIcon aria-hidden className={cn('h-3.5 w-3.5 shrink-0', toneClass[weather.tone])} />
             <span className="truncate">{weather.label}</span>
           </p>
@@ -89,26 +89,26 @@ export function StationPopup({
       <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5">
         <div>
           <dt className="label">Temperatura</dt>
-          <dd className="nums text-[13px] text-fg">
+          <dd className="nums text-body text-fg">
             {formatTemperature(station.temperature, units)}
           </dd>
         </div>
         <div>
           <dt className="label">Viento</dt>
-          <dd className="nums text-[13px] text-fg">
+          <dd className="nums text-body text-fg">
             {formatWind(station.wind_speed, units)}
             {station.wind_direction !== null ? ` ${compassPoint(station.wind_direction)}` : ''}
           </dd>
         </div>
         <div>
           <dt className="label">Precipitación</dt>
-          <dd className="nums text-[13px] text-fg">
+          <dd className="nums text-body text-fg">
             {formatPrecipitation(station.precipitation, units)}
           </dd>
         </div>
         <div>
           <dt className="label">Observado</dt>
-          <dd className="nums text-[13px] text-fg">{formatTime(station.observed_at)}</dd>
+          <dd className="nums text-body text-fg">{formatTime(station.observed_at)}</dd>
         </div>
       </dl>
 
@@ -116,11 +116,11 @@ export function StationPopup({
         <button
           type="button"
           onClick={() => onOpenStation(station.city)}
-          className="text-[11px] font-medium text-accent hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          className="text-label font-medium text-accent hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         >
           Abrir estación
         </button>
-        <span className="text-[10px] text-fg-3">Datos de la estación</span>
+        <span className="text-caption text-fg-3">Datos de la estación</span>
       </div>
     </div>
   )

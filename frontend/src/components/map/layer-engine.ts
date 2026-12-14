@@ -1,5 +1,6 @@
 import type {
   ExpressionSpecification,
+  FillExtrusionLayerSpecification,
   GeoJSONSourceSpecification,
   HillshadeLayerSpecification,
   RasterDEMSourceSpecification,
@@ -10,6 +11,13 @@ import type {
 
 import { AIRCRAFT_TRIANGLE_IMAGE } from './aircraft'
 import type { LayerPref, MapLayerSpec } from './layer-catalog'
+
+/**
+ * CARTO's vector styles tile their `protomaps` source; the buildings live in
+ * the `buildings` source-layer. Neither id is ours, so neither is namespaced.
+ */
+export const BASEMAP_VECTOR_SOURCE = 'protomaps'
+export const BASEMAP_BUILDINGS_LAYER = 'buildings'
 
 /** Ids are derived once so the control, engine and error handler cannot drift. */
 export function overlaySourceId(layerId: string): string {
@@ -36,7 +44,8 @@ export function sourceSpecFor(
   spec: MapLayerSpec,
   radarUrl: string | null,
 ): RasterSourceSpecification | RasterDEMSourceSpecification | null {
-  if (spec.source.type === 'geojson') return null
+  /* GeoJSON and basemap-backed layers have no source of our own to declare. */
+  if (spec.source.type === 'geojson' || spec.source.type === 'basemap') return null
   const tiles = resolveTiles(spec, radarUrl)
   if (!tiles) return null
   if (spec.source.type === 'raster-dem') {
@@ -92,7 +101,12 @@ export function geojsonSourceSpec(
 export interface SymbolLayerColors {
   color: string
   halo: string
+  /** Fill for the basemap's 3D buildings; defaults to a mid neutral. */
+  building?: string
 }
+
+/** Buildings fade in from zoom 14 and are fully faded by 16. */
+export const BUILDINGS_FADE = { from: 14, to: 16 } as const
 
 export function layerSpecFor(
   spec: MapLayerSpec,
@@ -103,11 +117,39 @@ export function layerSpecFor(
   | RasterLayerSpecification
   | HillshadeLayerSpecification
   | SymbolLayerSpecification
+  | FillExtrusionLayerSpecification
   | null {
-  if (spec.renderer === 'stations') return null
+  /* Drawn by `WindFieldCanvas`; the catalogue only carries its controls. */
+  if (spec.renderer === 'stations' || spec.renderer === 'wind') return null
   const visibility = pref.visible ? 'visible' : 'none'
   const source = overlaySourceId(spec.id)
   const id = overlayLayerId(spec.id)
+  if (spec.renderer === 'buildings') {
+    return {
+      id,
+      type: 'fill-extrusion',
+      source: BASEMAP_VECTOR_SOURCE,
+      'source-layer': BASEMAP_BUILDINGS_LAYER,
+      minzoom: spec.minzoom,
+      maxzoom: spec.maxzoom,
+      layout: { visibility },
+      paint: {
+        'fill-extrusion-color': symbolColors.building ?? '#9aa4b2',
+        /* Heights come from the tile's own attributes, never a guess. */
+        'fill-extrusion-height': ['coalesce', ['get', 'height'], 0],
+        'fill-extrusion-base': ['coalesce', ['get', 'min_height'], 0],
+        'fill-extrusion-opacity': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          BUILDINGS_FADE.from,
+          0,
+          BUILDINGS_FADE.to,
+          pref.opacity,
+        ],
+      },
+    }
+  }
   if (spec.renderer === 'aircraft') {
     return {
       id,
@@ -170,7 +212,8 @@ export function orderedLayerPrefs(
   const ordered: Array<{ spec: MapLayerSpec; pref: LayerPref }> = []
   for (const pref of prefs) {
     const spec = byId.get(pref.id)
-    if (spec) ordered.push({ spec, pref })
+    /* `wind` has no MapLibre layer: the canvas reads its pref directly. */
+    if (spec && spec.renderer !== 'wind') ordered.push({ spec, pref })
   }
   return ordered
 }

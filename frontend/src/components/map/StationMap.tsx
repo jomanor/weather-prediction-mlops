@@ -26,6 +26,7 @@ import { RAMP_DOMAINS, rampBreaks, rampHex, type RampName } from "@/lib/ramps";
 import {
   toAircraftGeoJSON,
   useAircraft,
+  viewportBbox,
   type AircraftProperties,
 } from "./aircraft";
 import {
@@ -39,18 +40,16 @@ import {
   overlaySourceId,
   sourceSpecFor,
 } from "./layer-engine";
-import { LAYER_CATALOG, MAP_WIND_DOMAIN } from "./layer-catalog";
+import { LAYER_CATALOG } from "./layer-catalog";
 import { MapLayersPanel, MobileMapLayers } from "./MapLayersControl";
 import { RadarControls } from "./RadarControls";
 import { radarTileUrl, useRadar } from "./radar";
 import { stationSourceSpec, toStationGeoJSON } from "./station-geojson";
 import { StationPopup } from "./StationPopup";
 import { useLayerPrefs } from "./use-layer-prefs";
-import {
-  WEATHER_IMAGE_PREFIX,
-  WIND_ARROW_IMAGE,
-  ensureMapIcons,
-} from "./weather-icons";
+import { WEATHER_IMAGE_PREFIX, ensureMapIcons } from "./weather-icons";
+import { WindFieldCanvas } from "./WindFieldCanvas";
+import type { WindStation } from "./wind-field";
 
 import "maplibre-gl/dist/maplibre-gl.css";
 
@@ -112,7 +111,6 @@ const AIRCRAFT_SOURCE = overlaySourceId("aircraft");
 const AIRCRAFT_LAYER = overlayLayerId("aircraft");
 const STATION_HALO_LAYER = "meteoml-stations-halo";
 const STATION_SELECTED_LAYER = "meteoml-stations-selected";
-const STATION_WIND_LAYER = "meteoml-stations-wind";
 const STATION_POINTS_LAYER = "meteoml-stations-points";
 const CLUSTERS_LAYER = "meteoml-stations-clusters";
 const CLUSTER_COUNT_LAYER = "meteoml-stations-cluster-count";
@@ -158,6 +156,8 @@ export function StationMap({
 }: StationMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  /* State, not just the ref, so the wind canvas can attach to the instance. */
+  const [mapInstance, setMapInstance] = useState<maplibregl.Map | null>(null);
   const { isDark, palette, basemap, setBasemap, units } = usePreferences();
   const layerPrefs = useLayerPrefs();
   const radarVisible =
@@ -167,12 +167,41 @@ export function StationMap({
 
   const geoJson = useMemo(() => toStationGeoJSON(collection), [collection]);
 
+  /* UI-10: the interpolated field is built from the same observations the pins
+     show; a station without a wind reading is not invented into the field. */
+  const windStations = useMemo<WindStation[]>(() => {
+    const features = collection?.features ?? [];
+    const result: WindStation[] = [];
+    for (const feature of features) {
+      const properties = feature.properties;
+      if (properties.wind_speed === null || properties.wind_direction === null) continue;
+      const [lon, lat] = feature.geometry.coordinates;
+      result.push({
+        lat,
+        lon,
+        speed: properties.wind_speed,
+        direction: properties.wind_direction,
+      });
+    }
+    return result;
+  }, [collection]);
+  const windPref = layerPrefs.layers.find((pref) => pref.id === "wind");
+  const windVisible = windPref?.visible ?? true;
+  const windOpacity = windPref?.opacity ?? 0.35;
+
   /* PLAT-07: off by default; the hook stops polling when the tab is hidden and
      reports `skipped` for a viewport too wide for OpenSky's 10° budget. */
   const aircraftVisible =
     layerPrefs.layers.find((pref) => pref.id === "aircraft")?.visible === true;
   const getBounds = useCallback(() => mapRef.current?.getBounds() ?? null, []);
-  const aircraft = useAircraft(aircraftVisible, getBounds);
+  /* Bumped on moveend when the viewport changed, so a zoom into the 10° budget
+     refetches at once instead of waiting for the next 60 s poll. */
+  const [aircraftRefresh, setAircraftRefresh] = useState(0);
+  const aircraft = useAircraft(aircraftVisible, getBounds, undefined, undefined, aircraftRefresh);
+  const aircraftCount = aircraft.data?.aircraft.length ?? 0;
+  const zoomToAircraft = useCallback(() => {
+    mapRef.current?.easeTo({ zoom: 10, duration: motionDuration(480) });
+  }, []);
   const aircraftGeoJson = useMemo(
     () => toAircraftGeoJSON(aircraft.data),
     [aircraft.data],
@@ -243,6 +272,7 @@ export function StationMap({
       "bottom-right",
     );
     mapRef.current = map;
+    setMapInstance(map);
 
     /* One delegated handler per event; layer ids are checked at event time so
        it survives style swaps and StrictMode remounts. */
@@ -374,6 +404,7 @@ export function StationMap({
       map.off("sourcedata", handleLayerData);
       map.remove();
       mapRef.current = null;
+      setMapInstance(null);
     };
     // The map is created once; style swaps are handled below via setStyle.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -483,65 +514,6 @@ export function StationMap({
             },
           });
         }
-        if (!map.getLayer(STATION_WIND_LAYER)) {
-          map.addLayer({
-            id: STATION_WIND_LAYER,
-            type: "symbol",
-            source: STATIONS_SOURCE,
-            filter: [
-              "all",
-              ["!", ["has", "point_count"]],
-              // Present-but-null wind must not draw a meaningless arrow.
-              ["!=", ["get", "wind_speed"], null],
-              ["!=", ["get", "wind_direction"], null],
-            ],
-            layout: {
-              "icon-image": WIND_ARROW_IMAGE,
-              // Meteorological direction is where the wind comes from.
-              "icon-rotate": ["+", ["get", "wind_direction"], 180],
-              "icon-rotation-alignment": "map",
-              /* The SDF image is 64 px at pixelRatio 2, so `icon-size` is
-                 relative to 32 CSS px: the weather glyph is 0.42 → 13 px. The
-                 old arrow (0.45–0.57 → 14–18 px) sat centred under that glyph
-                 and disappeared. Offset it clear of the glyph and keep it
-                 ≥ 15 px. */
-              "icon-offset": [14, -14],
-              "icon-size": [
-                "interpolate",
-                ["linear"],
-                ["get", "wind_speed"],
-                0,
-                0.46,
-                10,
-                0.58,
-                MAP_WIND_DOMAIN[1],
-                0.7,
-              ],
-              "icon-allow-overlap": true,
-              "icon-ignore-placement": true,
-            },
-            paint: {
-              "icon-color": rampStepExpression(
-                "wind",
-                "wind_speed",
-                MAP_WIND_DOMAIN,
-              ),
-              /* The first wind token is a light grey; the dark halo keeps the
-                 arrow legible over pale basemaps at every ramp step. */
-              "icon-halo-color": fg,
-              "icon-halo-width": 1.4,
-              "icon-opacity": [
-                "interpolate",
-                ["linear"],
-                ["get", "wind_speed"],
-                0,
-                0.8,
-                MAP_WIND_DOMAIN[1],
-                1,
-              ],
-            },
-          });
-        }
         if (!map.getLayer(STATION_POINTS_LAYER)) {
           map.addLayer({
             id: STATION_POINTS_LAYER,
@@ -579,6 +551,40 @@ export function StationMap({
           LAYER_CATALOG,
         )) {
           try {
+            /* Buildings are extruded from the basemap's own vector tiles: no
+               source of ours, and unavailable on the raster topo basemap. */
+            if (spec.renderer === "buildings") {
+              if (basemapRef.current === "topo") continue;
+              const buildingLayer = layerSpecFor(spec, pref, hillshadeShadow, {
+                color: accent,
+                halo: fg,
+                building: lineStrong,
+              });
+              if (!buildingLayer) continue;
+              if (!map.getLayer(buildingLayer.id)) {
+                map.addLayer(buildingLayer, stationAnchor);
+              } else {
+                map.setLayoutProperty(
+                  buildingLayer.id,
+                  "visibility",
+                  pref.visible ? "visible" : "none",
+                );
+                map.setPaintProperty(
+                  buildingLayer.id,
+                  "fill-extrusion-opacity",
+                  (buildingLayer.paint as Record<string, unknown>)[
+                    "fill-extrusion-opacity"
+                  ],
+                );
+                map.setLayerZoomRange(
+                  buildingLayer.id,
+                  spec.minzoom,
+                  spec.maxzoom,
+                );
+              }
+              map.moveLayer(buildingLayer.id, stationAnchor);
+              continue;
+            }
             /* The aircraft overlay is the one GeoJSON catalogue layer: its
                source carries the attribution and its data is pushed by the
                effect below as each poll lands. */
@@ -829,14 +835,30 @@ export function StationMap({
     layerPrefs.setVisible(id, visible);
   };
 
-  const unavailable: Record<string, string> = {
-    ...(radar.status === "unavailable"
+  /* Re-evaluate the viewport on moveend: refetch at once once it is inside the
+     10° budget, and report the out-of-range state as soon as it leaves it. The
+     bbox is compared first, so panning inside the same window never re-hits
+     OpenSky's budget. */
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !aircraftVisible) return;
+    let lastBbox: string | null | undefined;
+    const onMoveEnd = () => {
+      const bbox = viewportBbox(map.getBounds());
+      if (bbox === lastBbox) return;
+      lastBbox = bbox;
+      setAircraftRefresh((value) => value + 1);
+    };
+    map.on("moveend", onMoveEnd);
+    return () => {
+      map.off("moveend", onMoveEnd);
+    };
+  }, [aircraftVisible]);
+
+  const unavailable: Record<string, string> =
+    radar.status === "unavailable"
       ? { radar: "Radar no disponible ahora." }
-      : {}),
-    ...(aircraft.status === "unavailable"
-      ? { aircraft: "Tráfico aéreo no disponible ahora." }
-      : {}),
-  };
+      : {};
 
   const layerControlProps = {
     layers: layerPrefs.layers,
@@ -847,6 +869,9 @@ export function StationMap({
     onBasemapChange: setBasemap,
     unavailable,
     errors: layerErrors,
+    aircraftStatus: aircraft.status,
+    aircraftCount,
+    onZoomToAircraft: zoomToAircraft,
   };
 
   return (
@@ -862,7 +887,18 @@ export function StationMap({
           ref={containerRef}
           role="region"
           aria-label="Mapa de estaciones meteorológicas"
-          className="h-full w-full bg-panel-2"
+          className="relative h-full w-full bg-panel-2"
+        />
+
+        {/* UI-10: streamlets over the basemap, under the pins, zoom pair and
+            every readout. The canvas never takes pointer events. */}
+        <WindFieldCanvas
+          map={mapInstance}
+          stations={windStations}
+          visible={windVisible}
+          opacity={windOpacity}
+          themeKey={isDark ? "dark" : "light"}
+          className="z-0"
         />
 
         {/* Phone: the same content behind "Capas". */}

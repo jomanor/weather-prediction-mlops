@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 
 import type { StationCollection } from '@/api/schemas'
 import { PreferencesProvider } from '@/app/preferences'
@@ -16,13 +16,14 @@ const mocks = vi.hoisted(() => ({
   setPaintProperty: vi.fn(),
   setTiles: vi.fn(),
   setData: vi.fn(),
+  easeTo: vi.fn(),
   maps: [] as unknown[],
   queryResult: [] as unknown[],
+  bounds: [-9, 36, 4, 44] as [number, number, number, number],
 }))
 
 vi.mock('@/components/map/weather-icons', () => ({
   WEATHER_IMAGE_PREFIX: 'meteoml-wc-',
-  WIND_ARROW_IMAGE: 'meteoml-wind-arrow',
   ensureMapIcons: vi.fn().mockResolvedValue(undefined),
 }))
 
@@ -79,7 +80,17 @@ vi.mock('maplibre-gl', () => {
     }
     setLayoutProperty() {}
     setTerrain() {}
-    easeTo() {}
+    easeTo(options: unknown) {
+      mocks.easeTo(options)
+    }
+    getBounds() {
+      return {
+        getWest: () => mocks.bounds[0],
+        getSouth: () => mocks.bounds[1],
+        getEast: () => mocks.bounds[2],
+        getNorth: () => mocks.bounds[3],
+      }
+    }
     getPitch() {
       return 0
     }
@@ -142,6 +153,8 @@ class ResizeObserverStub {
   disconnect() {}
 }
 
+let contextSpy: MockInstance | null = null
+
 function sourceType(spec: unknown): string | undefined {
   if (!spec || typeof spec !== 'object' || !('type' in spec)) return undefined
   const type = spec.type
@@ -157,10 +170,17 @@ beforeEach(() => {
   mocks.setData.mockClear()
   mocks.maps.length = 0
   mocks.queryResult = []
+  mocks.bounds = [-9, 36, 4, 44]
+  mocks.easeTo.mockClear()
   vi.stubGlobal('ResizeObserver', ResizeObserverStub)
+  /* jsdom has no 2D context; the wind canvas draws nothing and stays inert. */
+  contextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
 })
 
 afterEach(() => {
+  /* Only this spy: `restoreAllMocks` would wipe the shared matchMedia mock. */
+  contextSpy?.mockRestore()
+  contextSpy = null
   vi.unstubAllGlobals()
 })
 
@@ -172,11 +192,11 @@ function renderMap() {
   )
 }
 
-/* Finding 16: one elevation setting. The 3D terrain mesh and the building
-   extrusions are gone, so there is one DEM source and nothing for the hillshade
-   to cancel against. */
+/* Finding 16: one elevation setting. The 3D terrain mesh is gone, so there is
+   one DEM source and nothing for the hillshade to cancel against. Buildings
+   are now an optional catalogue layer (off by default), never terrain. */
 describe('StationMap elevation', () => {
-  it('adds exactly one DEM source and no 3D layer', async () => {
+  it('adds exactly one DEM source and no 3D terrain', async () => {
     renderMap()
     await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
 
@@ -187,7 +207,12 @@ describe('StationMap elevation', () => {
 
     const layerIds = mocks.addLayer.mock.calls.map(([layer]) => (layer as { id: string }).id)
     expect(layerIds).toContain('meteoml-layer-hillshade')
-    expect(layerIds.filter((id) => /buildings|terrain/.test(id))).toEqual([])
+    expect(layerIds.filter((id) => /terrain/.test(id))).toEqual([])
+    /* Buildings exist as a catalogue layer but start hidden. */
+    const buildings = mocks.addLayer.mock.calls
+      .map(([layer]) => layer as { id: string; layout?: { visibility?: string } })
+      .find((layer) => layer.id === 'meteoml-layer-buildings')
+    expect(buildings?.layout?.visibility).toBe('none')
   })
 })
 
@@ -250,44 +275,80 @@ describe('StationMap cluster source (U5)', () => {
     expect(spec.clusterMaxZoom).toBe(9)
   })
 
-  it('excludes present-but-null wind from the arrow layer filter', async () => {
+  it('replaces the per-station arrows with one canvas field', async () => {
     renderMap()
     await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
 
-    const wind = mocks.addLayer.mock.calls
-      .map(([layer]) => layer as { id: string; filter?: unknown })
-      .find((layer) => layer.id === 'meteoml-stations-wind')
-    expect(wind).toBeTruthy()
-    const serialised = JSON.stringify(wind?.filter)
-    // `['has', …]` is true for a null property; the filter must compare values.
-    expect(serialised).toContain('["!=",["get","wind_speed"],null]')
-    expect(serialised).toContain('["!=",["get","wind_direction"],null]')
-    expect(serialised).not.toContain('"has","wind_speed"')
+    /* UI-10: arrows are gone from MapLibre… */
+    const layerIds = mocks.addLayer.mock.calls.map(([layer]) => (layer as { id: string }).id)
+    expect(layerIds).not.toContain('meteoml-stations-wind')
+    /* …and the interpolated field is one non-interactive canvas over the map. */
+    const field = document.querySelector<HTMLElement>('[data-wind-field]')
+    expect(field).toBeTruthy()
+    expect(field?.className).toContain('pointer-events-none')
+    expect(field?.querySelector('canvas')).toBeTruthy()
+  })
+})
+
+/* UI-11: optional 3D building masses from the CARTO vector tiles. */
+describe('StationMap 3D buildings', () => {
+  afterEach(() => localStorage.clear())
+
+  function enableBuildings() {
+    const layers = defaultLayerPrefs().map((pref) =>
+      pref.id === 'buildings' ? { ...pref, visible: true } : pref,
+    )
+    localStorage.setItem('meteoml.layers.v1', JSON.stringify({ version: 1, layers }))
+  }
+
+  it('extrudes buildings from the vector basemap only from zoom 14', async () => {
+    enableBuildings()
+    renderMap()
+    await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
+
+    const buildings = mocks.addLayer.mock.calls
+      .map(([layer]) => layer as Record<string, unknown>)
+      .find((layer) => layer.id === 'meteoml-layer-buildings')
+    expect(buildings).toMatchObject({
+      type: 'fill-extrusion',
+      source: 'protomaps',
+      'source-layer': 'buildings',
+      minzoom: 14,
+    })
+    /* It reads the basemap's own tiles; no second source is declared. */
+    expect(
+      mocks.addSource.mock.calls.some(([id]) => String(id).includes('buildings')),
+    ).toBe(false)
   })
 
-  it('draws the wind arrow off the weather glyph and on its own 20 km/h ramp', async () => {
+  it('never adds the layer on the raster topo basemap', async () => {
+    localStorage.setItem('meteoml.basemap', 'topo')
+    enableBuildings()
     renderMap()
     await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
 
-    const wind = mocks.addLayer.mock.calls
-      .map(([layer]) => layer as { id: string; layout?: Record<string, unknown>; paint?: Record<string, unknown> })
-      .find((layer) => layer.id === 'meteoml-stations-wind')
-    /* The old layer was centred under the weather glyph, where nobody could
-       see it. The offset is the user-visible fix. */
-    expect(wind?.layout?.['icon-offset']).toEqual([14, -14])
-    expect(JSON.stringify(wind?.layout?.['icon-size'])).toContain('"wind_speed"')
-    /* Ramp steps at 0–20 km/h (5/10/15), not the shared 0–60 token domain. */
-    expect(wind?.paint?.['icon-color']).toEqual([
-      'step',
-      ['get', 'wind_speed'],
-      expect.any(String),
-      5,
-      expect.any(String),
-      10,
-      expect.any(String),
-      15,
-      expect.any(String),
-    ])
+    const layerIds = mocks.addLayer.mock.calls.map(([layer]) => (layer as { id: string }).id)
+    expect(layerIds).not.toContain('meteoml-layer-buildings')
+  })
+})
+
+/* PLAT-07: an out-of-range viewport offers the action that fixes it. */
+describe('StationMap aircraft out of range', () => {
+  afterEach(() => localStorage.clear())
+
+  it('shows the zoom hint and eases to zoom 10 keeping the centre', async () => {
+    const layers = defaultLayerPrefs().map((pref) =>
+      pref.id === 'aircraft' ? { ...pref, visible: true } : pref,
+    )
+    localStorage.setItem('meteoml.layers.v1', JSON.stringify({ version: 1, layers }))
+    /* 25° wide: outside OpenSky's 10° budget, so no request is made. */
+    mocks.bounds = [-20, 30, 5, 45]
+
+    renderMap()
+
+    expect(await screen.findByText('Acerca el mapa para ver vuelos')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Acercar el mapa' }))
+    expect(mocks.easeTo).toHaveBeenCalledWith({ zoom: 10, duration: 480 })
   })
 })
 
@@ -377,6 +438,8 @@ describe('StationMap layer controls on a phone', () => {
       ['hillshade', true],
       ['topo-relief', false],
       ['radar', true],
+      ['buildings', false],
+      ['wind', true],
       ['aircraft', false],
     ])
   })
