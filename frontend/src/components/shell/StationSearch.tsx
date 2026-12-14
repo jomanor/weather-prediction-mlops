@@ -159,17 +159,20 @@ export function StationSearch() {
         onKeyDown={onKeyDown}
         className={cn(
           /* The shortcut hint sits where the clear button appears, so the field
-             keeps one trailing slot and never changes width. */
-          'h-8 w-full rounded-[3px] border border-line bg-panel pl-8 pr-16 text-xs text-fg focus:border-accent focus:bg-panel-2 focus:outline-none',
+             keeps one trailing slot and never changes width. `pr-14` is the
+             width of the widest hint ("Ctrl K") plus its inset; the shell's rail
+             is 224 px, so a second `/` chip would push into the search icon. */
+          'h-8 w-full rounded-[3px] border border-line bg-panel pl-8 pr-14 text-caption text-fg focus:border-accent focus:bg-panel-2 focus:outline-none',
           'placeholder:text-fg-3 focus:border-accent focus:outline-none',
         )}
       />
       {!query ? (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1 text-badge font-medium text-fg-3"
+          className="pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 items-center text-caption font-medium whitespace-nowrap text-fg-3"
         >
-          <kbd className="rounded-chip border border-line bg-panel-2 px-1 font-mono leading-4">/</kbd>
+          {/* One chip only: the rail is 224 px and two chips overlapped the
+              search icon. `/` stays in the field's `title` and is still bound. */}
           <kbd className="rounded-chip border border-line bg-panel-2 px-1 font-mono leading-4">
             {SHORTCUT_HINT}
           </kbd>

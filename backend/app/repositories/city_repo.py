@@ -38,9 +38,17 @@ def country_key(country: str) -> str:
 
 
 def city_from_doc(doc: dict[str, Any]) -> City | None:
-    """``cities`` document -> City, or None when it cannot be trusted."""
+    """``cities`` document -> City, or None when it cannot be trusted.
+
+    A registry written before the ``(name, country)`` key existed has no
+    ``country``. Rejecting those documents made ``/cities`` answer ``[]`` on any
+    deployment that had not run ``scripts/migrate_cities_country.py`` yet, which
+    the UI renders as "no stations registered" even though the map still had
+    observations. Seeded names get their known country back; anything else is
+    still refused, because guessing a country is how two stations collide.
+    """
     name = doc.get("name")
-    country = doc.get("country")
+    country = doc.get("country") or _seed_country(name)
     latitude = to_float(doc.get("latitude"))
     longitude = to_float(doc.get("longitude"))
     if not name or not country or latitude is None or longitude is None:
@@ -51,6 +59,14 @@ def city_from_doc(doc: dict[str, Any]) -> City | None:
         # A hand-edited or pre-migration document with a bad country is not a
         # station the API can serve; the migration reports it instead of hiding it.
         return None
+
+
+def _seed_country(name: str | None) -> str | None:
+    """Country of a seeded station, by byte-exact name; ``None`` if unknown."""
+    for seed_name, _, _, country in DEFAULT_CITIES:
+        if seed_name == name:
+            return country
+    return None
 
 
 def _seed_names() -> list[str]:

@@ -7,6 +7,7 @@ does not carry, and dropping the value when it is a stringly-typed number.
 
 from datetime import datetime, timedelta, timezone
 
+from app.repositories.city_repo import city_from_doc
 from app.repositories.model_repo import SLIM_PROJECTION, ModelRepository, model_from_doc
 from app.repositories.prediction_repo import PredictionRepository, prediction_from_doc
 from tests.fakes import FakeMongoCollection, FakeMongoDb
@@ -365,3 +366,21 @@ async def test_for_city_filters_by_horizon():
 
     assert predictions.find_calls[0][0] == {"city": "Madrid", "horizon_hours": 3}
     assert [p.horizon_hours for p in result] == [3]
+
+
+def test_city_from_doc_recovers_the_seed_country_of_a_pre_migration_row():
+    """A registry row written before `(name, country)` must still be served.
+
+    Rejecting it made `/api/cities` answer `[]` between a backend deploy and the
+    migration, which the UI shows as "no stations registered" even though the
+    map still had observations.
+    """
+    mapped = city_from_doc({"name": "Madrid", "latitude": 40.4168, "longitude": -3.7038})
+
+    assert mapped is not None
+    assert mapped.country == "ES"
+
+
+def test_city_from_doc_still_refuses_an_unknown_name_without_a_country():
+    """Refusing an unknown row beats guessing a country and colliding two stations."""
+    assert city_from_doc({"name": "Nowhere", "latitude": 1.0, "longitude": 2.0}) is None
