@@ -1,9 +1,7 @@
 import type maplibregl from 'maplibre-gl'
 import { useEffect, useRef } from 'react'
 
-import { readCssVar } from '@/lib/chart-theme'
 import { cn } from '@/lib/cn'
-import { rampStep } from '@/lib/ramps'
 
 import { MAP_WIND_DOMAIN } from './layer-catalog'
 import { buildWindField, sampleWindInto, type WindStation } from './wind-field'
@@ -16,11 +14,16 @@ import { buildWindField, sampleWindInto, type WindStation } from './wind-field'
  * into a grid. The canvas never takes pointer events, so pans, pins and the
  * zoom pair keep working underneath it.
  *
- * Budget: 1 000 particles in typed arrays, no allocation inside the frame
- * loop, at most 24 fps, DPR capped at 1.5, and paused while the tab is hidden,
- * the layer is off, the map is moving or reduced motion is on. Under reduced
- * motion one static streamline frame is drawn and `requestAnimationFrame` is
- * never started.
+ * Geography is authoritative: every particle stores `lon/lat`, advects through
+ * the interpolation, and is drawn at `map.project()`. That is the only way the
+ * field survives bearing and pitch — a screen-space integrator with a single
+ * `pxPerDeg` shears as soon as the map rotates, and model maths cannot express
+ * a pitched horizon at all.
+ *
+ * Budget: 1 000 particles in typed arrays, no allocation inside the frame loop,
+ * at most 24 fps, DPR capped at 1.5, paused while the tab is hidden, the layer
+ * is off or the map is moving. Under reduced motion one static streamline frame
+ * is drawn and `requestAnimationFrame` is never started.
  */
 
 const PARTICLE_COUNT = 1000
@@ -37,13 +40,23 @@ const MAX_PIXEL_STEP = 4
 const MAX_AGE_SECONDS = 14
 /** Reduced-motion streamlines: forward integration steps per particle. */
 const STREAMLINE_STEPS = 18
-/** Metres per degree; good enough for screen-space advection at map zooms. */
+/** Metres per degree; good enough for the geographic integration step. */
 const KM_PER_DEG_LAT = 110.57
 const KM_PER_DEG_LON = 111.32
 /** Clear a disc under each station so the glyphs stay above the field. */
 const STATION_CLEAR_RADIUS_PX = 11
+/** Above this pitch the far half of the viewport is compressed; stop drawing. */
+const MAX_DRAW_PITCH = 60
 
-const WIND_FALLBACK = ['#aeb8c8', '#8593a8', '#5b6b85', '#33445f'] as const
+/**
+ * Speed ramp: width and alpha rise with speed, colour stays on the data ramp.
+ * Chosen against CARTO Positron (light) and Dark Matter (dark); pure white
+ * disappears on the light basemap, so neither palette uses it.
+ */
+const WIND_LIGHT = ['#64748b', '#3f5872', '#244261', '#102a46'] as const
+const WIND_DARK = ['#7b8ba1', '#9fb4ca', '#c6d8e8', '#edf6ff'] as const
+const STROKE_WIDTH = [0.7, 0.9, 1.2, 1.5] as const
+const STROKE_ALPHA = [0.35, 0.48, 0.62, 0.78] as const
 
 export interface WindFieldCanvasProps {
   /** Live MapLibre instance; `null` until the map has been created. */
@@ -51,18 +64,9 @@ export interface WindFieldCanvasProps {
   stations: readonly WindStation[]
   visible: boolean
   opacity: number
-  /** Flips with the theme so the token colours are re-read after a repaint. */
+  /** Flips with the theme so the palette is rebuilt after a repaint. */
   themeKey?: string
   className?: string
-}
-
-interface View {
-  width: number
-  height: number
-  worldSize: number
-  centerX: number
-  centerY: number
-  pxPerDeg: number
 }
 
 function prefersReducedMotion(): boolean {
@@ -76,29 +80,44 @@ function prefersReducedMotion(): boolean {
   )
 }
 
-/** Pixel step for one wind vector, bounded so the field stays legible at any zoom. */
-function pixelStep(
+/**
+ * Degrees per second for one wind vector, bounded so the field stays legible at
+ * any zoom. `u` is east-positive, `v` north-positive, both km/h.
+ */
+function degreesPerStep(
   u: number,
   v: number,
   seconds: number,
   latDeg: number,
-  pxPerDeg: number,
   out: Float32Array,
 ): void {
   const cosLat = Math.max(0.15, Math.cos((latDeg * Math.PI) / 180))
-  const dx = ((u * seconds * ADVECTION_SCALE) / (KM_PER_DEG_LON * cosLat)) * pxPerDeg
-  const dy = -((v * seconds * ADVECTION_SCALE) / KM_PER_DEG_LAT) * (pxPerDeg / cosLat)
-  const magnitude = Math.hypot(dx, dy)
-  const scale = magnitude > MAX_PIXEL_STEP ? MAX_PIXEL_STEP / magnitude : 1
-  out[0] = dx * scale
-  out[1] = dy * scale
+  out[0] = (u * seconds * ADVECTION_SCALE) / (KM_PER_DEG_LON * cosLat)
+  out[1] = (v * seconds * ADVECTION_SCALE) / KM_PER_DEG_LAT
 }
 
-/** World-pixel y for a latitude (Web Mercator, the projection MapLibre uses). */
-function mercatorY(lat: number, worldSize: number): number {
-  const clamped = Math.max(-85, Math.min(85, lat))
-  const sin = Math.sin((clamped * Math.PI) / 180)
-  return (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * worldSize
+interface Palettes {
+  colors: readonly string[]
+  widths: readonly number[]
+  alphas: readonly number[]
+}
+
+function paletteFor(dark: boolean): Palettes {
+  return {
+    colors: dark ? WIND_DARK : WIND_LIGHT,
+    widths: STROKE_WIDTH,
+    alphas: STROKE_ALPHA,
+  }
+}
+
+/** Ramp index for a sampled speed, clamped to the four-step legend domain. */
+function rampIndex(speed: number): number {
+  const domain = MAP_WIND_DOMAIN
+  const min = domain[0]
+  const max = domain[domain.length - 1]
+  if (!(max > min)) return 0
+  const t = Math.max(0, Math.min(1, (speed - min) / (max - min)))
+  return Math.min(3, Math.floor(t * 4))
 }
 
 export function WindFieldCanvas({
@@ -132,6 +151,7 @@ export function WindFieldCanvas({
         Number.isFinite(station.speed) &&
         Number.isFinite(station.direction),
     )
+    if (windStations.length === 0) return
 
     /* Typed arrays only: the frame loop must not allocate. */
     const x = new Float32Array(PARTICLE_COUNT)
@@ -140,13 +160,13 @@ export function WindFieldCanvas({
     const lat = new Float32Array(PARTICLE_COUNT)
     const age = new Float32Array(PARTICLE_COUNT)
     const sample = new Float32Array(2)
-    const stepPx = new Float32Array(2)
+    const delta = new Float32Array(2)
 
-    const view: View = { width: 0, height: 0, worldSize: 0, centerX: 0, centerY: 0, pxPerDeg: 0 }
-    const colors = WIND_FALLBACK.map((fallback, index) =>
-      readCssVar(`--wind-${index + 1}`, fallback),
+    const palettes = paletteFor(
+      typeof document !== 'undefined' && document.documentElement.classList.contains('dark'),
     )
-
+    const width = { value: 0 }
+    const height = { value: 0 }
     let reducedMotion = prefersReducedMotion()
     let hidden = document.visibilityState === 'hidden'
     let moving = false
@@ -154,109 +174,110 @@ export function WindFieldCanvas({
     let frame = 0
     let lastDraw = 0
 
-    /* Seed in screen space, then invert to geography once the view is known. */
+    /* Seed from the viewport in geography, then project back for the first dot. */
     const seed = (index: number) => {
-      const px = Math.random() * view.width
-      const py = Math.random() * view.height
+      if (width.value === 0 || height.value === 0) return
+      const px = Math.random() * width.value
+      const py = Math.random() * height.value
+      const point = map.unproject([px, py])
+      lon[index] = point.lng
+      lat[index] = Math.max(-85, Math.min(85, point.lat))
       x[index] = px
       y[index] = py
-      const worldLon = ((px - view.width / 2 + view.centerX) / view.worldSize) * 360 - 180
-      lon[index] = (((worldLon % 360) + 540) % 360) - 180
-      const worldY = py - view.height / 2 + view.centerY
-      const n = Math.PI - (2 * Math.PI * worldY) / view.worldSize
-      lat[index] = Math.max(-85, Math.min(85, (Math.atan(Math.sinh(n)) * 180) / Math.PI))
       age[index] = Math.random() * MAX_AGE_SECONDS
     }
 
-    /* Reproject every particle from its geography: on move, resize and reset. */
-    const reproject = () => {
-      for (let index = 0; index < PARTICLE_COUNT; index += 1) {
-        x[index] = ((lon[index] + 180) / 360) * view.worldSize - view.centerX + view.width / 2
-        y[index] = mercatorY(lat[index], view.worldSize) - view.centerY + view.height / 2
-      }
-    }
-
-    const syncView = () => {
+    const resize = () => {
       const rect = host.getBoundingClientRect()
-      const width = Math.max(0, rect.width || host.clientWidth)
-      const height = Math.max(0, rect.height || host.clientHeight)
+      const w = Math.max(0, rect.width || host.clientWidth)
+      const h = Math.max(0, rect.height || host.clientHeight)
       const dpr = Math.min(
         typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
         DPR_CAP,
       )
-      canvas.width = Math.round(width * dpr)
-      canvas.height = Math.round(height * dpr)
-      canvas.style.width = `${width}px`
-      canvas.style.height = `${height}px`
+      /* Assigning width/height already clears the bitmap; say so out loud
+         because a stale field after a resize is the failure we are avoiding. */
+      canvas.width = Math.round(w * dpr)
+      canvas.height = Math.round(h * dpr)
+      canvas.style.width = `${w}px`
+      canvas.style.height = `${h}px`
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-
-      const center = map.getCenter()
-      const zoom = map.getZoom()
-      const worldSize = 512 * 2 ** zoom
-      view.width = width
-      view.height = height
-      view.worldSize = worldSize
-      view.pxPerDeg = worldSize / 360
-      view.centerX = ((center.lng + 180) / 360) * worldSize
-      view.centerY = mercatorY(center.lat, worldSize)
+      width.value = w
+      height.value = h
     }
 
-    const startField = () => {
-      if (view.worldSize <= 0) return
+    const clear = () => {
+      ctx.clearRect(0, 0, width.value, height.value)
+    }
+
+    /** Restart the field: fresh geography for the current camera and size. */
+    const reseed = () => {
+      if (width.value === 0 || height.value === 0) return
       for (let index = 0; index < PARTICLE_COUNT; index += 1) seed(index)
-      reproject()
     }
 
     const clearStationDiscs = () => {
-      if (!windStations.length || view.width === 0) return
+      if (windStations.length === 0 || width.value === 0) return
       ctx.globalCompositeOperation = 'destination-out'
       ctx.globalAlpha = 1
       ctx.fillStyle = '#000'
       for (const station of windStations) {
-        const sx =
-          ((station.lon + 180) / 360) * view.worldSize - view.centerX + view.width / 2
-        const sy = mercatorY(station.lat, view.worldSize) - view.centerY + view.height / 2
-        if (sx < -32 || sy < -32 || sx > view.width + 32 || sy > view.height + 32) continue
+        const point = map.project([station.lon, station.lat])
+        if (
+          point.x < -32 ||
+          point.y < -32 ||
+          point.x > width.value + 32 ||
+          point.y > height.value + 32
+        ) {
+          continue
+        }
         ctx.beginPath()
-        ctx.arc(sx, sy, STATION_CLEAR_RADIUS_PX, 0, Math.PI * 2)
+        ctx.arc(point.x, point.y, STATION_CLEAR_RADIUS_PX, 0, Math.PI * 2)
         ctx.fill()
       }
       ctx.globalAlpha = 1
       ctx.globalCompositeOperation = 'source-over'
     }
 
-    /** One static frame, used while moving and under reduced motion. */
+    /** One static frame, used under reduced motion. */
     const drawStreamlines = () => {
-      if (view.width === 0 || view.height === 0) return
-      ctx.clearRect(0, 0, view.width, view.height)
+      if (width.value === 0 || height.value === 0) return
+      if (map.getPitch() > MAX_DRAW_PITCH) return
+      clear()
       ctx.globalCompositeOperation = 'source-over'
-      ctx.lineWidth = 1
       ctx.lineCap = 'round'
 
       for (let index = 0; index < PARTICLE_COUNT; index += 1) {
-        let cx = x[index]
-        let cy = y[index]
         let tLon = lon[index]
         let tLat = lat[index]
-        let colour = colors[0]
+        let start = map.project([tLon, tLat])
+        let cx = start.x
+        let cy = start.y
+        let step = rampIndex(0)
         ctx.beginPath()
         ctx.moveTo(cx, cy)
-        for (let step = 0; step < STREAMLINE_STEPS; step += 1) {
+        for (let i = 0; i < STREAMLINE_STEPS; i += 1) {
           if (!sampleWindInto(field, tLat, tLon, sample)) break
           const speed = Math.hypot(sample[0], sample[1])
           if (speed === 0) break
-          colour = colors[rampStep('wind', speed, MAP_WIND_DOMAIN)]
-          pixelStep(sample[0], sample[1], 0.09, tLat, view.pxPerDeg, stepPx)
-          cx += stepPx[0]
-          cy += stepPx[1]
-          if (cx < -16 || cy < -16 || cx > view.width + 16 || cy > view.height + 16) break
-          ctx.lineTo(cx, cy)
-          const cosLat = Math.max(0.15, Math.cos((tLat * Math.PI) / 180))
-          tLon += stepPx[0] / view.pxPerDeg
-          tLat -= (stepPx[1] * cosLat) / view.pxPerDeg
+          step = rampIndex(speed)
+          degreesPerStep(sample[0], sample[1], 0.09, tLat, delta)
+          tLon += delta[0]
+          tLat += delta[1]
+          const projected = map.project([tLon, tLat])
+          if (
+            projected.x < -16 ||
+            projected.y < -16 ||
+            projected.x > width.value + 16 ||
+            projected.y > height.value + 16
+          ) {
+            break
+          }
+          ctx.lineTo(projected.x, projected.y)
         }
-        ctx.strokeStyle = colour
-        ctx.globalAlpha = 0.75
+        ctx.strokeStyle = palettes.colors[step]
+        ctx.lineWidth = palettes.widths[step]
+        ctx.globalAlpha = palettes.alphas[step]
         ctx.stroke()
       }
       ctx.globalAlpha = 1
@@ -264,44 +285,65 @@ export function WindFieldCanvas({
     }
 
     const stepParticles = (dtSeconds: number) => {
-      if (view.width === 0 || view.height === 0) return
+      if (width.value === 0 || height.value === 0) return
+      if (map.getPitch() > MAX_DRAW_PITCH) {
+        clear()
+        return
+      }
       /* Fade the previous frame to leave streamlet trails behind each particle. */
       ctx.globalCompositeOperation = 'destination-out'
       ctx.fillStyle = 'rgba(0,0,0,0.055)'
-      ctx.fillRect(0, 0, view.width, view.height)
+      ctx.fillRect(0, 0, width.value, height.value)
       ctx.globalCompositeOperation = 'source-over'
-      ctx.lineWidth = 1.2
       ctx.lineCap = 'round'
-      ctx.globalAlpha = 0.85
 
       for (let index = 0; index < PARTICLE_COUNT; index += 1) {
         age[index] += dtSeconds
         if (
           age[index] > MAX_AGE_SECONDS ||
-          x[index] < -24 ||
-          y[index] < -24 ||
-          x[index] > view.width + 24 ||
-          y[index] > view.height + 24 ||
           !sampleWindInto(field, lat[index], lon[index], sample)
         ) {
           seed(index)
           continue
         }
-
         const speed = Math.hypot(sample[0], sample[1])
-        const px = x[index]
-        const py = y[index]
-        const cosLat = Math.max(0.15, Math.cos((lat[index] * Math.PI) / 180))
-        pixelStep(sample[0], sample[1], dtSeconds, lat[index], view.pxPerDeg, stepPx)
-        x[index] = px + stepPx[0]
-        y[index] = py + stepPx[1]
-        lon[index] += stepPx[0] / view.pxPerDeg
-        lat[index] -= (stepPx[1] * cosLat) / view.pxPerDeg
+        if (speed === 0) {
+          seed(index)
+          continue
+        }
 
-        ctx.strokeStyle = colors[rampStep('wind', speed, MAP_WIND_DOMAIN)]
+        degreesPerStep(sample[0], sample[1], dtSeconds, lat[index], delta)
+        lon[index] += delta[0]
+        lat[index] += delta[1]
+
+        const projected = map.project([lon[index], lat[index]])
+        const fromX = x[index]
+        const fromY = y[index]
+        const dx = projected.x - fromX
+        const dy = projected.y - fromY
+        /* A jump means the particle left the viewport or the camera changed
+           under it: reseed instead of drawing a line across the map. */
+        const jumped = Math.hypot(dx, dy) > MAX_PIXEL_STEP * 4
+        if (
+          jumped ||
+          projected.x < -24 ||
+          projected.y < -24 ||
+          projected.x > width.value + 24 ||
+          projected.y > height.value + 24
+        ) {
+          seed(index)
+          continue
+        }
+
+        x[index] = projected.x
+        y[index] = projected.y
+        const step = rampIndex(speed)
+        ctx.strokeStyle = palettes.colors[step]
+        ctx.lineWidth = palettes.widths[step]
+        ctx.globalAlpha = palettes.alphas[step]
         ctx.beginPath()
-        ctx.moveTo(px, py)
-        ctx.lineTo(x[index], y[index])
+        ctx.moveTo(fromX, fromY)
+        ctx.lineTo(projected.x, projected.y)
         ctx.stroke()
       }
 
@@ -309,8 +351,7 @@ export function WindFieldCanvas({
       clearStationDiscs()
     }
 
-    const shouldAnimate = () =>
-      !disposed && visibleRef.current && !hidden && !moving && !reducedMotion
+    const shouldAnimate = () => !disposed && visibleRef.current && !hidden && !moving && !reducedMotion
 
     const stop = () => {
       if (frame) cancelAnimationFrame(frame)
@@ -338,36 +379,49 @@ export function WindFieldCanvas({
       frame = requestAnimationFrame(tick)
     }
 
-    const onMove = () => {
+    /**
+     * While the camera moves the field is cleared, not redrawn: projecting the
+     * whole field on every `move` event was the expensive path, and a cleared
+     * canvas cannot show a projection that is one frame stale.
+     */
+    const onMoveStart = () => {
       moving = true
       stop()
-      syncView()
-      reproject()
-      drawStreamlines()
+      clear()
     }
     const onMoveEnd = () => {
       moving = false
-      syncView()
-      reproject()
-      if (!reducedMotion) start()
+      resize()
+      reseed()
+      if (reducedMotion) drawStreamlines()
+      else start()
     }
     const onResize = () => {
-      syncView()
-      reproject()
-      if (reducedMotion || moving) drawStreamlines()
+      if (moving) return
+      resize()
+      reseed()
+      if (reducedMotion) drawStreamlines()
+      else start()
     }
     const onVisibility = () => {
       hidden = document.visibilityState === 'hidden'
-      if (hidden) stop()
-      else if (reducedMotion) drawStreamlines()
-      else start()
+      if (hidden) {
+        stop()
+        clear()
+      } else {
+        resize()
+        reseed()
+        if (reducedMotion) drawStreamlines()
+        else start()
+      }
     }
     const onMotion = () => {
       const next = prefersReducedMotion()
       if (next === reducedMotion) return
       reducedMotion = next
       stop()
-      startField()
+      clear()
+      reseed()
       if (reducedMotion) drawStreamlines()
       else start()
     }
@@ -377,12 +431,12 @@ export function WindFieldCanvas({
         ? window.matchMedia('(prefers-reduced-motion: reduce)')
         : null
 
-    syncView()
-    startField()
+    resize()
+    reseed()
     if (reducedMotion) drawStreamlines()
     else start()
 
-    map.on('move', onMove)
+    map.on('movestart', onMoveStart)
     map.on('moveend', onMoveEnd)
     map.on('resize', onResize)
     document.addEventListener('visibilitychange', onVisibility)
@@ -392,7 +446,10 @@ export function WindFieldCanvas({
     return () => {
       disposed = true
       stop()
-      map.off('move', onMove)
+      /* Leaving the last frame on a detached canvas is a leak: the next
+         instance starts from a clean bitmap. */
+      clear()
+      map.off('movestart', onMoveStart)
       map.off('moveend', onMoveEnd)
       map.off('resize', onResize)
       document.removeEventListener('visibilitychange', onVisibility)
@@ -401,9 +458,7 @@ export function WindFieldCanvas({
     }
   }, [map, stations, themeKey, visible])
 
-  /* Opacity is a CSS property: it never restarts the particle engine. Enabling
-     the layer starts the RAF through the `visible` check in the frame loop;
-     disabling it fades the last frame instead of leaving a frozen field. */
+  /* Opacity is a CSS property: it never restarts the particle engine. */
   useEffect(() => {
     const canvas = canvasRef.current
     if (canvas) canvas.style.opacity = visible ? String(opacity) : '0'

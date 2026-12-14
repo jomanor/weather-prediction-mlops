@@ -52,6 +52,18 @@ function createMap() {
   return {
     getCenter: () => ({ lng: -3.9, lat: 39.9 }),
     getZoom: () => 5,
+    getPitch: () => 0,
+    /* A flat, linear stand-in for Web Mercator: these tests assert lifecycle,
+     * not projection maths, so `project`/`unproject` only need to be inverses
+     * for a reseed to round-trip. */
+    project: ([lng, lat]: [number, number]) => ({
+      x: ((lng + 180) / 360) * 800,
+      y: ((90 - lat) / 180) * 600,
+    }),
+    unproject: ([px, py]: [number, number]) => ({
+      lng: (px / 800) * 360 - 180,
+      lat: 90 - (py / 600) * 180,
+    }),
     on(event: string, callback: () => void) {
       const list = handlers.get(event) ?? []
       list.push(callback)
@@ -189,16 +201,19 @@ describe('WindFieldCanvas lifecycle', () => {
     expect(context.stroke).not.toHaveBeenCalled()
   })
 
-  it('pauses on move, keeps the field aligned, and resumes on moveend', () => {
+  it('clears while the camera moves and reseeds on moveend', () => {
     const { map } = renderField()
     act(() => runFrames(50))
     const drawn = context.stroke.mock.calls.length
     expect(frames.size).toBe(1)
 
-    act(() => map.emit('move'))
-    /* The RAF loop is cancelled, but the field is reprojected and redrawn. */
+    act(() => map.emit('movestart'))
+    /* A cleared canvas is the cheapest correct frame while moving: nothing on
+       screen can be a projection that is a frame behind the camera, and the
+       whole field is not re-projected on every move event. */
     expect(frames.size).toBe(0)
-    expect(context.stroke.mock.calls.length).toBeGreaterThan(drawn)
+    expect(context.clearRect.mock.calls.length).toBeGreaterThan(0)
+    expect(context.stroke.mock.calls.length).toBe(drawn)
 
     act(() => map.emit('moveend'))
     expect(frames.size).toBe(1)

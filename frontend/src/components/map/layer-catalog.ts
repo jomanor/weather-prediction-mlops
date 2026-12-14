@@ -170,8 +170,13 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
     minzoom: 0,
     maxzoom: 22,
     defaultVisible: true,
-    defaultOpacity: 0.35,
+    /* 35 % washed out to nothing on the light basemap; 65 % is the value the
+       streamlet palette was tuned against. */
+    defaultOpacity: 0.65,
     userToggle: true,
+    /* The field is drawn from 14 observations, not from a model: say so where
+       the layer is switched on, not only in a tooltip. */
+    note: 'Interpolación IDW de observaciones; no es un campo de modelo ni un pronóstico.',
     legend: [
       {
         ramp: 'wind',

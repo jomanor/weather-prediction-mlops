@@ -58,9 +58,11 @@ describe('layer catalogue', () => {
     expect(layerById('wind')).toMatchObject({
       renderer: 'wind',
       defaultVisible: true,
-      defaultOpacity: 0.35,
+      defaultOpacity: 0.65,
       userToggle: true,
     })
+    /* Honesty: the layer says what it is where it is switched on. */
+    expect(layerById('wind')?.note).toMatch(/IDW/)
     expect(layerById('wind')?.legend?.[0]).toMatchObject({
       ramp: 'wind',
       title: 'Viento interpolado',
@@ -110,7 +112,7 @@ describe('stored layer prefs', () => {
       visible: false,
       opacity: layerById('topo-relief')!.defaultOpacity,
     })
-    expect(parsed[4]).toEqual({ id: 'wind', visible: true, opacity: 0.35 })
+    expect(parsed[4]).toEqual({ id: 'wind', visible: true, opacity: 0.65 })
   })
 
   it('keeps the user order and round-trips through serialize', () => {
