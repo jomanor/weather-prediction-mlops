@@ -422,7 +422,9 @@ async def test_get_sees_a_pre_migration_row_so_upsert_does_not_duplicate_it():
     Otherwise POSTing an existing seeded city inserted a second document, and the
     read fallback then served both as the same station.
     """
-    cities = _Cities([{"name": "Madrid", "name_key": "madrid", "latitude": 40.4, "longitude": -3.7}])
+    cities = _Cities(
+        [{"name": "Madrid", "name_key": "madrid", "latitude": 40.4, "longitude": -3.7}]
+    )
     repo = CityRepository(_Db(cities))
 
     found = await repo.get("Madrid", "ES")
@@ -432,7 +434,9 @@ async def test_get_sees_a_pre_migration_row_so_upsert_does_not_duplicate_it():
 
 
 async def test_get_still_rejects_a_legacy_row_from_another_country():
-    cities = _Cities([{"name": "Pasadena", "name_key": "pasadenana", "latitude": 1.0, "longitude": 2.0}])
+    cities = _Cities(
+        [{"name": "Pasadena", "name_key": "pasadenana", "latitude": 1.0, "longitude": 2.0}]
+    )
     repo = CityRepository(_Db(cities))
 
     assert await repo.get("Nowhere", "ES") is None
