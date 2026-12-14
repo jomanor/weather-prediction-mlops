@@ -136,7 +136,7 @@ describe('typography', () => {
   const css = readFileSync(CSS_PATH, 'utf8')
   const html = readFileSync(path.join(ROOT, 'index.html'), 'utf8')
 
-  it('wires Bricolage Grotesque, Source Sans 3 and Mono with real fallbacks', () => {
+  it('wires Instrument Sans, Source Sans 3 and Mono with real fallbacks', () => {
     const token = (name: string) => css.match(new RegExp(`--${name}:\\s*([^;]+);`))?.[1] ?? ''
     const sans = token('font-sans')
     const display = token('font-display')
@@ -144,12 +144,28 @@ describe('typography', () => {
 
     expect(sans).toContain("'Source Sans 3'")
     expect(sans).toMatch(/\b(ui-sans-serif|system-ui|sans-serif)\b/)
-    expect(display).toContain("'Bricolage Grotesque'")
+    /* The display role leads with Instrument Sans, never a second UI sans. */
+    expect(display.trimStart().startsWith("'Instrument Sans'")).toBe(true)
+    expect(display).toContain("'Source Sans 3'")
     expect(display).toMatch(/\b(ui-sans-serif|system-ui|sans-serif)\b/)
     expect(mono).toContain("'IBM Plex Mono'")
     expect(mono).toMatch(/\b(ui-monospace|monospace)\b/)
-    /* The old faces must not survive as dead imports or fallbacks. */
-    expect(css).not.toMatch(/IBM Plex\s+Sans|Inter|JetBrains|@fontsource/)
+    /* The superseded faces must not survive as buttons, dead imports or
+       fallbacks (map-v3 §9 replaces Bricolage; Inter was rejected twice). */
+    expect(css).not.toMatch(/Bricolage|IBM Plex\s+Sans|Inter|JetBrains|@fontsource/)
+  })
+
+  it('declares Instrument Sans as a wdth/wght variable face with the latin range', () => {
+    const face = css.match(/@font-face\s*\{[^}]*'Instrument Sans'[^}]*\}/)?.[0] ?? ''
+    expect(face, 'Instrument Sans @font-face missing').not.toBe('')
+    expect(face).toContain('/fonts/instrument-sans-latin-var.woff2')
+    expect(face).toContain("format('woff2-variations')")
+    expect(face).toContain('font-display: swap')
+    expect(face).toContain('font-weight: 400 700')
+    expect(face).toContain('font-stretch: 75% 100%')
+    expect(face).toContain('U+0000-00FF')
+    /* Instrument Sans ships wdth/wght only; no `opsz` to size optically. */
+    expect(css).not.toMatch(/font-optical-sizing/)
   })
 
   it('ships every declared face, swaps it in, and never calls a third-party origin', () => {

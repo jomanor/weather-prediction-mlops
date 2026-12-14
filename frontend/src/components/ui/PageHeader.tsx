@@ -25,7 +25,7 @@ export function PageHeader({ title, description, actions, className }: PageHeade
       <div className="min-w-0">
         <h1
           tabIndex={-1}
-          className="text-h1 font-display font-semibold leading-tight text-fg focus:outline-none"
+          className="text-h1 font-display font-[650] leading-tight text-fg focus:outline-none"
         >
           {title}
         </h1>
