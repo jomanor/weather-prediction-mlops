@@ -237,7 +237,7 @@ Ajustes es la **última pestaña** y concentra toda preferencia persistente. Los
 | Movimiento | Intensidad | Segmented Sistema/Sutil/Ninguna | `system` | Todas las filas de movimiento | Dispositivo · `meteoml.motion` |
 | Mapa | Mapa base | Cards Positron/Oscuro/Topográfico | `positron` si tema claro, `dark` si oscuro | `StationMap` | Dispositivo · `meteoml.basemap` |
 | Mapa | Visibilidad y orden de capas | Switches + Subir/Bajar | Estaciones y viento visibles; relieve, radar, edificios y vuelos apagados | Panel de capas y Ajustes | Dispositivo · `meteoml.layers.v1` |
-| Mapa | Opacidad por capa | Slider 0–100 %, paso 5 % + cifra | La `defaultOpacity` del catálogo; viento 35 %, edificios 65 % | Capa correspondiente | Dispositivo · `meteoml.layers.v1` |
+| Mapa | Opacidad por capa | Slider 0–100 %, paso 5 % + cifra | La `defaultOpacity` del catálogo; viento 60 % (ajustado tras verlo sobre el mapa oscuro), edificios 65 % | Capa correspondiente | Dispositivo · `meteoml.layers.v1` |
 | Gráficas | Variable inicial | Segmented Temperatura/Lluvia/Viento | `temperature` | Estación sin `var` en URL; nuevos widgets | Dispositivo · `meteoml.charts.v1` |
 | Gráficas | Ventana inicial | Select 24/48/72/168 h | `48` | Estación sin `hours`; nuevos widgets | Dispositivo · `meteoml.charts.v1` |
 | Gráficas | Horizonte inicial | Segmented +1/+6/+24 h | `1` | Estación sin `horizon` | Dispositivo · `meteoml.charts.v1` |
@@ -283,7 +283,7 @@ Ninguna altera valores, inventa observaciones ni compite con la lectura. Toda co
 | 7 | La búsqueda muestra `<kbd>/</kbd>` y «Ctrl K»/«⌘ K» según plataforma, desaparecen al escribir y el combobox anuncia resultados; Escape devuelve foco. | `components/shell/StationSearch.tsx` | Popover/combobox/tooltip |
 | 8 | Tooltip de chart con hora, serie y unidad alineados por tabulares; aparece en el punto, sin animación de persecución ni interpolación de valores. | `components/charts/ChartTooltip.tsx`, `TimeSeriesChart.tsx` | Popover/combobox/tooltip |
 | 9 | Restablecer preferencias o copiar un enlace produce un toast no bloqueante «Preferencias restablecidas» / «Enlace copiado», región `aria-live="polite"` y pausa al hover/focus. | `components/ui/Feedback.tsx`, `features/settings/SettingsPage.tsx` | Toast |
-| 10 | Campo de viento continuo de streamlets finos sobre el viewport, velocidad con `--wind-1…4`, opacidad 35 %, estaciones y lecturas siempre por encima. Etiqueta honesta «Viento interpolado». | Nuevo `components/map/WindFieldCanvas.tsx`; integrar en `StationMap.tsx`, `layer-catalog.ts`, `weather-icons.ts` | Campo de viento |
+| 10 | Campo de viento continuo de streamlets finos sobre el viewport, velocidad con `--wind-1…4`, opacidad 60 %, estaciones y lecturas siempre por encima. Etiqueta honesta «Viento interpolado». | Nuevo `components/map/WindFieldCanvas.tsx`; integrar en `StationMap.tsx`, `layer-catalog.ts`, `weather-icons.ts` | Campo de viento |
 | 11 | Edificios 3D opcionales aportan escala urbana solo a zoom ≥14, sin sombras nuevas ni extrusión de terreno; activarlos produce feedback inmediato en la capa. | `components/map/layer-catalog.ts`, `layer-engine.ts`, `MapLayersControl.tsx` | Feedback de toggle de capa |
 
 ## 7. No objetivos y aceptación
