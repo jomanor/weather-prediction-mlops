@@ -4,7 +4,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 
 import { useCities } from '@/api/queries'
 import { Button } from '@/components/ui/Button'
-import { ErrorState, LoadingBlock, MapSkeleton, TableSkeleton } from '@/components/ui/Feedback'
+import { EmptyState, ErrorState, MapSkeleton, TableSkeleton } from '@/components/ui/Feedback'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { Panel, PanelHeader } from '@/components/ui/Panel'
 import { useMapStations, useStations } from '@/features/overview/queries'
@@ -75,7 +75,7 @@ export function OverviewPage() {
     (name: string) => {
       const params = new URLSearchParams(location.search)
       params.set('city', name)
-      navigate({ pathname: '/stations', search: params.toString() })
+      navigate({ pathname: '/estaciones', search: params.toString() })
     },
     [location.search, navigate],
   )
@@ -130,17 +130,25 @@ export function OverviewPage() {
 
   if (stationsQuery.isError || citiesQuery.isError) {
     return (
-      <div className="p-4 sm:p-6">
-        <ErrorState
-          title="No se pudo cargar la red de estaciones"
-          description={(stationsQuery.error ?? citiesQuery.error)?.message}
-          action={
-            <Button onClick={() => stationsQuery.refetch()}>
-              <RefreshCw className="h-3.5 w-3.5" />
-              Reintentar
-            </Button>
-          }
+      <div className="space-y-4 pb-8">
+        <PageHeader
+          title="Resumen"
+          description="Observación en vivo de las estaciones monitorizadas."
         />
+        <div className="px-4 sm:px-6">
+          <Panel>
+            <ErrorState
+              title="No se pudo cargar la red de estaciones"
+              description={(stationsQuery.error ?? citiesQuery.error)?.message}
+              action={
+                <Button onClick={() => stationsQuery.refetch()}>
+                  <RefreshCw aria-hidden className="h-3.5 w-3.5" />
+                  Reintentar
+                </Button>
+              }
+            />
+          </Panel>
+        </div>
       </div>
     )
   }
@@ -190,7 +198,7 @@ export function OverviewPage() {
           />
           <div className="h-[clamp(400px,58svh,520px)] sm:h-[520px] xl:h-[clamp(560px,calc(100svh_-_260px),680px)]">
             {mapStationsQuery.isLoading ? (
-              <MapSkeleton />
+              <MapLoading />
             ) : mapStationsQuery.isError ? (
               <ErrorState
                 title="No se pudo cargar el mapa"
@@ -198,7 +206,7 @@ export function OverviewPage() {
                 action={<Button onClick={() => mapStationsQuery.refetch()}>Reintentar</Button>}
               />
             ) : (
-              <Suspense fallback={<LoadingBlock label="Cargando mapa…" />}>
+              <Suspense fallback={<MapLoading />}>
                 <StationMap
                   collection={mapStationsQuery.data ?? null}
                   selectedCity={selectedCity}
@@ -219,15 +227,29 @@ export function OverviewPage() {
               <TableSkeleton />
             </div>
           ) : stations.length === 0 ? (
-            <div className="flex flex-col items-center py-12 text-fg-3 sm:max-h-[360px] xl:h-72">
-              <CloudOff className="h-5 w-5" />
-              <p className="mt-3 text-xs">Sin observaciones disponibles</p>
-            </div>
+            <EmptyState
+              icon={CloudOff}
+              title="Todavía no hay observaciones en esta ventana"
+              description="La red no ha devuelto observaciones. Vuelve a consultar para comprobar si la ingesta se ha recuperado."
+              action={<Button onClick={() => stationsQuery.refetch()}>Volver a consultar</Button>}
+              className="sm:max-h-[360px] xl:h-72"
+            />
           ) : (
             <StationTable rows={rows} />
           )}
         </Panel>
       </div>
+    </div>
+  )
+}
+
+function MapLoading() {
+  return (
+    <div role="status" className="relative h-full">
+      <MapSkeleton />
+      <span className="absolute inset-x-0 top-1/2 -translate-y-1/2 text-center text-body text-fg-3">
+        Cargando capas…
+      </span>
     </div>
   )
 }

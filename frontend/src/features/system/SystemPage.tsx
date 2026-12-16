@@ -35,7 +35,7 @@ const DESCRIPTION: Record<SystemTab, string> = {
  * The old Analítica tab (audit 16) is gone: the diurnal heatmap and the wind
  * rose are the only views it carried that anyone opened, and they now live
  * behind the station page header (`ClimateViewsDialog`), so the legacy
- * `/analytics` path redirects to `/stations`. A stale `?tab=analitica` link is
+ * `/analytics` path redirects to `/estaciones`. A stale `?tab=analitica` link is
  * not a dead end either: `urlOption` resolves it to Calidad, like any other
  * unknown tab.
  */
@@ -55,7 +55,7 @@ export function SystemPage() {
           label="Sección de Sistema"
           /* Wraps instead of overflowing if a translation or a larger font
              makes the labels wider than a 320 px phone. */
-          className="flex-wrap"
+          className="grid w-full grid-cols-2 sm:inline-flex sm:w-auto"
         />
       </div>
 

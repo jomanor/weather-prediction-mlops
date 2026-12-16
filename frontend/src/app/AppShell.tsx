@@ -40,7 +40,7 @@ export function AppShell() {
           content, so a skip link is the difference between usable and hostile. */}
       <a
         href="#main"
-        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-control focus:border focus:border-line focus:bg-panel focus:px-3 focus:py-2 focus:text-body focus:text-fg"
+        className="fixed left-3 top-3 z-50 flex min-h-11 -translate-y-24 items-center rounded-control border border-line bg-panel px-3 py-2 text-body text-fg focus:translate-y-0"
       >
         Saltar al contenido
       </a>
@@ -71,7 +71,7 @@ export function AppShell() {
           <ThemeToggle />
         </div>
 
-        <div className="col-span-2 row-start-2 min-w-0 border-t border-line px-4 py-2 md:col-span-1 md:col-start-2 md:row-start-1 md:flex md:items-center md:border-0 md:px-0 md:py-0 xl:col-span-1 xl:row-start-2 xl:block xl:px-4 xl:py-0">
+        <div className="col-span-2 row-start-2 min-w-0 border-t border-line px-4 py-0.5 md:col-span-1 md:col-start-2 md:row-start-1 md:flex md:items-center md:border-0 md:px-0 md:py-0 xl:col-span-1 xl:row-start-2 xl:block xl:px-2 xl:py-0">
           <StationSearch />
         </div>
 

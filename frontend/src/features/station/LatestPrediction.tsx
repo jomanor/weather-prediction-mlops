@@ -63,7 +63,7 @@ export function LatestPrediction({ predictions, horizon, horizonControl }: Lates
         title="Predicción"
         subtitle={
           <>
-            Última salida del job de inferencia
+            Última ejecución de inferencia
             {latest ? (
               <>
                 {' · '}
@@ -109,7 +109,7 @@ export function LatestPrediction({ predictions, horizon, horizonControl }: Lates
       {!latest ? (
         <EmptyState
           title="Sin predicciones para esta estación"
-          description="El job de inferencia todavía no ha escrito resultados para esta ciudad en weather_predictions."
+          description="La inferencia todavía no ha generado resultados para esta ciudad."
         />
       ) : (
         <>

@@ -476,7 +476,7 @@ export function WhatIfPanel() {
               onChange={(event) => selectCity(event.target.value)}
               disabled={!cities.length}
               aria-describedby={citiesFailed ? 'whatif-city-error' : undefined}
-              className="h-9 max-w-full rounded-[3px] border border-line bg-panel px-2.5 text-xs text-fg focus:border-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:opacity-50"
+              className="h-11 max-w-full rounded-control border border-line bg-panel px-3 text-body text-fg focus:border-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:opacity-50 md:h-9 pointer-coarse:h-11"
             >
               {cities.map((name) => (
                 <option key={name} value={name}>
@@ -603,9 +603,9 @@ export function WhatIfPanel() {
                           ) : null}
                         </div>
                         {cityRows.length ? (
-                          <div className="overflow-x-auto">
+                          <div role="region" aria-label="Diagnóstico por ciudad" tabIndex={0} className="overflow-x-auto">
                             <table
-                              className="w-full table-fixed border-collapse text-xs"
+                              className="w-full table-fixed border-collapse text-body"
                               aria-label="Diagnóstico por ciudad"
                             >
                               <colgroup>
@@ -781,9 +781,9 @@ export function WhatIfPanel() {
                 </p>
               ) : null}
               {candidates.length ? (
-                <div className="overflow-x-auto">
+                <div role="region" aria-label="Candidatos del hueco" tabIndex={0} className="overflow-x-auto">
                   <table
-                    className="w-full table-fixed border-collapse text-xs"
+                    className="w-full table-fixed border-collapse text-body"
                     aria-label="Candidatos del hueco"
                   >
                     <colgroup>

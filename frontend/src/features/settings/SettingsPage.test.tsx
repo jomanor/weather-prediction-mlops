@@ -41,6 +41,17 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('list', { name: 'Capas del mapa' })).toBeInTheDocument()
   })
 
+  it('disables layer reordering at the visible boundaries', () => {
+    renderSettings()
+
+    const list = screen.getByRole('list', { name: 'Capas del mapa' })
+    const items = within(list).getAllByRole('listitem')
+    expect(within(items[0]).getByRole('button', { name: /hacia arriba/ })).toBeDisabled()
+    expect(within(items[0]).getByRole('button', { name: /hacia abajo/ })).toBeEnabled()
+    expect(within(items.at(-1)!).getByRole('button', { name: /hacia arriba/ })).toBeEnabled()
+    expect(within(items.at(-1)!).getByRole('button', { name: /hacia abajo/ })).toBeDisabled()
+  })
+
   it('persists a change immediately under the exact key', async () => {
     renderSettings()
 

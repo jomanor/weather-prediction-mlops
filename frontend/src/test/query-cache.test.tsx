@@ -60,10 +60,10 @@ function NavigationHarness() {
     <MemoryRouter initialEntries={['/']}>
       <Routes>
         <Route path="/" element={<OverviewProbe />} />
-        <Route path="/stations" element={<StationProbe />} />
+        <Route path="/estaciones" element={<StationProbe />} />
       </Routes>
       <Link to="/">Resumen</Link>
-      <Link to="/stations">Estación</Link>
+      <Link to="/estaciones">Estación</Link>
     </MemoryRouter>
   )
 }

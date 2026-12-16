@@ -136,7 +136,7 @@ describe('typography', () => {
   const css = readFileSync(CSS_PATH, 'utf8')
   const html = readFileSync(path.join(ROOT, 'index.html'), 'utf8')
 
-  it('wires Instrument Sans, Source Sans 3 and Mono with real fallbacks', () => {
+  it('wires Bricolage Grotesque, Source Sans 3 and Mono with real fallbacks', () => {
     const token = (name: string) => css.match(new RegExp(`--${name}:\\s*([^;]+);`))?.[1] ?? ''
     const sans = token('font-sans')
     const display = token('font-display')
@@ -144,28 +144,25 @@ describe('typography', () => {
 
     expect(sans).toContain("'Source Sans 3'")
     expect(sans).toMatch(/\b(ui-sans-serif|system-ui|sans-serif)\b/)
-    /* The display role leads with Instrument Sans, never a second UI sans. */
-    expect(display.trimStart().startsWith("'Instrument Sans'")).toBe(true)
+    /* The display role leads with Bricolage Grotesque, never a second UI sans. */
+    expect(display.trimStart().startsWith("'Bricolage Grotesque'")).toBe(true)
     expect(display).toContain("'Source Sans 3'")
     expect(display).toMatch(/\b(ui-sans-serif|system-ui|sans-serif)\b/)
     expect(mono).toContain("'IBM Plex Mono'")
     expect(mono).toMatch(/\b(ui-monospace|monospace)\b/)
-    /* The superseded faces must not survive as buttons, dead imports or
-       fallbacks (map-v3 §9 replaces Bricolage; Inter was rejected twice). */
-    expect(css).not.toMatch(/Bricolage|IBM Plex\s+Sans|Inter|JetBrains|@fontsource/)
+    /* Superseded faces must not survive as buttons, dead imports or fallbacks. */
+    expect(css).not.toMatch(/Instrument Sans|IBM Plex\s+Sans|Inter|JetBrains|@fontsource/)
   })
 
-  it('declares Instrument Sans as a wdth/wght variable face with the latin range', () => {
-    const face = css.match(/@font-face\s*\{[^}]*'Instrument Sans'[^}]*\}/)?.[0] ?? ''
-    expect(face, 'Instrument Sans @font-face missing').not.toBe('')
-    expect(face).toContain('/fonts/instrument-sans-latin-var.woff2')
+  it('declares Bricolage Grotesque as an opsz/wght variable face with the latin range', () => {
+    const face = css.match(/@font-face\s*\{[^}]*'Bricolage Grotesque'[^}]*\}/)?.[0] ?? ''
+    expect(face, 'Bricolage Grotesque @font-face missing').not.toBe('')
+    expect(face).toContain('/fonts/bricolage-grotesque-latin-var.woff2')
     expect(face).toContain("format('woff2-variations')")
     expect(face).toContain('font-display: swap')
-    expect(face).toContain('font-weight: 400 700')
-    expect(face).toContain('font-stretch: 75% 100%')
+    expect(face).toContain('font-weight: 200 800')
+    expect(face).toContain('font-optical-sizing: auto')
     expect(face).toContain('U+0000-00FF')
-    /* Instrument Sans ships wdth/wght only; no `opsz` to size optically. */
-    expect(css).not.toMatch(/font-optical-sizing/)
   })
 
   it('ships every declared face, swaps it in, and never calls a third-party origin', () => {
@@ -243,7 +240,7 @@ describe('text contrast', () => {
 
 describe('modal motion (audit 16)', () => {
   /* The station page's climate dialog is the app's first centred modal, so its
-     enter animation is pinned here: opacity + a 0.96 scale inside the motion
+     enter animation is pinned here: opacity + a 0.98 scale inside the motion
      ladder, never `transition: all`, never `scale(0)`, and reduced motion keeps
      the fade while dropping the movement. */
   const css = readFileSync(CSS_PATH, 'utf8')
@@ -251,14 +248,14 @@ describe('modal motion (audit 16)', () => {
     css.match(new RegExp(`@keyframes ${name} \\{([\\s\\S]*?)\\n\\}`))?.[1] ?? ''
 
   it('uses the token duration and a real scale, never zero', () => {
-    expect(css).toContain('animation: dialog-in var(--motion-base) var(--ease-ui) both')
+    expect(css).toContain('animation: dialog-in var(--motion-slow) var(--ease-ui) both')
     const base = Number(css.match(/--motion-base: (\d+)ms/)?.[1])
     expect(base).toBeGreaterThanOrEqual(120)
     expect(base).toBeLessThanOrEqual(240)
 
     const dialogIn = keyframes('dialog-in')
     expect(dialogIn).toContain('opacity: 0')
-    expect(dialogIn).toContain('scale(0.96)')
+    expect(dialogIn).toContain('scale(0.98)')
     expect(dialogIn).not.toMatch(/scale\(\s*0\s*[,)]/)
     expect(dialogIn).not.toContain('translate')
   })

@@ -27,6 +27,6 @@ export const systemFeature: FeatureManifest = {
   redirects: [
     { path: 'benchmark', to: '/sistema?tab=benchmark' },
     { path: 'models', to: '/sistema?tab=modelos' },
-    { path: 'analytics', to: '/stations' },
+    { path: 'analytics', to: '/estaciones' },
   ],
 }

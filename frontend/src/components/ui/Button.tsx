@@ -14,9 +14,9 @@ const VARIANTS: Record<Variant, string> = {
 
 /* Padding and gaps stay on the 4 px grid; heights are the control scale. */
 const SIZES: Record<Size, string> = {
-  sm: 'h-9 gap-1 px-3 text-label',
-  md: 'h-11 gap-2 px-4 text-body md:h-9',
-  icon: 'h-8 w-8 justify-center',
+  sm: 'h-11 gap-1 px-3 text-label md:h-9 pointer-coarse:h-11',
+  md: 'h-11 gap-2 px-4 text-body md:h-9 pointer-coarse:h-11',
+  icon: 'h-11 w-11 justify-center md:h-8 md:w-8 pointer-coarse:h-11 pointer-coarse:w-11',
 }
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {

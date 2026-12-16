@@ -57,7 +57,7 @@ export function AemetNotice({
       role="status"
     >
       <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warn" />
-      <div className="text-xs leading-relaxed">
+      <div className="text-body leading-relaxed">
         <p className="font-medium text-fg">{title}</p>
         <p className="mt-0.5 text-fg-2">{description}</p>
       </div>

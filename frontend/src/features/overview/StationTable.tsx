@@ -124,7 +124,7 @@ export const StationTable = memo(function StationTable({ rows }: StationTablePro
   const stationLink = (name: string) => {
     const params = new URLSearchParams(location.search)
     params.set('city', name)
-    return { pathname: '/stations', search: params.toString() }
+    return { pathname: '/estaciones', search: params.toString() }
   }
 
   const withObservations = useMemo(() => rows.filter((row) => row.station), [rows])
@@ -160,9 +160,8 @@ export const StationTable = memo(function StationTable({ rows }: StationTablePro
         type="button"
         onClick={() => toggleSort(key)}
         className={cn(
-          /* 24 px tall on a phone is the WCAG 2.2 target-size floor; the
-             header cell keeps its own 8 px padding, so only the hit area grows. */
-          'inline-flex min-h-6 items-center gap-1 rounded-[2px] font-normal hover:text-fg',
+          /* Compact by default, but never below 44 px on a coarse pointer. */
+          'inline-flex min-h-6 min-w-0 items-center gap-1 rounded-[2px] font-normal hover:text-fg pointer-coarse:min-h-11 pointer-coarse:min-w-11',
           active ? 'text-fg-2' : 'text-fg-3',
         )}
       >
@@ -209,7 +208,7 @@ export const StationTable = memo(function StationTable({ rows }: StationTablePro
         tabIndex={0}
         className="overflow-auto sm:max-h-[360px] xl:h-72"
       >
-        <table className="w-full min-w-[30rem] border-collapse text-xs">
+        <table className="w-full min-w-[30rem] border-collapse text-body">
           <colgroup>
             {columns.map((column) => (
               <col key={column.id} style={{ width: column.width }} />

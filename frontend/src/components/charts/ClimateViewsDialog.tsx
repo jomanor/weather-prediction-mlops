@@ -126,7 +126,7 @@ export function ClimateViewsDialog({ city }: { city: string }) {
           >
             <header className="flex items-start justify-between gap-3 border-b border-line px-4 py-3">
               <div className="min-w-0">
-                <h2 id={titleId} className="text-h2 font-display font-semibold leading-tight text-fg">
+                <h2 id={titleId} className="text-h2 font-display font-semibold text-fg">
                   Clima de la estación
                 </h2>
                 <p className="mt-1 text-body leading-tight text-fg-3">

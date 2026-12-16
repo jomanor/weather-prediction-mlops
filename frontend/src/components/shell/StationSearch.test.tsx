@@ -28,7 +28,7 @@ describe('StationSearch', () => {
     renderSearch()
     await userEvent.click(screen.getByRole('combobox', { name: 'Buscar estación' }))
     await userEvent.click(screen.getByRole('button', { name: 'Madrid' }))
-    expect(screen.getByTestId('location')).toHaveTextContent('/stations?range=48&city=Madrid')
+    expect(screen.getByTestId('location')).toHaveTextContent('/estaciones?range=48&city=Madrid')
   })
 
   it('ignores the / shortcut with modifiers and inside editable fields', () => {
@@ -55,9 +55,8 @@ describe('StationSearch', () => {
     const { container } = renderSearch()
     const input = screen.getByRole('combobox', { name: 'Buscar estación' })
 
-    /* One chip only: two did not fit the 224 px rail and overlapped the icon.
-       `/` is still bound and named in the field's title. */
     expect([...container.querySelectorAll('kbd')].map((node) => node.textContent)).toEqual([
+      '/',
       expect.stringMatching(/^(Ctrl K|⌘K)$/),
     ])
     expect(input).toHaveAttribute('title', expect.stringContaining('atajos: /'))

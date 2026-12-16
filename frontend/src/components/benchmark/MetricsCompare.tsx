@@ -15,7 +15,7 @@ function bestIndex(model: number | null, aemet: number | null): 'model' | 'aemet
 
 export function MetricsCompare({ model, aemet }: { model: Metrics; aemet: Metrics }) {
   return (
-    <table className="w-full border-collapse text-xs">
+    <table className="w-full border-collapse text-body">
       <thead>
         <tr className="border-b border-line">
           <th className="label px-4 py-2 text-left font-normal">Métrica</th>

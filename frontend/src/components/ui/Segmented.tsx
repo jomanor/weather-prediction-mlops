@@ -81,9 +81,9 @@ export function Segmented<T extends string | number>({
             onClick={() => onChange(option.value)}
             onKeyDown={(event) => onKeyDown(event, index)}
             className={cn(
-              'nums motion-ui min-h-11 rounded-chip px-2.5 py-1.5 text-label font-medium md:min-h-0 md:px-2 md:py-1',
+              'nums motion-ui min-h-11 min-w-11 rounded-chip px-2.5 py-1.5 text-label font-semibold md:min-h-0 md:min-w-0 md:px-2 md:py-1 pointer-coarse:min-h-11 pointer-coarse:min-w-11',
               'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent',
-              active ? 'bg-panel-2 font-medium text-fg' : 'text-fg-3 hover:text-fg-2',
+              active ? 'bg-panel-2 text-fg' : 'text-fg-3 hover:text-fg-2',
             )}
           >
             {option.title ? <span aria-hidden>{option.label}</span> : option.label}

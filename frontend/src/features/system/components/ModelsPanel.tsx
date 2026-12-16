@@ -262,7 +262,7 @@ export function ModelsPanel() {
   return (
     <div className="space-y-5">
       <div className="px-4 sm:px-6">
-        <p className="text-xs text-fg-3">
+        <p className="text-body text-fg-3">
           Partición temporal, baselines de persistencia/climatología y skill score.
         </p>
       </div>
@@ -309,8 +309,8 @@ export function ModelsPanel() {
               description="Ejecuta el job de entrenamiento (ml_training.py) para registrar el primer modelo en model_registry."
             />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full table-fixed border-collapse text-xs">
+            <div role="region" aria-label="Modelos registrados" tabIndex={0} className="overflow-x-auto">
+              <table className="w-full table-fixed border-collapse text-body">
                 <colgroup>
                   <col style={{ width: 32 }} />
                   {columns.map((column) => (
@@ -545,9 +545,9 @@ function FragmentRow({
             onClick={onToggle}
             aria-expanded={open}
             aria-label={open ? 'Ocultar detalles' : 'Mostrar detalles'}
-            /* 32 px on a phone (WCAG 2.2 target size is 24, thumbs want 44); the
-               desktop table keeps its 20 px box so 75 rows still fit. */
-            className="flex h-8 w-8 items-center justify-center rounded border border-line text-fg-3 hover:border-line-strong hover:text-fg md:h-5 md:w-5"
+            /* Coarse pointers keep a 44 px target at every viewport; the desktop
+               table keeps its 20 px box so 75 rows still fit. */
+            className="flex h-11 w-11 items-center justify-center rounded border border-line text-fg-3 hover:border-line-strong hover:text-fg md:h-5 md:w-5 pointer-coarse:h-11 pointer-coarse:w-11"
           >
             {open ? (
               <ChevronDown className="h-3.5 w-3.5 md:h-3 md:w-3" />

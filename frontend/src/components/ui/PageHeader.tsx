@@ -25,11 +25,11 @@ export function PageHeader({ title, description, actions, className }: PageHeade
       <div className="min-w-0">
         <h1
           tabIndex={-1}
-          className="text-h1 font-display font-[650] leading-tight text-fg focus:outline-none"
+          className="text-h1 font-display font-[650] text-fg focus:outline-none"
         >
           {title}
         </h1>
-        {description ? <p className="mt-1 text-body leading-snug text-fg-2">{description}</p> : null}
+        {description ? <p className="mt-1 max-w-[70ch] text-body text-fg-2">{description}</p> : null}
       </div>
       {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </header>

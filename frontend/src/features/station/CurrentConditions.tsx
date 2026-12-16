@@ -40,7 +40,7 @@ export function CurrentConditions({ station }: { station: CurrentWeather }) {
             className={cn('h-6 w-6 shrink-0', toneClass[weather.tone])}
             strokeWidth={1.5}
           />
-          <span className="nums text-display font-semibold leading-none text-fg">
+          <span className="nums text-display font-semibold text-fg">
             {formatTemperature(station.temperature, units).replace('°', '')}
             <span className="text-fg-3">°</span>
           </span>
@@ -88,7 +88,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex min-w-0 items-baseline gap-1.5">
       <dt className="label whitespace-nowrap">{label}</dt>
-      <dd className="nums text-body font-medium leading-none text-fg">{children}</dd>
+      <dd className="nums text-body font-medium text-fg">{children}</dd>
     </div>
   )
 }

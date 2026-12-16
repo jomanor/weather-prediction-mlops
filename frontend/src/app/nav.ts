@@ -9,7 +9,7 @@ import type { ComponentType, LazyExoticComponent } from 'react'
  */
 
 export interface NavItem {
-  /** Absolute route path, e.g. `/` or `/stations`. */
+  /** Absolute route path, e.g. `/` or `/estaciones`. */
   to: string
   label: string
   /** Optional lucide icon, rendered by the compact (mobile) navigation. */

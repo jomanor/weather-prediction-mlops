@@ -44,11 +44,11 @@ describe('StationTable navigation', () => {
   it('opens the station page from the row link', async () => {
     renderTable()
     const link = screen.getByRole('link', { name: 'Madrid' })
-    expect(link).toHaveAttribute('href', '/stations?city=Madrid')
+    expect(link).toHaveAttribute('href', '/estaciones?city=Madrid')
 
     await userEvent.click(link)
 
-    expect(screen.getByTestId('location')).toHaveTextContent('/stations?city=Madrid')
+    expect(screen.getByTestId('location')).toHaveTextContent('/estaciones?city=Madrid')
   })
 
   it('opens the station page from the keyboard', async () => {
@@ -56,14 +56,14 @@ describe('StationTable navigation', () => {
     const link = screen.getByRole('link', { name: 'Madrid' })
     link.focus()
     await userEvent.keyboard('{Enter}')
-    expect(screen.getByTestId('location')).toHaveTextContent('/stations?city=Madrid')
+    expect(screen.getByTestId('location')).toHaveTextContent('/estaciones?city=Madrid')
   })
 
   it('keeps the params the surface carries', () => {
     renderTable(undefined, '/?hours=72')
     expect(screen.getByRole('link', { name: 'Madrid' })).toHaveAttribute(
       'href',
-      '/stations?hours=72&city=Madrid',
+      '/estaciones?hours=72&city=Madrid',
     )
   })
 })

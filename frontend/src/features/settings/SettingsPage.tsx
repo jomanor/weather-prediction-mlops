@@ -188,7 +188,7 @@ export function SettingsPage() {
         }
       />
 
-      <div className="grid items-start gap-4 px-4 sm:px-6 xl:grid-cols-2">
+      <div className="grid grid-cols-1 items-start gap-4 px-4 sm:px-6 xl:grid-cols-2">
         <Panel>
           <PanelHeader
             title="Apariencia"
@@ -269,6 +269,7 @@ export function SettingsPage() {
           <Saved />
         </Panel>
 
+        <div className="contents xl:block xl:space-y-4">
         <Panel>
           <PanelHeader
             title="Unidades"
@@ -336,8 +337,9 @@ export function SettingsPage() {
           </div>
           <Saved />
         </Panel>
+        </div>
 
-        <Panel>
+        <Panel className="xl:col-span-2">
           <PanelHeader
             title="Mapa"
             subtitle="Mapa base, capas, orden y opacidad."
@@ -368,7 +370,7 @@ export function SettingsPage() {
                         : 'flex min-h-11 flex-col items-start rounded-control border border-line px-3 py-2 text-left hover:border-line-strong'
                     }
                   >
-                    <span className="flex items-center gap-1.5 text-label font-medium text-fg">
+                    <span className="flex items-center gap-1.5 text-label font-semibold text-fg">
                       {option.label}
                       {basemap === option.value ? (
                         <Check aria-hidden className="h-3.5 w-3.5 text-accent" />
@@ -382,50 +384,61 @@ export function SettingsPage() {
 
             <div>
               <div className="label">Capas</div>
-              <ul aria-label="Capas del mapa" className="mt-2 space-y-1">
+              <ul
+                aria-label="Capas del mapa"
+                className="mt-2 space-y-1 xl:grid xl:grid-cols-3 xl:gap-x-6 xl:space-y-0"
+              >
                 {[...togglableLayers(LAYER_CATALOG)]
                   .reverse()
-                  .map((spec) => {
+                  .map((spec, index, orderedSpecs) => {
                     const pref = layers.layers.find((entry) => entry.id === spec.id)
                     if (!pref) return null
                     const unavailable = spec.id === 'buildings' && basemap === 'topo'
                     return (
-                      <li key={spec.id} className="flex flex-wrap items-center gap-2 border-b border-line py-2 last:border-0">
-                        <Switch
-                          label={spec.label}
-                          checked={pref.visible}
-                          disabled={unavailable}
-                          onChange={(visible) => layers.setVisible(spec.id, visible)}
-                        />
-                        <span className="min-w-0 flex-1 truncate text-body text-fg">{spec.label}</span>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          aria-label={`Mover ${spec.label} hacia arriba`}
-                          onClick={() => layers.move(spec.id, 'up')}
-                        >
-                          <ArrowUp aria-hidden className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          aria-label={`Mover ${spec.label} hacia abajo`}
-                          onClick={() => layers.move(spec.id, 'down')}
-                        >
-                          <ArrowDown aria-hidden className="h-3.5 w-3.5" />
-                        </Button>
-                        <OpacitySlider
-                          label={spec.label}
-                          value={pref.opacity}
-                          onChange={(opacity) => layers.setOpacity(spec.id, opacity)}
-                        />
-                        {unavailable ? (
-                          <p className="w-full text-caption text-fg-3">
-                            Disponible con Positron u Oscuro.
-                          </p>
-                        ) : spec.note ? (
-                          <p className="w-full text-caption text-fg-3">{spec.note}</p>
-                        ) : null}
+                      <li key={spec.id} className="border-b border-line py-3 last:border-0">
+                        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2">
+                          <Switch
+                            label={spec.label}
+                            checked={pref.visible}
+                            disabled={unavailable}
+                            onChange={(visible) => layers.setVisible(spec.id, visible)}
+                          />
+                          <span className="min-w-0 text-body text-fg">{spec.label}</span>
+                          <div className="flex items-center">
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              disabled={index === 0}
+                              aria-label={`Mover ${spec.label} hacia arriba`}
+                              onClick={() => layers.move(spec.id, 'up')}
+                            >
+                              <ArrowUp aria-hidden className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              disabled={index === orderedSpecs.length - 1}
+                              aria-label={`Mover ${spec.label} hacia abajo`}
+                              onClick={() => layers.move(spec.id, 'down')}
+                            >
+                              <ArrowDown aria-hidden className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </div>
+                        <div className="mt-1 pl-[3.25rem]">
+                          <OpacitySlider
+                            label={spec.label}
+                            value={pref.opacity}
+                            onChange={(opacity) => layers.setOpacity(spec.id, opacity)}
+                          />
+                          {unavailable ? (
+                            <p className="mt-1 text-caption text-fg-3">
+                              Disponible con Positron u Oscuro.
+                            </p>
+                          ) : spec.note ? (
+                            <p className="mt-1 text-caption text-fg-3">{spec.note}</p>
+                          ) : null}
+                        </div>
                       </li>
                     )
                   })}
@@ -452,7 +465,7 @@ export function SettingsPage() {
           <div className="divide-y divide-line">
             <Setting
               label="Variable inicial"
-              description="Se usa cuando la URL no trae `var`."
+              description="Se aplica al abrir una estación sin una variable en el enlace."
               control={
                 <Segmented<ChartVariable>
                   label="Variable inicial"
@@ -467,13 +480,13 @@ export function SettingsPage() {
             />
             <Setting
               label="Ventana inicial"
-              description="Estación sin `hours` en la URL; también en nuevas vistas."
+              description="Se aplica si el enlace no fija una ventana; también en nuevas vistas."
               control={
                 <select
                   aria-label="Ventana inicial"
                   value={chartDefaults.hours}
                   onChange={(event) => replaceChart({ hours: Number(event.target.value) as ChartHours })}
-                  className="h-11 rounded-control border border-line bg-panel px-3 text-body text-fg focus:border-accent focus:outline-none md:h-9"
+                  className="h-11 rounded-control border border-line bg-panel px-3 text-body text-fg focus:border-accent focus:outline-none md:h-9 pointer-coarse:h-11"
                 >
                   {CHART_HOURS.map((hours) => (
                     <option key={hours} value={hours}>
@@ -485,7 +498,7 @@ export function SettingsPage() {
             />
             <Setting
               label="Horizonte inicial"
-              description="Estación sin `horizon` en la URL."
+              description="Se aplica si el enlace no fija un horizonte."
               control={
                 <Segmented<ChartHorizon>
                   label="Horizonte inicial"
@@ -497,7 +510,7 @@ export function SettingsPage() {
             />
             <Setting
               label="Intervalo del modelo"
-              description="Muestra la serie de predicción cuando hay bounds."
+              description="Muestra el intervalo cuando el modelo lo incluye."
               control={
                 <Switch
                   label="Intervalo del modelo"
@@ -510,6 +523,7 @@ export function SettingsPage() {
           <Saved />
         </Panel>
 
+        <div className="contents xl:block xl:space-y-4">
         <Panel>
           <PanelHeader
             title="Tablas"
@@ -613,6 +627,7 @@ export function SettingsPage() {
           </div>
           <Saved />
         </Panel>
+        </div>
       </div>
 
       {toast ? (
@@ -730,23 +745,27 @@ function Switch({
       disabled={disabled}
       data-state={checked ? 'on' : 'off'}
       onClick={() => onChange(!checked)}
-      className={
-        checked
-          ? 'relative inline-flex h-6 w-10 shrink-0 items-center rounded-full bg-accent px-1 disabled:opacity-40'
-          : 'relative inline-flex h-6 w-10 shrink-0 items-center rounded-full bg-panel-2 px-1 ring-1 ring-line-strong ring-inset disabled:opacity-40'
-      }
+      className="inline-flex h-11 w-11 shrink-0 items-center justify-center disabled:opacity-40"
     >
       <span
         aria-hidden
         className={
           checked
-            ? 'layer-thumb h-4 w-4 rounded-full bg-accent-fg'
-            : 'layer-thumb h-4 w-4 rounded-full bg-fg-3'
+            ? 'relative inline-flex h-6 w-10 items-center rounded-full bg-accent px-1'
+            : 'relative inline-flex h-6 w-10 items-center rounded-full bg-panel-2 px-1 ring-1 ring-line-strong ring-inset'
         }
-      />
-      {checked ? (
-        <Check aria-hidden className="layer-check absolute right-1.5 h-3 w-3 text-accent-fg" />
-      ) : null}
+      >
+        <span
+          className={
+            checked
+              ? 'layer-thumb h-4 w-4 rounded-full bg-accent-fg'
+              : 'layer-thumb h-4 w-4 rounded-full bg-fg-3'
+          }
+        />
+        {checked ? (
+          <Check className="layer-check absolute right-1.5 h-3 w-3 text-accent-fg" />
+        ) : null}
+      </span>
     </button>
   )
 }
@@ -775,7 +794,7 @@ function OpacitySlider({
         step={5}
         value={percent}
         onChange={(event) => onChange(Number(event.target.value) / 100)}
-        className="h-11 w-24 accent-[var(--accent)] md:h-4"
+        className="h-11 w-24 accent-[var(--accent)] md:h-4 pointer-coarse:h-11"
       />
       <span className="nums w-10 text-right text-label text-fg-3">{percent} %</span>
     </span>
@@ -795,7 +814,7 @@ function TableGroup({ tableKey }: { tableKey: number }) {
           id="settings-table"
           value={tableId}
           onChange={(event) => setTableId(event.target.value)}
-          className="h-11 min-w-0 flex-1 rounded-control border border-line bg-panel px-3 text-body text-fg focus:border-accent focus:outline-none md:h-9"
+          className="h-11 min-w-0 flex-1 rounded-control border border-line bg-panel px-3 text-body text-fg focus:border-accent focus:outline-none md:h-9 pointer-coarse:h-11"
         >
           {SETTINGS_TABLES.map((entry) => (
             <option key={entry.id} value={entry.id}>
