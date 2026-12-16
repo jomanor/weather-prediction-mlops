@@ -55,7 +55,7 @@ logger = logging.getLogger(__name__)
 #: Rows per bulk upsert (one round trip instead of one per row).
 ERROR_WRITE_BATCH = 500
 
-#: ``raw_weather`` keeps 120 days (``backend/app/db/mongo.py``); older targets
+#: ``raw_weather`` keeps 180 days (``backend/app/db/mongo.py``); older targets
 #: cannot be joined, so there is no point scanning older predictions.
 VERIFY_LOOKBACK_DAYS = 190
 

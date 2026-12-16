@@ -21,12 +21,8 @@ REGISTRY_COLLECTION = "model_registry"
 CITIES_COLLECTION = "cities"
 
 #: Feature rows older than this are pruned after a successful rebuild, aligned
-#: with ``raw_weather``'s 120-day TTL (``backend/app/db/mongo.py``). Chosen for
-#: the Atlas M0 storage budget, measured at ~424 MiB of the 512 MiB cap with
-#: ``weather_features`` alone at 262 MiB; against the prior 180 days the cut
-#: removes ~79 MiB of features and ~32 MiB of raw rows (~117 MiB in total at
-#: the 14-station, 1362 B/row and 3856 B/row measured sizes).
-RETENTION_DAYS = 120
+#: with ``raw_weather``'s 180-day TTL (``backend/app/db/mongo.py``).
+RETENTION_DAYS = 180
 
 #: How many days of ``weather_features`` training reads. ``0``/unset means the
 #: whole collection (retention then decides the horizon). Set it to measure a

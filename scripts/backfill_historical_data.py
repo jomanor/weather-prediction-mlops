@@ -41,7 +41,7 @@ Options
 Defaults
 --------
     --start : last 90 days (``DEFAULT_DAYS``, ``today - 90 days``); the range is
-              capped at ``MAX_RANGE_DAYS`` = 120 days, the ``raw_weather`` TTL.
+              capped at ``MAX_RANGE_DAYS`` = 180 days, the ``raw_weather`` TTL.
     --end   : yesterday (the Historical API does not serve today)
 
 Cities
@@ -93,9 +93,9 @@ from app.core.cities import DEFAULT_CITIES  # noqa: E402
 # Configuration
 # ---------------------------------------------------------------------------
 
-#: ``raw_weather`` is TTL-capped at 120 days, so backfilling more would be
+#: ``raw_weather`` is TTL-capped at 180 days, so backfilling more would be
 #: immediately expired data.
-MAX_RANGE_DAYS = 120
+MAX_RANGE_DAYS = 180
 #: Default backfill window: the last 90 days.
 DEFAULT_DAYS = 90
 #: MongoDB duplicate-key error code — the only code treated as "already there".

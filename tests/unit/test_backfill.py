@@ -336,7 +336,7 @@ class TestResolveRange:
         assert raised.value.code == 1
 
     def test_range_of_exactly_max_range_days_is_accepted(self):
-        start, end = bh.resolve_range(_range("2026-01-01", "2026-04-30"))  # 120 days
+        start, end = bh.resolve_range(_range("2026-01-01", "2026-06-29"))  # 180 days
 
         assert (end - start).days + 1 == bh.MAX_RANGE_DAYS
 

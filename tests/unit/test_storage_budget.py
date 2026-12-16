@@ -40,7 +40,7 @@ jitter headroom.
 
 **The handoff's ~1.4 MB/day is treated as total-DB growth during the fill
 phase**, not as a per-collection ingest rate: it is dominated by
-``weather_features`` filling toward its 120-day snapshot. The model below does
+``weather_features`` filling toward its 180-day snapshot. The model below does
 not use it as an input; ``avgObjSize × rows`` is more precise. At steady state
 both ``raw_weather`` (TTL) and ``weather_features`` (window) saturate, so net
 growth falls to index churn plus the small ``weather_predictions``/``weather_data``
@@ -51,21 +51,21 @@ reservoirs.
 ``REFRESH_DOCS_PER_DAY = 48`` (see ``backend/app/services/*refresh*`` and the
 900 s/6-per-min/48-per-day limiter). Unlike the hourly ingest, these rows are
 not tied to the observation cadence, so they are charged separately against the
-same 120-day raw TTL at the measured ``raw_weather`` bytes/row (1362 B):
-``120 × 48 × 1362 = 7,845,120 B ≈ 7.5 MiB`` at saturation.
+same 180-day raw TTL at the measured ``raw_weather`` bytes/row (1362 B):
+``180 × 48 × 1362 = 11,767,680 B ≈ 11.2 MiB`` at saturation.
 
-Conclusion at the current constants: **≈263.7 MiB of 512 MiB**, under the 75%
-(384 MiB) safety budget with ≈120.3 MiB headroom, and ``weather_features`` the
-largest single collection (≈158.9 MiB, ~31% of the cap). The tripwire is the
-feature-rebuild rate: **the first breaching rate is 49 rebuilds/day** (48/day
-projects ≈381.8 MiB, just under the budget; 49/day ≈384.8 MiB, over). The
-120-day retention moved the boundary from 10/day at the old 180-day window;
-any cadence change (e.g. the deferred L1 15-min ingest) requires a re-measure
-and re-triggers this check. If the raw window is extended, ``weather_features``
-is the first axis to breach — the snapshot scales linearly with the raw window
-and there is no TTL on the collection itself. Update
-``MEASURED_AVG_OBJ_SIZE`` and ``LIVE_CITY_COUNT`` when the schema or the live
-data move.
+Conclusion at the current constants: **≈380.5 MiB of 512 MiB**, under the 75%
+(384 MiB) safety budget with ≈3.5 MiB headroom, and ``weather_features`` the
+largest single collection (≈238 MiB, ~47% of the cap). The tripwire is the
+feature-rebuild rate: **the first breaching rate is 10 rebuilds/day** (9/day
+projects ≈383.4 MiB, just under the budget; 10/day ≈386.4 MiB, over). The
+refresh contribution moved the boundary down from 14/day before Batch 5; any
+cadence change (e.g. the deferred L1 15-min ingest) requires a re-measure and
+re-triggers this check. If the raw window is extended (e.g. its TTL grows past
+~250 days), ``weather_features`` is the first axis to breach — the snapshot
+scales linearly with the raw window and there is no TTL on the collection
+itself. Update ``MEASURED_AVG_OBJ_SIZE`` and ``LIVE_CITY_COUNT`` when the schema
+or the live data move.
 """
 
 from __future__ import annotations
@@ -276,8 +276,8 @@ def test_raw_weather_includes_the_refresh_endpoint_allowance():
         * MEASURED_AVG_OBJ_SIZE["raw_weather"]
     )
     assert steady_state_bytes()["raw_weather"] == expected
-    # 7.5 MiB of the projection is refresh rows, not silently missing.
-    assert expected - (RETENTION_DAYS["raw_weather"] * rows_per_day() * 1362) == 7845120
+    # 11.2 MiB of the projection is refresh rows, not silently missing.
+    assert expected - (RETENTION_DAYS["raw_weather"] * rows_per_day() * 1362) == 11767680
 
 
 def test_prediction_volume_uses_the_structural_rebuild_bound():
@@ -295,24 +295,24 @@ def test_prediction_volume_uses_the_structural_rebuild_bound():
 
 
 def test_budget_tripwire_is_the_feature_rebuild_rate():
-    """Sensitivity: the model fails at 49 rebuilds/day, not vacuously.
+    """Sensitivity: the model fails at 10 rebuilds/day, not vacuously.
 
-    Documents the exact boundary at the 120-day raw window — 48/day still
-    fits (≈381.8 MiB), 49/day breaches the 75% budget (≈384.8 MiB).
+    Documents the exact boundary after the refresh rows were added — 9/day
+    still fits (≈383.4 MiB), 10/day breaches the 75% budget (≈386.4 MiB).
     """
     budget = ATLAS_M0_CAP_BYTES * SAFETY_MARGIN
     assert total_bytes() < budget
-    assert total_bytes(rebuilds=48) < budget
+    assert total_bytes(rebuilds=9) < budget
     assert (
-        total_bytes(rebuilds=49) > budget
-    ), f"49 rebuilds/day must breach: {total_bytes(rebuilds=49) / MB:.1f} MiB"
+        total_bytes(rebuilds=10) > budget
+    ), f"10 rebuilds/day must breach: {total_bytes(rebuilds=10) / MB:.1f} MiB"
 
 
 def test_projection_stays_under_the_safety_budget_with_refresh_rows():
     """The recomputed projection must not be loosened to fit the budget."""
-    assert round(total_bytes() / MB, 1) == 263.7
+    assert round(total_bytes() / MB, 1) == 380.5
     budget = ATLAS_M0_CAP_BYTES * SAFETY_MARGIN
-    assert budget - total_bytes() == 126145428  # ≈120.3 MiB headroom
+    assert budget - total_bytes() == 3682500  # ≈3.5 MiB headroom
 
 
 def test_weather_features_is_the_largest_collection():

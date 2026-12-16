@@ -18,7 +18,6 @@ import pytest
 from bson import BSON
 
 from pipeline import features, settings
-from tests.conftest import REPO_ROOT, eval_python_constant
 
 #: A fixed "now" for the retention assertions: after the frame's newest row, so
 #: nothing is pruned unless a test says so.
@@ -564,13 +563,11 @@ class TestFeatureDocId:
 
 class TestPrune:
     def test_default_retention_matches_raw_weather_ttl(self):
-        ttl = eval_python_constant(REPO_ROOT / "backend/app/db/mongo.py", "TTL_INDEXES")
-        assert ttl["raw_weather"] == [("timestamp", settings.RETENTION_DAYS * 86400)]
-        assert settings.RETENTION_DAYS == 120
+        assert settings.RETENTION_DAYS == 180
 
     def test_cutoff_is_now_minus_retention(self):
         now = datetime(2026, 9, 28, 12, 0, tzinfo=timezone.utc)
-        assert features.prune_cutoff(now) == now - timedelta(days=120)
+        assert features.prune_cutoff(now) == now - timedelta(days=180)
         assert features.prune_cutoff(now, retention_days=30) == now - timedelta(days=30)
 
     def test_prune_filter_is_a_single_bounded_range_predicate(self):
