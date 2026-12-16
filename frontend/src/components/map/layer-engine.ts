@@ -160,7 +160,10 @@ export function layerSpecFor(
       layout: {
         visibility,
         'icon-image': AIRCRAFT_TRIANGLE_IMAGE,
-        'icon-size': 0.5,
+        /* A 10° viewport can return ~200 aircraft; at z7 a 0.5 triangle is a
+           solid pile of arrows. Shrink them on wide views and grow to the
+           readable size by the time the map is close enough to label. */
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 7, 0.3, 10, 0.5],
         /* OpenSky's true track is clockwise from north and the triangle points
            north, so the rotation is the heading itself. */
         'icon-rotate': ['coalesce', ['get', 'heading'], 0],
@@ -172,7 +175,8 @@ export function layerSpecFor(
         'icon-color': symbolColors.color,
         'icon-halo-color': symbolColors.halo,
         'icon-halo-width': 1.2,
-        'icon-opacity': pref.opacity,
+        /* Same reason: dense traffic at z7 reads as a faint swarm, not noise. */
+        'icon-opacity': ['interpolate', ['linear'], ['zoom'], 7, pref.opacity * 0.45, 9.5, pref.opacity],
       },
     }
   }

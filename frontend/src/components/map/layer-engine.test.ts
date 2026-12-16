@@ -145,3 +145,34 @@ describe('layer engine paint and stack', () => {
     ])
   })
 })
+
+describe('aircraft markers', () => {
+  it('scales and fades the triangle with zoom so a 10° viewport is not a pile of arrows', () => {
+    const spec = layerById('aircraft')!
+    const layer = layerSpecFor(spec, pref('aircraft', { opacity: 0.8 }), '#000')
+    if (!layer || layer.type !== 'symbol') throw new Error('expected an aircraft symbol layer')
+
+    /* Zoom-interpolated, never a constant: a 10° bbox can return ~200 aircraft
+       and at z7 a fixed 0.5 triangle saturates the map. */
+    expect(Array.isArray(layer.layout?.['icon-size'])).toBe(true)
+    expect(layer.layout?.['icon-size']).toEqual([
+      'interpolate',
+      ['linear'],
+      ['zoom'],
+      7,
+      0.3,
+      10,
+      0.5,
+    ])
+    expect(Array.isArray(layer.paint?.['icon-opacity'])).toBe(true)
+    expect(layer.paint?.['icon-opacity']).toEqual([
+      'interpolate',
+      ['linear'],
+      ['zoom'],
+      7,
+      0.8 * 0.45,
+      9.5,
+      0.8,
+    ])
+  })
+})
