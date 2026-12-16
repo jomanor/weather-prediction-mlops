@@ -1398,3 +1398,25 @@ Owner instruction: "deploy in netlify, now you can".
 - **Second push, same bundle.** The docs commit `4314300` re-triggered a Netlify build and published
   the identical `index-CEeMaJ7v.js`, so the deploy is deterministic for this source (local Node 26,
   Netlify Node 22). That is the cheapest proof that a rebuild is safe.
+
+## 2026-12-16 — UI v2 + kimi one-shot design pass
+
+- **Deploy quota:** Netlify free deploys hit 100% while UI fixes shipped one commit at a time.
+  Batch all frontend work into ONE deploy; backend/docs-only pushes skip the build via the
+  `netlify.toml` `ignore` rule. Nothing from this tranche is pushed.
+- **Typography:** self-hosted Bricolage Grotesque (display: brand/h1/h2, 30/36 px) + Source Sans 3
+  (body 16/24) + IBM Plex Mono (identifiers); Instrument Sans assets removed. Binding spec:
+  `docs/design/ui-v2.md`; design record: `DESIGN.md`.
+- **Kimi pass (commit `47daa95`, merged `306e323`):** impeccable skill at
+  `~/.agents/skills/impeccable` (launcher is `sh .../scripts/impeccable`, e.g. `detect <url>`).
+  Fixed legacy `/stations?city=` redirect dropping the city, `--warn` contrast (`#925c00`), 44 px
+  coarse targets (MapLibre controls included), Ajustes 360 px overflow, Sistema tab clipping,
+  loading/empty copy. 628 frontend tests, typecheck/lint/build green; 0 overflow across five routes
+  at 360/390/768/1440. Left intentionally: rail 3 px indicator (spec §4) and labelled table scroll.
+- **Local dev:** `docker start t3pl-mongo` (27018); API `cd backend && MONGO_URI=mongodb://127.0.0.1:27018
+  ../.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8199`; frontend
+  `cd frontend && VITE_API_PROXY=http://127.0.0.1:8199 npx vite preview --port 5173` after build.
+  Closing the terminal kills the omp process tree (children included) — run omp inside tmux for
+  unattended work.
+- **Retention:** `raw_weather` TTL is 180 d (approved); `ensure_indexes` reconciles via `collMod`
+  because `create_index` with a new `expireAfterSeconds` raises `IndexOptionsConflict`.
