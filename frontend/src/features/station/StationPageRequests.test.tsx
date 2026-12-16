@@ -107,7 +107,7 @@ function renderPage(search = '?city=Madrid') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[`/stations${search}`]}>
+      <MemoryRouter initialEntries={[`/estaciones${search}`]}>
         <PreferencesProvider>
           <StationSelectionProvider>
             <StationPage />

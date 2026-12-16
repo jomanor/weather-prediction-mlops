@@ -119,7 +119,7 @@ export const WidgetCard = memo(function WidgetCard({
                 id={citySelectId}
                 value={city}
                 onChange={(event) => onChange(widget.id, { city: event.target.value })}
-                className="h-8 rounded-[3px] border border-line bg-panel px-2 text-body text-fg focus:border-accent focus:outline-none"
+                className="h-11 rounded-control border border-line bg-panel px-2 text-body text-fg focus:border-accent focus:outline-none md:h-9 pointer-coarse:h-11"
               >
                 {cityNames.map((name) => (
                   <option key={name} value={name}>

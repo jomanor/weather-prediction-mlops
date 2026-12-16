@@ -9,8 +9,8 @@ import { cn } from '@/lib/cn'
 type ReadoutSize = 'sm' | 'md' | 'lg' | 'hero'
 
 const VALUE_SIZES: Record<ReadoutSize, string> = {
-  sm: 'text-body',
-  md: 'text-numeric',
+  sm: 'text-body font-medium',
+  md: 'text-numeric font-semibold',
   lg: 'text-display font-semibold',
   hero: 'text-display font-semibold',
 }
@@ -39,7 +39,7 @@ export function Readout({
     <div className={cn('min-w-0', className)}>
       <div className="label">{label}</div>
       <div className="mt-1 flex items-baseline gap-2">
-        <span className={cn('nums font-medium leading-none text-fg', VALUE_SIZES[size])}>
+        <span className={cn('nums text-fg', VALUE_SIZES[size])}>
           {value}
         </span>
         {unit ? <span className="nums text-body text-fg-3">{unit}</span> : null}

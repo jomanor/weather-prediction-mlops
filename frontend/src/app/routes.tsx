@@ -1,5 +1,5 @@
 import { Suspense } from 'react'
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 
 import { AppShell } from '@/app/AppShell'
 import { FEATURES, REDIRECTS } from '@/app/registry'
@@ -28,10 +28,23 @@ export function AppRoutes() {
           }),
         )}
         {REDIRECTS.map((redirect) => (
-          <Route key={redirect.from} path={redirect.from} element={<Navigate to={redirect.to} replace />} />
+          <Route
+            key={redirect.from}
+            path={redirect.from}
+            element={<RegistryRedirect to={redirect.to} />}
+          />
         ))}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>
   )
+}
+
+function RegistryRedirect({ to }: { to: string }) {
+  const location = useLocation()
+  const [pathname, query = ''] = to.split('?')
+  const params = new URLSearchParams(location.search)
+  for (const [key, value] of new URLSearchParams(query)) params.set(key, value)
+  const search = params.toString()
+  return <Navigate to={`${pathname}${search ? `?${search}` : ''}`} replace />
 }

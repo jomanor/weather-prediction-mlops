@@ -11,10 +11,11 @@ export const stationFeature: FeatureManifest = {
   id: 'station',
   navItem: {
     load,
-    to: '/stations',
+    to: '/estaciones',
     label: 'Estación',
     icon: Thermometer,
     order: 20,
   },
-  routes: [{ path: 'stations', component: StationPage }],
+  routes: [{ path: 'estaciones', component: StationPage }],
+  redirects: [{ path: 'stations', to: '/estaciones' }],
 }

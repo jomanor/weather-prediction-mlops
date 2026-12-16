@@ -94,7 +94,7 @@ export function StationSearch() {
     /* Only `city` changes: the current surface's params (hours, var, range…) survive. */
     const params = new URLSearchParams(location.search)
     params.set('city', city.name)
-    navigate({ pathname: '/stations', search: params.toString() })
+    navigate({ pathname: '/estaciones', search: params.toString() })
   }
 
   /* Escape is handled on the container, so it also works from an option that
@@ -124,7 +124,7 @@ export function StationSearch() {
   return (
     <div
       ref={containerRef}
-      className="relative w-full max-w-xs"
+      className="relative w-full max-w-full md:max-w-xs xl:max-w-none"
       onKeyDown={onContainerKeyDown}
     >
       <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-3" />
@@ -158,22 +158,19 @@ export function StationSearch() {
         }}
         onKeyDown={onKeyDown}
         className={cn(
-          /* The shortcut hint sits where the clear button appears, so the field
-             keeps one trailing slot and never changes width. `pr-14` is the
-             width of the widest hint ("Ctrl K") plus its inset; the shell's rail
-             is 224 px, so a second `/` chip would push into the search icon. */
-          'h-8 w-full rounded-[3px] border border-line bg-panel pl-8 pr-14 text-caption text-fg focus:border-accent focus:bg-panel-2 focus:outline-none',
+          /* Both documented shortcuts share one trailing slot with the clear
+             button, so the field never changes width while typing. */
+          'h-11 w-full rounded-control border border-line bg-panel pl-7 pr-14 text-body text-fg focus:border-accent focus:bg-panel-2 focus:outline-none md:h-9 pointer-coarse:h-11',
           'placeholder:text-fg-3 focus:border-accent focus:outline-none',
         )}
       />
       {!query ? (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 items-center text-caption font-medium whitespace-nowrap text-fg-3"
+          className="pointer-events-none absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5 text-caption font-medium whitespace-nowrap text-fg-3"
         >
-          {/* One chip only: the rail is 224 px and two chips overlapped the
-              search icon. `/` stays in the field's `title` and is still bound. */}
-          <kbd className="rounded-chip border border-line bg-panel-2 px-1 font-mono leading-4">
+          <kbd className="rounded-chip border border-line bg-panel-2 px-0.5 font-mono leading-4">/</kbd>
+          <kbd className="rounded-chip border border-line bg-panel-2 px-0.5 font-mono leading-4">
             {SHORTCUT_HINT}
           </kbd>
         </span>
@@ -189,7 +186,7 @@ export function StationSearch() {
             setQuery('')
             inputRef.current?.focus()
           }}
-          className="absolute right-2 top-1/2 -translate-y-1/2 text-fg-3 hover:text-fg"
+          className="absolute right-0 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center text-fg-3 hover:text-fg"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -217,7 +214,7 @@ export function StationSearch() {
                 /* An instant background swap: arrow keys must not animate the
                    highlight. */
                 className={cn(
-                  'flex w-full items-center px-3 py-1.5 text-left text-xs',
+                  'flex min-h-11 w-full items-center px-3 py-1.5 text-left text-body md:min-h-9 pointer-coarse:min-h-11',
                   index === highlight ? 'bg-panel-2 text-fg' : 'text-fg-2',
                 )}
               >

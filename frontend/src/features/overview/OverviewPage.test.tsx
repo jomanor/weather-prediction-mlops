@@ -172,7 +172,7 @@ describe('Resumen content', () => {
   it('keeps Pasadena in the station list and its link', async () => {
     renderOverview()
     const link = await screen.findByRole('link', { name: 'Pasadena' })
-    expect(link).toHaveAttribute('href', '/stations?city=Pasadena')
+    expect(link).toHaveAttribute('href', '/estaciones?city=Pasadena')
   })
 
   it('does not render the data-quality meter, a city manager or the MAE', () => {
@@ -185,17 +185,17 @@ describe('Resumen content', () => {
   it('opens the station page when a map pin is selected', async () => {
     renderOverview()
     await userEvent.click(await screen.findByRole('button', { name: 'pin Sevilla' }))
-    expect(screen.getByTestId('location')).toHaveTextContent('/stations?city=Sevilla')
+    expect(screen.getByTestId('location')).toHaveTextContent('/estaciones?city=Sevilla')
   })
 
   it('opens the station page from the compact list', async () => {
     renderOverview()
     expect(await screen.findByRole('link', { name: 'Sevilla' })).toHaveAttribute(
       'href',
-      '/stations?city=Sevilla',
+      '/estaciones?city=Sevilla',
     )
     await userEvent.click(screen.getByRole('link', { name: 'Sevilla' }))
-    expect(screen.getByTestId('location')).toHaveTextContent('/stations?city=Sevilla')
+    expect(screen.getByTestId('location')).toHaveTextContent('/estaciones?city=Sevilla')
   })
 })
 

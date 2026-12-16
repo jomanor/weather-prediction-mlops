@@ -245,7 +245,7 @@ export function HistoryChart({
       empty={
         <EmptyState
           title="Sin observaciones en el rango"
-          description="Amplía el rango temporal o comprueba que el backfill ha cargado datos históricos."
+          description="Elige una ventana más amplia en el selector para buscar observaciones anteriores."
         />
       }
       onReset={onReset}

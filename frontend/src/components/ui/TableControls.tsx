@@ -111,7 +111,7 @@ export function TableColumnsMenu<Row>({
                   />
                   <label
                     htmlFor={`${panelId}-${column.id}`}
-                    className="min-w-0 flex-1 truncate text-body text-fg"
+                    className="flex min-h-11 min-w-0 flex-1 items-center truncate text-body text-fg md:min-h-7 pointer-coarse:min-h-11"
                   >
                     {column.label}
                   </label>
@@ -142,7 +142,7 @@ export function TableColumnsMenu<Row>({
                     value={column.width}
                     aria-label={`Ancho de ${column.label} en píxeles`}
                     onChange={(event) => onResize(column.id, Number(event.target.value))}
-                    className="h-7 w-14 shrink-0 rounded-control border border-line bg-panel-2 px-1 text-right text-body text-fg focus:border-accent focus:outline-none"
+                    className="h-9 w-14 shrink-0 rounded-control border border-line bg-panel-2 px-1 text-right text-body text-fg focus:border-accent focus:outline-none md:h-7 pointer-coarse:h-11"
                   />
                 </li>
               ))}
@@ -190,7 +190,7 @@ export function TableFilterRow<Row>({
         <th
           key={column.id}
           scope="col"
-          className={cn('px-1 py-1 font-normal', column.align === 'right' ? 'text-right' : 'text-left')}
+          className={cn('px-2 py-1 font-normal', column.align === 'right' ? 'text-right' : 'text-left')}
         >
           <input
             type="search"
@@ -198,7 +198,7 @@ export function TableFilterRow<Row>({
             onChange={(event) => onChange(column.id, event.target.value)}
             aria-label={`Filtrar por ${column.label}`}
             placeholder="Filtrar"
-            className="h-7 w-full min-w-0 rounded-control border border-line bg-panel-2 px-1.5 text-body text-fg placeholder:text-fg-3 focus:border-accent focus:outline-none"
+            className="h-11 w-full min-w-0 rounded-control border border-line bg-panel-2 px-1.5 text-body text-fg placeholder:text-fg-3 focus:border-accent focus:outline-none md:h-7 pointer-coarse:h-11"
           />
         </th>
       ))}

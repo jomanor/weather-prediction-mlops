@@ -55,7 +55,7 @@ export function WindRose({
 
   if (model.total === 0 || model.maxCount === 0) {
     return (
-      <p className={cn('px-1 py-6 text-center text-xs text-fg-3', className)}>
+      <p className={cn('px-1 py-6 text-center text-body text-fg-3', className)}>
         Sin observaciones de viento en la ventana seleccionada.
       </p>
     )

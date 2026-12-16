@@ -141,8 +141,9 @@ export function BenchmarkPanel() {
           id="benchmark-city"
           value={city}
           onChange={(event) => selectCity(event.target.value)}
-          className="h-9 rounded-[3px] border border-line bg-panel px-2.5 text-xs text-fg focus:border-accent focus:outline-none"
+          className="h-11 min-w-28 rounded-control border border-line bg-panel px-3 text-body text-fg focus:border-accent focus:outline-none md:h-9 pointer-coarse:h-11"
         >
+          {city && !cities.includes(city) ? <option value={city}>{city}</option> : null}
           {(cities ?? []).map((option) => (
             <option key={option} value={option}>
               {option}
@@ -298,14 +299,14 @@ export function BenchmarkPanel() {
               description="Ninguna estación tiene todavía observaciones y predicciones solapadas."
             />
           ) : (
-            <div className="max-w-3xl overflow-x-auto">
+            <div role="region" aria-label="Comparativa nacional MAE" tabIndex={0} className="max-w-3xl overflow-x-auto">
               {/* `aria-selected` is only announced on a row inside a grid (on a
                   bare table row screen readers drop it). The rows stay exactly
                   what they were: tabbable, Enter/Space selects the station. */}
               <table
                 role="grid"
                 aria-label="MAE por estación"
-                className="w-full table-fixed border-collapse text-xs"
+                className="w-full table-fixed border-collapse text-body"
               >
                 <colgroup>
                   {summaryTable.visible.map((column) => (

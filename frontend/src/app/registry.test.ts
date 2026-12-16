@@ -6,7 +6,7 @@ describe('feature registry', () => {
   it('exposes exactly four primary destinations, Ajustes last', () => {
     expect(NAV_ITEMS.map((item) => [item.label, item.to])).toEqual([
       ['Resumen', '/'],
-      ['Estación', '/stations'],
+      ['Estación', '/estaciones'],
       ['Sistema', '/sistema'],
       ['Ajustes', '/ajustes'],
     ])
@@ -47,11 +47,12 @@ describe('feature registry', () => {
 
   it('redirects the absorbed pages to the surfaces that kept their content', () => {
     expect(REDIRECTS.map((redirect) => [redirect.from, redirect.to])).toEqual([
+      ['/stations', '/estaciones'],
       ['/benchmark', '/sistema?tab=benchmark'],
       ['/models', '/sistema?tab=modelos'],
       /* Analítica is gone (audit 16): the heatmap and the wind rose live on the
          station page now, so the legacy path lands there, not on a dead tab. */
-      ['/analytics', '/stations'],
+      ['/analytics', '/estaciones'],
     ])
     /* A redirect must never shadow a live route or a nav target. */
     const live = new Set(ROUTES.map((route) => route.to))

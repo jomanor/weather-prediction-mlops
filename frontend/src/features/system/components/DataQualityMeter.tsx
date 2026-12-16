@@ -57,7 +57,7 @@ export function DataQualityMeter({ className }: { className?: string }) {
     <Panel flush className={className}>
       <PanelHeader
         title="Calidad de datos"
-        subtitle="Cobertura de weather_features en los últimos 7 días, por estación"
+        subtitle="Cobertura de observaciones en los últimos 7 días, por estación"
         actions={
           <>
             {data?.generated_at ? (
@@ -117,8 +117,13 @@ export function DataQualityMeter({ className }: { className?: string }) {
           {/* Nothing to triage: the readouts above already say every station is
               in range, so the table would only print fourteen identical rows. */}
           {flagged === 0 ? null : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-xs">
+            <div
+              role="region"
+              aria-label="Calidad por estación"
+              tabIndex={0}
+              className="overflow-x-auto"
+            >
+              <table className="w-full min-w-[36rem] border-collapse text-body">
                 <thead>
                   <tr className="border-b border-line">
                     <th className="label px-4 py-2 text-left font-normal">Estado</th>

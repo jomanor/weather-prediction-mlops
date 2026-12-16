@@ -52,7 +52,7 @@ const HORIZON_OPTIONS: ReadonlyArray<{ value: PredictionHorizon; label: string }
 
 /* URL state: the station is shared app-wide; range, variable and horizon are
    local views. The fallbacks are the stored chart defaults, so an explicit URL
-   param always wins but a bare `/stations` follows Ajustes. */
+   param always wins but a bare `/estaciones` follows Ajustes. */
 const VARIABLE_VALUES = ['temperature', 'precipitation', 'wind'] as const
 
 export function StationPage() {
@@ -119,8 +119,9 @@ export function StationPage() {
               id="station-select"
               value={city}
               onChange={(event) => selectCity(event.target.value)}
-              className="h-9 rounded-[3px] border border-line bg-panel px-2.5 text-xs text-fg focus:border-accent focus:outline-none"
+              className="h-11 min-w-28 rounded-control border border-line bg-panel px-3 text-body text-fg focus:border-accent focus:outline-none md:h-9 pointer-coarse:h-11"
             >
+              {city && !cities.includes(city) ? <option value={city}>{city}</option> : null}
               {(cities ?? []).map((option) => (
                 <option key={option} value={option}>
                   {option}
