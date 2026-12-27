@@ -74,11 +74,15 @@ class Settings(BaseSettings):
     air_traffic_enabled: bool = True
     air_traffic_ttl_seconds: int = 60
     air_traffic_timeout_seconds: float = 8.0
-    #: ``adsbfi`` is the default because OpenSky's anonymous quota and
-    #: adsb.lol's 500/day quota are shared with Render's egress IPs and
-    #: frequently return 429/timeouts in production. Set ``adsblol`` or
-    #: ``opensky`` to select another provider explicitly.
-    air_traffic_provider: Literal["opensky", "adsblol", "adsbfi"] = "adsbfi"
+    #: ``auto`` tries adsb.fi then adsb.lol so a transient provider outage
+    #: falls through to the other keyless upstream. Set ``adsbfi``, ``adsblol``
+    #: or ``opensky`` to pin one provider explicitly.
+    air_traffic_provider: Literal["auto", "opensky", "adsblol", "adsbfi"] = "auto"
+    #: Route aircraft upstream calls through the Netlify edge proxy by default;
+    #: Render's shared free egress IPs are frequently rate-limited by ADS-B
+    #: providers. Set a provider base URL to override it with a direct URL.
+    air_traffic_adsbfi_base_url: str = "https://meteoml.netlify.app/aviation/adsbfi/v2"
+    air_traffic_adsblol_base_url: str = "https://meteoml.netlify.app/aviation/adsblol/v2"
 
     #: Zero-storage 120-city real-time Spain live map mesh (batched Open-Meteo).
     #: Cached 10 minutes in its dedicated single-slot TTL cache (<= 1,358 weighted calls/day).

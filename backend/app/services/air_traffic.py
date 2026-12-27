@@ -289,6 +289,8 @@ class AirTrafficService:
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._base_url = OPEN_SKY_BASE_URL
+        self._adsbfi_base_url = settings.air_traffic_adsbfi_base_url
+        self._adsblol_base_url = settings.air_traffic_adsblol_base_url
         self._provider = settings.air_traffic_provider
         self._breaker = CircuitBreaker(failure_threshold=3, cooldown_seconds=30.0)
         connect_timeout = min(3.0, float(settings.air_traffic_timeout_seconds))
@@ -317,6 +319,22 @@ class AirTrafficService:
             raise AirTrafficUnavailable("rate_limited", retry_after=retry_after)
 
         rounded = bbox.rounded()
+        if self._provider == "auto":
+            last_error: AirTrafficUnavailable | None = None
+            for provider in ("adsbfi", "adsblol"):
+                try:
+                    if provider == "adsbfi":
+                        return await self._collect_adsbfi(rounded)
+                    return await self._collect_adsblol(rounded)
+                except AirTrafficUnavailable as exc:
+                    last_error = exc
+                    logger.warning(
+                        "Aircraft provider %s unavailable (%s); trying fallback",
+                        provider,
+                        exc.reason,
+                    )
+            if last_error is not None:
+                raise last_error
         if self._provider == "adsbfi":
             return await self._collect_adsbfi(rounded)
         if self._provider == "adsblol":
@@ -396,7 +414,7 @@ class AirTrafficService:
     async def _collect_adsblol(self, bbox: BBox) -> AircraftCollection:
         return await self._collect_community(
             bbox,
-            base_url=ADSB_LOL_BASE_URL,
+            base_url=self._adsblol_base_url,
             rows_key="ac",
             now_ms=True,
             source="adsblol",
@@ -406,7 +424,7 @@ class AirTrafficService:
     async def _collect_adsbfi(self, bbox: BBox) -> AircraftCollection:
         return await self._collect_community(
             bbox,
-            base_url=ADSB_FI_BASE_URL,
+            base_url=self._adsbfi_base_url,
             rows_key="aircraft",
             now_ms=False,
             source="adsbfi",

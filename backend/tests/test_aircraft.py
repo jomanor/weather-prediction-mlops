@@ -283,7 +283,7 @@ async def test_adsblol_provider_maps_aircraft_and_filters_to_bbox(client, app):
     assert first["velocity_ms"] == pytest.approx(128.6, abs=0.1)
     assert body["aircraft"][1]["on_ground"] is True
     assert len(calls) == 1
-    assert calls[0].url.path.startswith("/v2/lat/39.5")
+    assert calls[0].url.path.startswith("/aviation/adsblol/v2/lat/39.5")
     assert "/dist/" in calls[0].url.path
 
 
@@ -319,8 +319,44 @@ async def test_adsbfi_provider_parses_aircraft_and_seconds_timestamp(client, app
     assert body["source"] == "adsbfi"
     assert body["aircraft"][0]["icao24"] == "abc123"
     assert len(calls) == 1
-    assert calls[0].url.host == "opendata.adsb.fi"
-    assert calls[0].url.path.startswith("/api/v2/lat/39.5")
+    assert calls[0].url.host == "meteoml.netlify.app"
+    assert calls[0].url.path.startswith("/aviation/adsbfi/v2/lat/39.5")
+
+
+async def test_auto_provider_falls_back_from_adsbfi_to_adsblol(client, app):
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        if "/adsbfi/" in request.url.path:
+            return httpx.Response(503, text="adsb.fi temporarily unavailable")
+        return httpx.Response(
+            200,
+            json={
+                "now": 1_767_225_600_000,
+                "ac": [
+                    {
+                        "hex": "abc123",
+                        "flight": "IBE123  ",
+                        "lat": 39.5,
+                        "lon": -3.5,
+                        "alt_baro": 30000,
+                        "gs": 250,
+                        "track": 90,
+                    }
+                ],
+            },
+        )
+
+    install(app, handler, provider="auto")
+
+    response = await client.get("/api/map/aircraft", params={"bbox": BBOX})
+
+    assert response.status_code == 200
+    assert response.json()["source"] == "adsblol"
+    assert len(seen) == 2
+    assert seen[0].startswith("/aviation/adsbfi/")
+    assert seen[1].startswith("/aviation/adsblol/")
 
 
 async def test_disabled_overlay_answers_503_without_upstream(client, app):

@@ -312,7 +312,7 @@ special characters such as `&`.
 | `AEMET_API_KEY` | backend | unset | Required for live AEMET benchmark comparison |
 | `CITY_WRITES_TOKEN` | backend | unset | Bearer token enabling `POST`/`DELETE /api/v1/cities` (unset = `503`) |
 | `AIR_TRAFFIC_ENABLED` | backend | `true` | Enables `/api/v1/map/aircraft` proxy |
-| `AIR_TRAFFIC_PROVIDER` | backend | `adsbfi` | Aircraft upstream: `adsbfi` or `adsblol` (keyless) or `opensky` |
+| `AIR_TRAFFIC_PROVIDER` | backend | `auto` | Aircraft upstream: `auto` (adsbfi→adsblol via Netlify edge), `adsbfi`, `adsblol`, or `opensky` |
 | `MLFLOW_TRACKING_URI` | pipeline (opt-in) | unset | Optional lazy side-channel; GridFS + `model_registry` are canonical |
 | `VITE_API_BASE_URL` | frontend | `/api/v1` | Override only when pointing outside the same-origin proxy |
 

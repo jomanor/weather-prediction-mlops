@@ -172,13 +172,15 @@ here, not `humidity`.
 ### `GET /api/map/aircraft?bbox=minLon,minLat,maxLon,maxLat`
 
 Real-time aircraft over one viewport, proxied server-side from **adsb.fi**
-`/api/v2/lat/{lat}/lon/{lon}/dist/{nm}` by default (`air_traffic_provider=adsbfi`,
-keyless), or from **adsb.lol** `/v2/...` or **OpenSky Network**
-`/api/states/all` when `AIR_TRAFFIC_PROVIDER` selects them. `source` in the
-response is the active provider (`adsbfi`, `adsblol` or `opensky`). The bbox is
-required and is capped at **10° on each axis**: a wider viewport is `400`
-(`bbox_too_large`), a malformed one is `400` (`invalid_bbox`). Coordinates are
-rounded to one decimal before the upstream call and the cache key.
+`/api/v2/lat/{lat}/lon/{lon}/dist/{nm}` or **adsb.lol** `/v2/...` by default
+(`air_traffic_provider=auto`: adsbfi then adsblol fallback, keyless, fetched
+through the Netlify edge proxy so Render's shared egress IP is not rate-limited),
+or from **OpenSky Network** `/api/states/all` when `AIR_TRAFFIC_PROVIDER=opensky`.
+`source` in the response is the active provider (`adsbfi`, `adsblol` or
+`opensky`). The bbox is required and is capped at **10° on each axis**: a wider
+viewport is `400` (`bbox_too_large`), a malformed one is `400` (`invalid_bbox`).
+Coordinates are rounded to one decimal before the upstream call and the cache
+key.
 
 The response is cached in-process for `AIR_TRAFFIC_TTL_SECONDS` (default **60 s**)
 per rounded bbox; a cache hit makes **no** upstream request. At most **200**
