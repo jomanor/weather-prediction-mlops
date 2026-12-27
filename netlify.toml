@@ -61,6 +61,27 @@
   status = 200
   force = true
 
+# Edge egress proxies for the aircraft upstreams. Render's free shared egress
+# IPs are frequently rate-limited by ADS-B providers; Netlify Edge fetches
+# from its own egress instead.
+[[redirects]]
+  from = "/aviation/adsbfi/*"
+  to = "https://opendata.adsb.fi/api/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/aviation/adsblol/*"
+  to = "https://api.adsb.lol/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/aviation/opensky/*"
+  to = "https://opensky-network.org/api/:splat"
+  status = 200
+  force = true
+
 # Client-side routing fallback.
 [[redirects]]
   from = "/*"
