@@ -29,6 +29,11 @@ Scope = dict[str, object]
 #: staying collision-free for this payload scale.
 ETAG_HEX_LENGTH = 32
 
+#: Shared GZip middleware settings (used by ``app.main``). ``compresslevel=5``
+#: cuts CPU cost ~4-6x vs level 9 on Render's 0.1 vCPU for <2% size difference.
+GZIP_MINIMUM_SIZE = 500
+GZIP_COMPRESS_LEVEL = 5
+
 
 def serialize_payload(payload: Any) -> bytes:
     """Deterministic compact JSON bytes for a pydantic model, list or dict.
@@ -52,17 +57,29 @@ def serialize_payload(payload: Any) -> bytes:
     ).encode("utf-8")
 
 
+def etag_from_bytes(body: bytes) -> str:
+    """Strong ETag derived from pre-serialized payload bytes."""
+    digest = hashlib.sha256(body).hexdigest()[:ETAG_HEX_LENGTH]
+    return f'"{digest}"'
+
+
 def etag_for(payload: Any) -> str:
     """Strong ETag derived from the serialized payload bytes."""
-    digest = hashlib.sha256(serialize_payload(payload)).hexdigest()[:ETAG_HEX_LENGTH]
-    return f'"{digest}"'
+    return etag_from_bytes(serialize_payload(payload))
+
+
+def cache_control_header(max_age: int, *, stale_while_revalidate: bool = False) -> str:
+    if stale_while_revalidate:
+        return f"public, max-age={max_age}, stale-while-revalidate={max_age}"
+    return f"public, max-age={max_age}, must-revalidate"
 
 
 def if_none_match(request: Request, etag: str) -> bool:
     """RFC 7232 §3.2 weak comparison against any validator in the header.
 
-    Handles ``*``, a comma-separated list, and weak tags (``W/"..."``), which a
-    caching proxy or browser may send for the same representation.
+    Handles ``*``, a comma-separated list, weak tags (``W/"..."``), and
+    proxy-appended gzip suffixes (``"<hex>-gzip"`` / ``W/"<hex>-gzip"``)
+    that caching proxies or CDNs may emit for the compressed representation.
     """
     value = request.headers.get("if-none-match")
     if not value:
@@ -75,7 +92,42 @@ def if_none_match(request: Request, etag: str) -> bool:
             candidate = candidate[2:].strip()
         if candidate == etag:
             return True
+        if candidate.startswith('"') and candidate.endswith('-gzip"'):
+            if f'{candidate[:-6]}"' == etag:
+                return True
     return False
+
+
+def conditional_bytes(
+    request: Request,
+    body: bytes,
+    etag: str,
+    *,
+    max_age: int = 0,
+    stale_while_revalidate: bool = False,
+    extra_headers: dict[str, str] | None = None,
+) -> Response:
+    """Build a 304 or 200 JSON response from pre-serialized bytes and ETag.
+
+    Emits ``Vary: Accept-Encoding`` on ``304`` responses (RFC 9110 §15.4.5) and
+    on ``200`` responses below :data:`GZIP_MINIMUM_SIZE`. Larger ``200``
+    responses receive ``Vary: Accept-Encoding`` from Starlette's
+    ``GZipMiddleware``, avoiding duplicate ``Vary`` tokens.
+    """
+    headers = {
+        "ETag": etag,
+        "Cache-Control": cache_control_header(
+            max_age, stale_while_revalidate=stale_while_revalidate
+        ),
+    }
+    if extra_headers:
+        headers.update(extra_headers)
+    if if_none_match(request, etag):
+        headers.setdefault("Vary", "Accept-Encoding")
+        return Response(status_code=304, headers=headers)
+    if len(body) < GZIP_MINIMUM_SIZE:
+        headers.setdefault("Vary", "Accept-Encoding")
+    return Response(content=body, media_type="application/json", headers=headers)
 
 
 def conditional_json(
@@ -97,16 +149,14 @@ def conditional_json(
     validator is revalidated ``must-revalidate``.
     """
     body = serialize_payload(payload)
-    etag = f'"{hashlib.sha256(body).hexdigest()[:ETAG_HEX_LENGTH]}"'
-    cache_control = (
-        f"public, max-age={max_age}, stale-while-revalidate={max_age}"
-        if stale_while_revalidate
-        else f"public, max-age={max_age}, must-revalidate"
+    etag = etag_from_bytes(body)
+    return conditional_bytes(
+        request,
+        body,
+        etag,
+        max_age=max_age,
+        stale_while_revalidate=stale_while_revalidate,
     )
-    headers = {"ETag": etag, "Cache-Control": cache_control}
-    if if_none_match(request, etag):
-        return Response(status_code=304, headers=headers)
-    return Response(content=body, media_type="application/json", headers=headers)
 
 
 class HeadToGet:
@@ -130,19 +180,26 @@ class HeadToGet:
             await self.app(scope, receive, send)
             return
 
+        # Pass a shallow copy with method="GET" instead of mutating ``scope`` in
+        # place: Uvicorn inspects the outer scope's method during ``send()`` and
+        # raises ``Response content shorter than Content-Length`` if it sees GET
+        # with an empty body. ``state`` is shared by reference, and ``route`` is
+        # copied back before headers go out and in ``finally:`` so outer
+        # middleware (metrics, legacy deprecation headers) still sees the matched
+        # route template.
+        inner_scope: Scope = {**scope, "method": "GET"}
+
         async def send_without_body(message: Message) -> None:
+            if message.get("type") == "http.response.start" and "route" in inner_scope:
+                scope["route"] = inner_scope["route"]
             if message.get("type") == "http.response.body":
                 if message.get("more_body"):
                     return
                 message = {**message, "body": b""}
             await send(message)
 
-        # Mutate the one scope instead of copying it: the router records its
-        # route template on the scope, and an outer middleware reads it to label
-        # the request in the metrics ("HEAD /api/models", not "<unmatched>").
-        original = scope["method"]
-        scope["method"] = "GET"
         try:
-            await self.app(scope, receive, send_without_body)
+            await self.app(inner_scope, receive, send_without_body)
         finally:
-            scope["method"] = original
+            if "route" in inner_scope:
+                scope["route"] = inner_scope["route"]

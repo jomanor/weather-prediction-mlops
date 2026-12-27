@@ -27,6 +27,7 @@ import httpx
 from fastapi import Request
 
 from app.core.config import Settings
+from app.core.resilience import CircuitBreaker, parse_retry_after
 from app.schemas.map import Aircraft, AircraftCollection
 
 logger = logging.getLogger(__name__)
@@ -131,9 +132,10 @@ def parse_bbox(value: str) -> BBox:
 class AirTrafficUnavailable(RuntimeError):
     """OpenSky did not answer usefully; the route maps this to a 503."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, retry_after: int | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.retry_after = retry_after
 
 
 def _number(value: Any) -> float | None:
@@ -226,11 +228,17 @@ class AirTrafficService:
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._base_url = OPEN_SKY_BASE_URL
+        self._breaker = CircuitBreaker(failure_threshold=3, cooldown_seconds=30.0)
+        connect_timeout = min(3.0, float(settings.air_traffic_timeout_seconds))
         self._client = httpx.AsyncClient(
-            timeout=settings.air_traffic_timeout_seconds,
+            timeout=httpx.Timeout(settings.air_traffic_timeout_seconds, connect=connect_timeout),
+            limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
             transport=transport,
             headers={"Accept": "application/json"},
         )
+
+    def circuit_status(self) -> dict[str, Any]:
+        return self._breaker.status()
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -239,8 +247,13 @@ class AirTrafficService:
         """Aircraft inside *bbox*; raises :class:`AirTrafficUnavailable` only.
 
         The caller (the route) owns the TTL cache, so this always performs one
-        upstream request.
+        upstream request unless the process-wide rate-limit/circuit cooldown is
+        active.
         """
+        if not self._breaker.allow_request():
+            retry_after = max(1, math.ceil(self._breaker.retry_after_seconds()))
+            raise AirTrafficUnavailable("rate_limited", retry_after=retry_after)
+
         rounded = bbox.rounded()
         params = {
             "lamin": rounded.min_lat,
@@ -250,38 +263,51 @@ class AirTrafficService:
         }
         url = f"{self._base_url}{OPEN_SKY_STATES_PATH}"
         try:
-            response = await self._client.get(url, params=params)
-        except httpx.TimeoutException as exc:
-            logger.warning("OpenSky request timed out: %s", exc)
-            raise AirTrafficUnavailable("timeout") from exc
-        except httpx.HTTPError as exc:
-            logger.warning("OpenSky request failed: %s", exc)
-            raise AirTrafficUnavailable("network_error") from exc
+            try:
+                response = await self._client.get(url, params=params)
+            except httpx.TimeoutException as exc:
+                logger.warning("OpenSky request timed out: %s", exc)
+                self._breaker.record_failure()
+                raise AirTrafficUnavailable("timeout") from exc
+            except httpx.HTTPError as exc:
+                logger.warning("OpenSky request failed: %s", exc)
+                self._breaker.record_failure()
+                raise AirTrafficUnavailable("network_error") from exc
 
-        if response.status_code == 429:
-            logger.warning("OpenSky rate limit reached (429)")
-            raise AirTrafficUnavailable("rate_limited")
-        if response.status_code >= 500:
-            logger.warning("OpenSky upstream error %s", response.status_code)
-            raise AirTrafficUnavailable("upstream_error")
-        if response.status_code != 200:
-            # 4xx other than 429 is a request-shape problem on our side; still
-            # never leak it as an exception the route did not map.
-            logger.warning("OpenSky rejected the request with %s", response.status_code)
-            raise AirTrafficUnavailable("rejected")
+            if response.status_code == 429:
+                cooldown = parse_retry_after(response.headers, default_seconds=60.0) or 60.0
+                self._breaker.trip_cooldown(cooldown)
+                retry_after = max(1, math.ceil(cooldown))
+                logger.warning(
+                    "OpenSky rate limit reached (429); cooling down for %ss", retry_after
+                )
+                raise AirTrafficUnavailable("rate_limited", retry_after=retry_after)
+            if response.status_code >= 500:
+                logger.warning("OpenSky upstream error %s", response.status_code)
+                self._breaker.record_failure()
+                raise AirTrafficUnavailable("upstream_error")
+            if response.status_code != 200:
+                # 4xx other than 429 is a request-shape problem on our side; still
+                # never leak it as an exception the route did not map.
+                logger.warning("OpenSky rejected the request with %s", response.status_code)
+                raise AirTrafficUnavailable("rejected")
 
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise AirTrafficUnavailable("invalid_payload") from exc
-        if not isinstance(payload, dict):
-            raise AirTrafficUnavailable("invalid_payload")
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise AirTrafficUnavailable("invalid_payload") from exc
+            if not isinstance(payload, dict):
+                raise AirTrafficUnavailable("invalid_payload")
 
-        rows = payload.get("states")
-        if rows is None:
-            rows = []
-        if not isinstance(rows, list):
-            raise AirTrafficUnavailable("invalid_payload")
+            rows = payload.get("states")
+            if rows is None:
+                rows = []
+            if not isinstance(rows, list):
+                raise AirTrafficUnavailable("invalid_payload")
+
+            self._breaker.record_success()
+        finally:
+            self._breaker.release_half_open()
 
         parsed: list[Aircraft] = []
         skipped = 0

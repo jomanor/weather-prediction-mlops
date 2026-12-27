@@ -104,3 +104,8 @@ async def test_invalid_inbound_request_id_is_replaced_not_reflected(client, acce
     assert "x-injected" not in echoed
     assert json.loads(access_lines[0])["request_id"] == echoed
     assert invalid not in access_lines[0]
+
+
+def test_configure_logging_silences_httpx_info_logs(app):
+    """P2 hardening: httpx INFO logs would expose signed AEMET datos URLs to stderr."""
+    assert logging.getLogger("httpx").level == logging.WARNING

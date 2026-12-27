@@ -45,7 +45,9 @@ from typing import Any
 #: Upper bound, in ms, of each latency bucket. Bucket ``i`` counts the durations
 #: in ``(LATENCY_BUCKETS_MS[i-1], LATENCY_BUCKETS_MS[i]]`` — a duration equal to
 #: a bound lands in the bucket *ending* at it. The extra counter past the last
-#: bound is the ``+Inf`` overflow bucket.
+#: bound is the ``+Inf`` overflow bucket. ``2000.0`` matches
+#: ``SLO_LATENCY_P95_MS_TARGET`` exactly so a true p95 in (1000, 2000] ms never
+#: falsely trips the 2 s SLO verdict.
 LATENCY_BUCKETS_MS: tuple[float, ...] = (
     5.0,
     10.0,
@@ -55,6 +57,8 @@ LATENCY_BUCKETS_MS: tuple[float, ...] = (
     250.0,
     500.0,
     1000.0,
+    1500.0,
+    2000.0,
     2500.0,
     5000.0,
     10000.0,
@@ -317,6 +321,7 @@ class RequestMetrics:
                 "by_status_class": dict(sorted(self._by_status_class.items())),
                 "errors_5xx": self._all.error_count,
                 "cache_hits": self._all.cache_hits,
+                "cache_misses": self._all.count - self._all.cache_hits,
                 "cache_hit_rate": _rate(self._all.cache_hits, self._all.count),
             },
             "routes": routes,
@@ -327,6 +332,120 @@ class RequestMetrics:
                 "met": p95 is None or p95 <= SLO_LATENCY_P95_MS_TARGET,
             },
         }
+
+    def render_prometheus(
+        self,
+        *,
+        index_status: dict[str, Any] | None = None,
+        cache_stats: dict[str, Any] | None = None,
+        upstream_stats: dict[str, dict[str, Any]] | None = None,
+    ) -> str:
+        """Render current counters and histogram buckets in Prometheus text format."""
+        snap = self.snapshot()
+        lines: list[str] = [
+            "# HELP weather_api_uptime_seconds Process uptime in seconds.",
+            "# TYPE weather_api_uptime_seconds gauge",
+            f"weather_api_uptime_seconds {snap['uptime_seconds']}",
+            "# HELP weather_api_requests_total Total HTTP requests served by this process.",
+            "# TYPE weather_api_requests_total counter",
+            f"weather_api_requests_total {snap['requests']['total']}",
+            "# HELP weather_api_errors_5xx_total Total HTTP 5xx responses served.",
+            "# TYPE weather_api_errors_5xx_total counter",
+            f"weather_api_errors_5xx_total {snap['requests']['errors_5xx']}",
+            "# HELP weather_api_route_requests_total Requests per normalized method and route.",
+            "# TYPE weather_api_route_requests_total counter",
+        ]
+        for (method, route), stats in sorted(self._routes.items()):
+            labels = f'method="{_prom_escape(method)}",route="{_prom_escape(route)}"'
+            lines.append(f"weather_api_route_requests_total{{{labels}}} {stats.count}")
+
+        lines.extend(
+            [
+                "# HELP weather_api_status_class_requests_total HTTP requests by status class.",
+                "# TYPE weather_api_status_class_requests_total counter",
+            ]
+        )
+        for status_class, count in sorted(self._by_status_class.items()):
+            label = _prom_escape(status_class)
+            lines.append(
+                f'weather_api_status_class_requests_total{{status_class="{label}"}} {count}'
+            )
+
+        lines.extend(
+            [
+                "# HELP weather_api_request_duration_ms Process-wide HTTP request duration (ms).",
+                "# TYPE weather_api_request_duration_ms histogram",
+            ]
+        )
+        cumulative = 0
+        for index, bound in enumerate(LATENCY_BUCKETS_MS):
+            cumulative += self._all.buckets[index]
+            lines.append(f'weather_api_request_duration_ms_bucket{{le="{bound:g}"}} {cumulative}')
+        cumulative += self._all.buckets[-1]
+        lines.append(f'weather_api_request_duration_ms_bucket{{le="+Inf"}} {cumulative}')
+        lines.append(f"weather_api_request_duration_ms_count {self._all.count}")
+
+        lines.extend(
+            [
+                "# HELP weather_api_slo_met Process-wide p95 SLO verdict (1=met, 0=violated).",
+                "# TYPE weather_api_slo_met gauge",
+                f"weather_api_slo_met {1 if snap['slo']['met'] else 0}",
+            ]
+        )
+        if snap["slo"]["p95_ms"] is not None:
+            lines.extend(
+                [
+                    "# HELP weather_api_slo_p95_ms Upper-bound p95 latency in milliseconds.",
+                    "# TYPE weather_api_slo_p95_ms gauge",
+                    f"weather_api_slo_p95_ms {snap['slo']['p95_ms']}",
+                ]
+            )
+
+        db_ok = -1 if index_status is None else (1 if index_status.get("ok") else 0)
+        lines.extend(
+            [
+                "# HELP weather_api_db_indexes_ok Startup index status (1=ok, 0=fail, -1=pending).",
+                "# TYPE weather_api_db_indexes_ok gauge",
+                f"weather_api_db_indexes_ok {db_ok}",
+            ]
+        )
+
+        if cache_stats:
+            lines.extend(
+                [
+                    "# HELP weather_api_cache_hits_total In-process TTL cache hits.",
+                    "# TYPE weather_api_cache_hits_total counter",
+                    "# HELP weather_api_cache_misses_total In-process TTL cache misses.",
+                    "# TYPE weather_api_cache_misses_total counter",
+                    "# HELP weather_api_cache_entries Current entries in each TTL cache pool.",
+                    "# TYPE weather_api_cache_entries gauge",
+                ]
+            )
+            for pool_name in ("core", "proxy"):
+                pool = cache_stats.get(pool_name)
+                if isinstance(pool, dict):
+                    p = _prom_escape(pool_name)
+                    lines.append(f'weather_api_cache_hits_total{{pool="{p}"}} {pool["hits"]}')
+                    lines.append(f'weather_api_cache_misses_total{{pool="{p}"}} {pool["misses"]}')
+                    lines.append(f'weather_api_cache_entries{{pool="{p}"}} {pool["entries"]}')
+
+        if upstream_stats:
+            lines.extend(
+                [
+                    "# HELP weather_api_upstream_circuit_open Upstream circuit state (1=open).",
+                    "# TYPE weather_api_upstream_circuit_open gauge",
+                ]
+            )
+            for name, info in sorted(upstream_stats.items()):
+                is_open = 1 if info.get("state") == "open" else 0
+                label = _prom_escape(name)
+                lines.append(f'weather_api_upstream_circuit_open{{upstream="{label}"}} {is_open}')
+
+        return "\n".join(lines) + "\n"
+
+
+def _prom_escape(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
 __all__ = [

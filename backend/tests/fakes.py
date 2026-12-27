@@ -1,21 +1,39 @@
-"""In-memory stand-ins for the repositories and the AEMET service.
+"""In-memory stand-ins for the repositories and external services.
 
 Used through FastAPI dependency overrides, so the whole suite runs offline.
 """
 
-import copy
-from datetime import datetime
+from __future__ import annotations
 
-from app.repositories.city_repo import AmbiguousCityError
-from app.repositories.model_repo import max_drift_psi
+import copy
+from datetime import datetime, timezone
+from typing import Any
+
+from app.repositories.city_repo import AmbiguousCityError, sort_key
+from app.repositories.model_repo import _model_sort_key, max_drift_psi
 from app.repositories.weather_repo import _downsample_by_step
 from app.schemas.city import City, GeoResult
-from app.schemas.models import ModelInfo
+from app.schemas.models import (
+    DriftResponse,
+    ModelInfo,
+    ShadowResponse,
+    ShadowSummary,
+    VerificationMetrics,
+    VerificationResponse,
+)
 from app.schemas.predictions import Prediction
 from app.schemas.quality import CityQuality
 from app.schemas.weather import CurrentWeather
 from app.services.aemet import AemetForecast
 from app.services.geo import GeocodingError
+
+
+def _sort_key_for_doc(doc: dict[str, Any], field: str) -> tuple[int, Any]:
+    """Total order key so sorting docs with missing/None fields never raises TypeError."""
+    value = doc.get(field)
+    if value is None:
+        return (0, "")
+    return (1, value)
 
 
 class FakeMongoCursor:
@@ -43,11 +61,15 @@ class FakeMongoCursor:
         self._limit = count
         return self
 
+    def max_time_ms(self, max_time_ms: int):
+        self.max_time_ms_value = max_time_ms
+        return self
+
     def _resolved(self) -> list[dict]:
         documents = list(self._documents)
         # Stable multi-key sort: apply keys least-significant first.
         for key, direction in reversed(self._sort):
-            documents.sort(key=lambda doc, k=key: doc.get(k), reverse=direction < 0)
+            documents.sort(key=lambda doc, k=key: _sort_key_for_doc(doc, k), reverse=direction < 0)
         if self._limit is not None:
             documents = documents[: self._limit]
         return [_apply_projection(doc, self._projection) for doc in documents]
@@ -64,11 +86,7 @@ class FakeMongoCursor:
 
 
 def _apply_projection(document: dict, projection: dict | None) -> dict:
-    """Apply a Mongo projection: inclusion (any truthy value) or exclusion (all 0).
-
-    Mongo forbids mixing the two shapes in one projection, so "every value is
-    falsy" identifies an exclusion projection unambiguously.
-    """
+    """Apply a Mongo projection: inclusion (any truthy value) or exclusion (all 0)."""
     if not projection:
         return document
     if not any(projection.values()):
@@ -81,7 +99,7 @@ def _apply_projection(document: dict, projection: dict | None) -> dict:
             if isinstance(target, dict):
                 target.pop(leaf, None)
         return projected
-    projected: dict = {}
+    projected_inc: dict = {}
     for path, include in projection.items():
         if not include:
             continue
@@ -94,12 +112,12 @@ def _apply_projection(document: dict, projection: dict | None) -> dict:
                 break
         if value is None:
             continue
-        target = projected
+        target_inc = projected_inc
         parts = path.split(".")
         for part in parts[:-1]:
-            target = target.setdefault(part, {})
-        target[parts[-1]] = value
-    return projected
+            target_inc = target_inc.setdefault(part, {})
+        target_inc[parts[-1]] = value
+    return projected_inc
 
 
 class _ReplaceResult:
@@ -117,6 +135,8 @@ def _matches(document: dict, query: dict) -> bool:
         if isinstance(expected, dict):
             if "$in" in expected and actual not in expected["$in"]:
                 return False
+            if "$ne" in expected and actual == expected["$ne"]:
+                return False
             if "$gte" in expected and not (actual is not None and actual >= expected["$gte"]):
                 return False
             if "$gt" in expected and not (actual is not None and actual > expected["$gt"]):
@@ -128,10 +148,22 @@ def _matches(document: dict, query: dict) -> bool:
     return True
 
 
-def _resolve(expression, document: dict):
-    """Evaluate the small expression subset the repo's pipelines use."""
+def _get_field_path(document: dict, dotted: str) -> Any:
+    current: Any = document
+    for part in dotted.split("."):
+        if isinstance(current, dict) and part in current:
+            current = current[part]
+        else:
+            return None
+    return current
+
+
+def _resolve(expression: Any, document: dict) -> Any:
+    """Evaluate the MongoDB aggregation expression subset used by the repositories."""
     if isinstance(expression, str) and expression.startswith("$"):
-        return document.get(expression[1:])
+        if expression == "$$ROOT":
+            return document
+        return _get_field_path(document, expression[1:])
     if isinstance(expression, dict):
         if "$cond" in expression:
             condition, then, otherwise = expression["$cond"]
@@ -143,32 +175,64 @@ def _resolve(expression, document: dict):
         if "$ne" in expression:
             left, right = expression["$ne"]
             return _resolve(left, document) != _resolve(right, document)
+        if "$eq" in expression:
+            left, right = expression["$eq"]
+            return _resolve(left, document) == _resolve(right, document)
+        if "$and" in expression:
+            return all(bool(_resolve(item, document)) for item in expression["$and"])
+        if "$abs" in expression:
+            val = _resolve(expression["$abs"], document)
+            return abs(val) if isinstance(val, (int, float)) else None
+        if "$multiply" in expression:
+            result = 1.0
+            for item in expression["$multiply"]:
+                val = _resolve(item, document)
+                if not isinstance(val, (int, float)):
+                    return None
+                result *= float(val)
+            return result
+        if "$subtract" in expression:
+            left, right = expression["$subtract"]
+            lval, rval = _resolve(left, document), _resolve(right, document)
+            if isinstance(lval, (int, float)) and isinstance(rval, (int, float)):
+                return float(lval) - float(rval)
+            return None
+        if "$dateTrunc" in expression:
+            spec = expression["$dateTrunc"]
+            dt = _resolve(spec["date"], document)
+            unit = spec.get("unit")
+            if isinstance(dt, datetime) and unit == "hour":
+                return dt.replace(minute=0, second=0, microsecond=0)
+            return None
+        if "$dateToString" in expression:
+            spec = expression["$dateToString"]
+            dt = _resolve(spec["date"], document)
+            fmt = spec.get("format", "%Y-%m-%d")
+            if isinstance(dt, datetime):
+                return dt.astimezone(timezone.utc).strftime(fmt)
+            return None
+        # Document literal inside $push / $group _id
+        if all(not key.startswith("$") for key in expression):
+            return {key: _resolve(value, document) for key, value in expression.items()}
         raise AssertionError(f"FakeMongoCollection: unsupported expression {expression}")
     return expression
 
 
-def _group_id_value(spec, document: dict):
+def _group_id_value(spec: Any, document: dict) -> Any:
     if isinstance(spec, str) and spec.startswith("$"):
-        return document.get(spec[1:])
+        return _resolve(spec, document)
     if isinstance(spec, dict):
-        return {
-            key: _resolve(value, document) if isinstance(value, str) else value
-            for key, value in spec.items()
-        }
+        return {key: _resolve(value, document) for key, value in spec.items()}
     return spec
 
 
-def _group_key(spec, document: dict):
+def _group_key(spec: Any, document: dict) -> Any:
     value = _group_id_value(spec, document)
     return tuple(sorted(value.items())) if isinstance(value, dict) else value
 
 
 def _group(documents: list[dict], spec: dict) -> list[dict]:
-    """``$group`` with ``$first``, ``$avg``, ``$sum`` and ``$cond``/``$ne``.
-
-    That is exactly what the repositories' pipelines use; anything else raises so
-    a new pipeline cannot pass here while failing against a real server.
-    """
+    """``$group`` with ``$first``, ``$last``, ``$max``, ``$push``, ``$avg``, ``$sum``."""
     groups: dict = {}
     order: list = []
     state: dict = {}
@@ -185,13 +249,25 @@ def _group(documents: list[dict], spec: dict) -> list[dict]:
                 raise AssertionError(f"FakeMongoCollection: unsupported accumulator {accumulator}")
             bucket = state[key].setdefault(name, {})
             if "$first" in accumulator:
-                bucket.setdefault("value", document)
+                if "value" not in bucket:
+                    bucket["value"] = _resolve(accumulator["$first"], document)
+            elif "$last" in accumulator:
+                bucket["value"] = _resolve(accumulator["$last"], document)
+            elif "$max" in accumulator:
+                val = _resolve(accumulator["$max"], document)
+                if val is not None:
+                    if "max" not in bucket or val > bucket["max"]:
+                        bucket["max"] = val
+            elif "$push" in accumulator:
+                bucket.setdefault("pushed", []).append(_resolve(accumulator["$push"], document))
             elif "$avg" in accumulator:
                 value = _resolve(accumulator["$avg"], document)
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
                     bucket.setdefault("values", []).append(value)
             elif "$sum" in accumulator:
-                bucket["sum"] = bucket.get("sum", 0) + _resolve(accumulator["$sum"], document)
+                val = _resolve(accumulator["$sum"], document)
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    bucket["sum"] = bucket.get("sum", 0) + val
             else:
                 raise AssertionError(f"FakeMongoCollection: unsupported accumulator {accumulator}")
 
@@ -199,11 +275,17 @@ def _group(documents: list[dict], spec: dict) -> list[dict]:
         for name, bucket in state[key].items():
             if "value" in bucket:
                 groups[key][name] = bucket["value"]
+            elif "max" in bucket:
+                groups[key][name] = bucket["max"]
+            elif "pushed" in bucket:
+                groups[key][name] = bucket["pushed"]
             elif "values" in bucket:
                 values = bucket["values"]
                 groups[key][name] = sum(values) / len(values) if values else None
+            elif "sum" in bucket:
+                groups[key][name] = bucket["sum"]
             else:
-                groups[key][name] = bucket.get("sum", 0)
+                groups[key][name] = None
     return [groups[key] for key in order]
 
 
@@ -214,8 +296,7 @@ class FakeMongoCollection:
         self.documents = list(documents or [])
         self.find_calls: list[tuple[dict, dict | None]] = []
         self.cursors: list[FakeMongoCursor] = []
-        #: Recorded aggregate requests so tests can pin the pipeline shape
-        #: (index-backed sort, ``allowDiskUse``).
+        #: Recorded aggregate requests so tests can pin the pipeline shape.
         self.aggregate_calls: list[dict] = []
         #: Recorded ``replace_one`` calls: (query, document, upsert).
         self.replace_calls: list[tuple[dict, dict, bool]] = []
@@ -249,20 +330,20 @@ class FakeMongoCollection:
                 documents = [doc for doc in documents if _matches(doc, stage["$match"])]
             elif "$sort" in stage:
                 for key, direction in reversed(list(stage["$sort"].items())):
-                    documents.sort(key=lambda doc, k=key: doc.get(k), reverse=direction < 0)
+                    documents.sort(
+                        key=lambda doc, k=key: _sort_key_for_doc(doc, k),
+                        reverse=direction < 0,
+                    )
             elif "$group" in stage:
                 documents = _group(documents, stage["$group"])
             elif "$replaceRoot" in stage:
                 path = stage["$replaceRoot"]["newRoot"].lstrip("$")
                 documents = [doc.get(path) for doc in documents]
+            elif "$project" in stage:
+                documents = [_apply_projection(doc, stage["$project"]) for doc in documents]
         return FakeMongoCursor(documents)
 
     async def find_one(self, query, sort=None):
-        """First match, honouring ``sort`` like Motor's ``find_one``.
-
-        Without it a read-order test could not tell ``latest_for_city``'s two
-        collection lookups apart.
-        """
         self.find_calls.append((query, None))
         cursor = FakeMongoCursor([doc for doc in self.documents if _matches(doc, query)])
         if sort:
@@ -290,15 +371,18 @@ class FakeMongoDb:
         model_registry: FakeMongoCollection | None = None,
         weather_predictions: FakeMongoCollection | None = None,
         cities: FakeMongoCollection | None = None,
+        prediction_errors: FakeMongoCollection | None = None,
+        model_shadow: FakeMongoCollection | None = None,
+        drift_reports: FakeMongoCollection | None = None,
     ) -> None:
         self._collections = {
             "weather_data": weather_data or FakeMongoCollection(),
             "raw_weather": raw_weather or FakeMongoCollection(),
             "weather_features": weather_features or FakeMongoCollection(),
-            #: The station registry. Empty means "not seeded": the repositories
-            #: fall back to ``DEFAULT_CITIES`` (the seed list), as production
-            #: does on a brand-new database.
             "cities": cities or FakeMongoCollection(),
+            "prediction_errors": prediction_errors or FakeMongoCollection(),
+            "model_shadow": model_shadow or FakeMongoCollection(),
+            "drift_reports": drift_reports or FakeMongoCollection(),
         }
         if model_registry is not None:
             self._collections["model_registry"] = model_registry
@@ -317,11 +401,8 @@ class FakeWeatherRepository:
     ) -> None:
         self.points = list(points or [])
         self.quality = list(quality or [])
-        #: Method names in call order, so tests can prove a cache hit skipped Mongo.
         self.calls: list[str] = []
-        #: Last ``step_hours`` a bulk read was asked for, to prove query wiring.
         self.last_step_hours = 1
-        #: Last ``(days, now)`` the quality meter was asked for.
         self.last_quality_window: tuple[int, datetime] | None = None
 
     async def list_cities(self) -> list[str]:
@@ -387,7 +468,6 @@ class FakeWeatherRepository:
 class FakePredictionRepository:
     def __init__(self, predictions: list[Prediction] | None = None) -> None:
         self.predictions = list(predictions or [])
-        #: Method names in call order, so tests can prove a cache hit skipped Mongo.
         self.calls: list[str] = []
 
     async def latest_per_city(self, horizon: int | None = None) -> list[Prediction]:
@@ -414,29 +494,133 @@ class FakePredictionRepository:
         matches.sort(key=lambda p: p.prediction_timestamp, reverse=True)
         return matches[:limit]
 
-    async def find_range(self, city: str, start: datetime, end: datetime) -> list[Prediction]:
+    async def find_range(
+        self,
+        city: str,
+        start: datetime,
+        end: datetime,
+        *,
+        horizon: int | None = None,
+        limit: int = 2000,
+    ) -> list[Prediction]:
+        self.calls.append("find_range")
         matches = [
-            p for p in self.predictions if p.city == city and start <= p.source_timestamp <= end
+            p
+            for p in self.predictions
+            if p.city == city
+            and start <= p.source_timestamp <= end
+            and (horizon is None or p.horizon_hours == horizon)
         ]
         matches.sort(key=lambda p: p.source_timestamp)
-        return matches
+        return matches[:limit]
+
+    async def find_many_in_range(
+        self,
+        cities: list[str],
+        start: datetime,
+        end: datetime,
+        *,
+        horizon: int | None = None,
+        limit: int = 20000,
+    ) -> list[Prediction]:
+        self.calls.append("find_many_in_range")
+        wanted = set(cities)
+        matches = [
+            p
+            for p in self.predictions
+            if p.city in wanted
+            and start <= p.source_timestamp <= end
+            and (horizon is None or p.horizon_hours == horizon)
+        ]
+        matches.sort(key=lambda p: (p.city, p.horizon_hours, p.source_timestamp))
+        return matches[:limit]
 
 
 class FakeModelRepository:
-    def __init__(self, models: list[ModelInfo] | None = None) -> None:
+    def __init__(
+        self,
+        models: list[ModelInfo] | None = None,
+        *,
+        verification: VerificationResponse | None = None,
+        shadow: ShadowResponse | None = None,
+        drift: DriftResponse | None = None,
+    ) -> None:
         self.models = list(models or [])
+        self.verification = verification
+        self.shadow = shadow
+        self.drift = drift
+        self.calls: list[str] = []
 
-    async def list_models(self, limit: int = 100, *, slim: bool = False) -> list[ModelInfo]:
-        # Same mapping the repository applies from the document: the drift max
-        # is derived once, then the slice block is dropped when the caller asked
-        # for the list view.
+    async def list_models(
+        self,
+        limit: int = 100,
+        *,
+        slim: bool = False,
+        stage: str | None = None,
+    ) -> list[ModelInfo]:
+        self.calls.append("list_models")
+        filtered = [m for m in self.models if stage is None or m.stage == stage]
         models = [
             model.model_copy(update={"drift_psi_max": max_drift_psi(model.diagnostics)})
-            for model in self.models[:limit]
+            for model in filtered
         ]
+        models.sort(key=_model_sort_key)
+        models = models[:limit]
         if not slim:
             return models
         return [model.model_copy(update={"diagnostics": None}) for model in models]
+
+    async def verification_summary(
+        self,
+        *,
+        days: int = 30,
+        horizon: int | None = None,
+        city: str | None = None,
+        now: datetime | None = None,
+    ) -> VerificationResponse:
+        self.calls.append("verification_summary")
+        if self.verification is not None:
+            return self.verification
+        return VerificationResponse(
+            generated_at=now or datetime.now(timezone.utc),
+            days=days,
+            horizon_hours=horizon,
+            city=city,
+            overall=VerificationMetrics(),
+            by_horizon=[],
+            by_city=[],
+            recent_trend=[],
+        )
+
+    async def shadow_comparisons(
+        self,
+        *,
+        limit: int = 50,
+        now: datetime | None = None,
+    ) -> ShadowResponse:
+        self.calls.append("shadow_comparisons")
+        if self.shadow is not None:
+            return self.shadow
+        return ShadowResponse(
+            generated_at=now or datetime.now(timezone.utc),
+            count=0,
+            summary=ShadowSummary(),
+            comparisons=[],
+        )
+
+    async def drift_summary(self, *, now: datetime | None = None) -> DriftResponse:
+        self.calls.append("drift_summary")
+        if self.drift is not None:
+            return self.drift
+        return DriftResponse(
+            generated_at=now or datetime.now(timezone.utc),
+            status="unknown",
+            max_psi=None,
+            has_live_report=False,
+            live_report=None,
+            features=[],
+            production_models=[],
+        )
 
 
 class FakeAemetService:
@@ -473,8 +657,6 @@ class FakeCityRepository:
 
     def __init__(self, cities: list[City] | None = None) -> None:
         self.cities = list(cities or [])
-        #: One entry per registry operation, so a test can assert a rejected
-        #: write never reached the repository.
         self.calls: list[str] = []
 
     def _matching(self, name: str) -> list[City]:
@@ -483,7 +665,7 @@ class FakeCityRepository:
 
     async def list(self) -> list[City]:
         self.calls.append("list")
-        return sorted(self.cities, key=lambda city: (city.name, city.country))
+        return sorted(self.cities, key=lambda city: (sort_key(city.name), city.country))
 
     async def _find(self, name: str, country: str) -> City | None:
         country_key = country.strip().upper()

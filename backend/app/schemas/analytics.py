@@ -10,10 +10,30 @@ from datetime import datetime
 from pydantic import BaseModel
 
 
+class WindSpeedBands(BaseModel):
+    """Per-sector sample counts by km/h speed band (Beaufort-aligned).
+
+    - ``calm``: ``< 5 km/h``
+    - ``light``: ``5 <= speed < 15 km/h``
+    - ``moderate``: ``15 <= speed < 30 km/h``
+    - ``strong``: ``30 <= speed < 50 km/h``
+    - ``gale``: ``>= 50 km/h``
+    """
+
+    calm: int = 0
+    light: int = 0
+    moderate: int = 0
+    strong: int = 0
+    gale: int = 0
+
+
 class WindSector(BaseModel):
     sector: int  # 0..15, clockwise from N
     count: int = 0
     mean_speed: float | None = None  # km/h
+    avg_speed: float | None = None  # km/h (additive alias of mean_speed)
+    max_speed: float | None = None  # km/h
+    bands: WindSpeedBands | None = None
 
 
 class WindRoseResponse(BaseModel):

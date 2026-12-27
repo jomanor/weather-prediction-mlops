@@ -15,7 +15,6 @@ single leftover legacy document cannot shadow fourteen stations. One mapping
 helper per collection, no duplication.
 """
 
-import asyncio
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -29,10 +28,13 @@ from app.core.thresholds import (
     QUALITY_WARN_AGE_HOURS,
 )
 from app.core.units import MS_TO_KMH
-from app.db.mongo import get_db
+from app.db.mongo import DEFAULT_QUERY_MAX_TIME_MS, get_db
 from app.repositories.city_repo import registry_names
 from app.schemas.quality import CityQuality, QualityStatus
 from app.schemas.weather import CurrentWeather
+
+#: Hard cap on bulk range scans to guard single-worker memory on Atlas M0.
+MAX_BULK_RANGE_DOCS = 20_000
 
 
 def _wind_kmh(value: Any) -> float | None:
@@ -66,7 +68,9 @@ def _from_weather_data(doc: dict[str, Any]) -> CurrentWeather | None:
         pressure=to_float(first_not_none(doc.get("pressure"), main.get("pressure"))),
         wind_speed=_wind_kmh(first_not_none(doc.get("wind_speed"), wind.get("speed"))),
         wind_direction=to_float(first_not_none(doc.get("wind_direction"), wind.get("deg"))),
-        precipitation=to_float(data.get("precipitation")),
+        precipitation=to_float(
+            first_not_none(data.get("precipitation"), doc.get("precipitation"), doc.get("rain"))
+        ),
         cloud_cover=to_float(clouds.get("all")),
         weather_code=to_int(weather_code),
         observed_at=observed_at,
@@ -92,7 +96,7 @@ def _from_raw_weather(doc: dict[str, Any]) -> CurrentWeather | None:
         pressure=to_float(current.get("surface_pressure")),
         wind_speed=_wind_kmh(current.get("wind_speed_10m")),
         wind_direction=to_float(current.get("wind_direction_10m")),
-        precipitation=to_float(current.get("precipitation")),
+        precipitation=to_float(first_not_none(current.get("precipitation"), current.get("rain"))),
         cloud_cover=to_float(current.get("cloud_cover")),
         weather_code=to_int(current.get("weather_code")),
         is_day=to_int(current.get("is_day")),
@@ -114,7 +118,7 @@ _CURRENT_FIELD_PATHS: dict[str, tuple[str, ...]] = {
     "pressure": ("pressure", "data.main.pressure"),
     "wind_speed": ("wind_speed", "data.wind.speed"),
     "wind_direction": ("wind_direction", "data.wind.deg"),
-    "precipitation": ("data.precipitation",),
+    "precipitation": ("data.precipitation", "precipitation", "rain"),
     "cloud_cover": ("data.clouds.all",),
     "weather_code": ("data.weather",),
 }
@@ -126,7 +130,7 @@ _RAW_FIELD_PATHS: dict[str, tuple[str, ...]] = {
     "pressure": ("payload.current.surface_pressure",),
     "wind_speed": ("payload.current.wind_speed_10m",),
     "wind_direction": ("payload.current.wind_direction_10m",),
-    "precipitation": ("payload.current.precipitation",),
+    "precipitation": ("payload.current.precipitation", "payload.current.rain"),
     "cloud_cover": ("payload.current.cloud_cover",),
     "weather_code": ("payload.current.weather_code",),
     "is_day": ("payload.current.is_day",),
@@ -244,29 +248,51 @@ class WeatherRepository:
         return _from_weather_data(doc) if doc is not None else None
 
     async def latest_per_city(self) -> list[CurrentWeather]:
-        """One newest observation per city: ``raw_weather`` first, legacy as fallback.
+        """One newest observation per registered city: ``raw_weather`` first, legacy fallback.
 
-        The fallback only runs when ``raw_weather`` has no rows at all, so the
-        hot path is one aggregate. Reading the legacy collection first would let
-        a single stale document replace the fourteen live stations.
+        Filters by ``registry_names(db)`` so deleted stations stop appearing on
+        the map and current-weather list, and projects away ``payload.hourly``
+        so the hot path stays compact.
         """
-        # Sort by (city, timestamp) so the ``{city: 1, timestamp: -1}`` index
-        # feeds the group directly. Sorting on ``timestamp`` alone is a blocking
-        # sort across the whole collection, which exceeds the 32 MB in-memory
-        # limit on Atlas once the backfill fills it in. ``allowDiskUse`` keeps
-        # the query from failing with code 292 even when the planner cannot use
-        # an index (e.g. an index that has not been built yet).
-        pipeline = [
+        names = await registry_names(self._db)
+        raw_pipeline = [
+            {"$match": {"city": {"$in": names}}},
+            {"$sort": {"city": 1, "timestamp": -1}},
+            {"$group": {"_id": "$city", "latest": {"$first": "$$ROOT"}}},
+            {"$replaceRoot": {"newRoot": "$latest"}},
+            {
+                "$project": {
+                    "city": 1,
+                    "timestamp": 1,
+                    "payload.latitude": 1,
+                    "payload.longitude": 1,
+                    "payload.current": 1,
+                }
+            },
+            {"$sort": {"city": 1}},
+        ]
+        docs = [
+            doc
+            async for doc in self._raw.aggregate(
+                raw_pipeline, allowDiskUse=True, maxTimeMS=DEFAULT_QUERY_MAX_TIME_MS
+            )
+        ]
+        if docs:
+            return _map_all(docs, _from_raw_weather)
+
+        legacy_pipeline = [
+            {"$match": {"city": {"$in": names}}},
             {"$sort": {"city": 1, "timestamp": -1}},
             {"$group": {"_id": "$city", "latest": {"$first": "$$ROOT"}}},
             {"$replaceRoot": {"newRoot": "$latest"}},
             {"$sort": {"city": 1}},
         ]
-        docs = [doc async for doc in self._raw.aggregate(pipeline, allowDiskUse=True)]
-        if docs:
-            return _map_all(docs, _from_raw_weather)
-
-        docs = [doc async for doc in self._current.aggregate(pipeline, allowDiskUse=True)]
+        docs = [
+            doc
+            async for doc in self._current.aggregate(
+                legacy_pipeline, allowDiskUse=True, maxTimeMS=DEFAULT_QUERY_MAX_TIME_MS
+            )
+        ]
         return _map_all(docs, _from_weather_data)
 
     async def find_range(
@@ -322,8 +348,10 @@ class WeatherRepository:
         query = {"city": {"$in": requested}, "timestamp": {"$gte": start, "$lte": end}}
         sort: list[tuple[str, int]] = [("city", 1), ("timestamp", -1)]
 
-        cursor = self._raw.find(query, _projection(fields, _RAW_FIELD_PATHS, _RAW_IDENTITY)).sort(
-            sort
+        cursor = (
+            self._raw.find(query, _projection(fields, _RAW_FIELD_PATHS, _RAW_IDENTITY))
+            .sort(sort)
+            .limit(MAX_BULK_RANGE_DOCS)
         )
         points = _map_all([doc async for doc in cursor], _from_raw_weather)
 
@@ -333,9 +361,13 @@ class WeatherRepository:
                 "city": {"$in": missing},
                 "timestamp": {"$gte": start, "$lte": end},
             }
-            legacy_cursor = self._current.find(
-                fallback, _projection(fields, _CURRENT_FIELD_PATHS, _CURRENT_IDENTITY)
-            ).sort(sort)
+            legacy_cursor = (
+                self._current.find(
+                    fallback, _projection(fields, _CURRENT_FIELD_PATHS, _CURRENT_IDENTITY)
+                )
+                .sort(sort)
+                .limit(MAX_BULK_RANGE_DOCS)
+            )
             points.extend(_map_all([doc async for doc in legacy_cursor], _from_weather_data))
 
         points.sort(key=lambda point: (point.city, point.observed_at))
@@ -344,87 +376,129 @@ class WeatherRepository:
     async def quality_report(self, days: int, now: datetime) -> list[CityQuality]:
         """Per-city data-quality meter over ``weather_features`` in ``[now-days, now]``.
 
-        One query per canonical city with an equality prefix on ``city`` so the
-        ``{city: 1, timestamp: -1}`` index serves both the range and the
-        ``timestamp`` sort (reverse index scan, no blocking ``SORT``). The sort
-        is city-prefixed per the M0 rule. Gaps, null rate and status are
-        computed in Python over a bounded window (≤ ``30 * 24`` hourly rows per
-        city).
-
-        The city set is the Mongo ``cities`` registry (``registry_names``, with
-        the ``DEFAULT_CITIES`` seed tuple as its fallback), not
-        ``distinct("city")``: a city whose feature rows vanished entirely
-        (ingestion/feature outage) must still be reported ``bad`` instead of
-        silently disappearing from the meter, and a station deleted from the
-        registry must stop being reported. Queries run concurrently with
-        ``asyncio.gather``; the registry is bounded, so is the fan-out.
+        Collapsed into ONE MongoDB ``$group`` aggregation (plus at most ONE bulk
+        fallback aggregation for silent stations with zero rows in the window),
+        replacing the previous 14–28 N+1 cursors. The city set always comes from
+        ``registry_names(db)`` so silent stations are reported ``bad`` and
+        deleted stations stop appearing.
         """
         start = now - timedelta(days=days)
         names = await registry_names(self._db)
-        return await asyncio.gather(*(self._city_quality(city, start, now, days) for city in names))
-
-    async def _city_quality(
-        self, city: str, start: datetime, now: datetime, days: int
-    ) -> CityQuality:
-        cursor = self._features.find(
-            {"city": city, "timestamp": {"$gte": start, "$lte": now}},
-            {"city": 1, "timestamp": 1, "temperature": 1},
-        ).sort([("city", 1), ("timestamp", 1)])
-        # Count *hours*, not documents. Live ingest and the hourly backfill write
-        # at different minutes (04:45 and 04:00 are both "the 04:00 hour"), so
-        # counting rows made ``observed_hours`` exceed ``expected_hours`` and the
-        # dashboard printed a 118.9 % national coverage (2026-12-13). The hour is
-        # the unit: the newest sample inside it wins, which also keeps a
-        # duplicate document from inflating the count or collapsing the gap.
-        by_hour: dict[datetime, Any] = {}
-        latest_at: datetime | None = None
-        async for doc in cursor:
-            timestamp = as_utc(doc.get("timestamp"))
-            if timestamp is None:
-                continue
-            if latest_at is None or timestamp > latest_at:
-                latest_at = timestamp
-            by_hour[timestamp.replace(minute=0, second=0, microsecond=0)] = doc.get("temperature")
-        rows = sorted(by_hour.items())
-
         expected_hours = days * 24
-        observed_hours = len(rows)
-        completeness = min(1.0, observed_hours / expected_hours) if expected_hours else 0.0
-        gaps = [
-            (rows[index + 1][0] - rows[index][0]).total_seconds() / 3600.0
-            for index in range(len(rows) - 1)
+
+        window_pipeline = [
+            {
+                "$match": {
+                    "city": {"$in": names},
+                    "timestamp": {"$gte": start, "$lte": now},
+                }
+            },
+            {"$sort": {"city": 1, "timestamp": -1}},
+            {
+                "$group": {
+                    "_id": {
+                        "city": "$city",
+                        "hour": {"$dateTrunc": {"date": "$timestamp", "unit": "hour"}},
+                    },
+                    "temperature": {"$first": "$temperature"},
+                    "latest_ts": {"$max": "$timestamp"},
+                }
+            },
+            {
+                "$group": {
+                    "_id": "$_id.city",
+                    "entries": {"$push": {"hour": "$_id.hour", "temperature": "$temperature"}},
+                    "latest_at": {"$max": "$latest_ts"},
+                }
+            },
         ]
-        nulls = sum(1 for _, temperature in rows if to_float(temperature) is None)
-        null_rate = (nulls / observed_hours) if observed_hours else None
-        last_observed_at = latest_at
-        if last_observed_at is None:
-            # No rows inside the window: fall back to the city's all-time latest
-            # feature row so a station that went silent reports a large (honest)
-            # ``age_hours`` instead of ``null`` (which reads as "never observed").
-            # City-prefixed descending sort keeps it index-backed.
-            cursor = (
-                self._features.find({"city": city}, {"city": 1, "timestamp": 1})
-                .sort([("city", 1), ("timestamp", -1)])
-                .limit(1)
+
+        grouped: dict[str, dict[str, Any]] = {}
+        async for doc in self._features.aggregate(
+            window_pipeline, allowDiskUse=True, maxTimeMS=DEFAULT_QUERY_MAX_TIME_MS
+        ):
+            city_name = doc.get("_id")
+            if isinstance(city_name, str):
+                grouped[city_name] = doc
+
+        silent_cities = [city for city in names if city not in grouped]
+        fallback_latest: dict[str, datetime | None] = {}
+        if silent_cities:
+            fallback_pipeline = [
+                {"$match": {"city": {"$in": silent_cities}}},
+                {"$sort": {"city": 1, "timestamp": -1}},
+                {"$group": {"_id": "$city", "latest_at": {"$first": "$timestamp"}}},
+            ]
+            async for doc in self._features.aggregate(
+                fallback_pipeline, allowDiskUse=True, maxTimeMS=DEFAULT_QUERY_MAX_TIME_MS
+            ):
+                city_name = doc.get("_id")
+                if isinstance(city_name, str):
+                    fallback_latest[city_name] = as_utc(doc.get("latest_at"))
+
+        results: list[CityQuality] = []
+        for city in names:
+            summary = grouped.get(city)
+            if summary is None:
+                last_observed_at = fallback_latest.get(city)
+                age_hours = (
+                    (now - last_observed_at).total_seconds() / 3600.0
+                    if last_observed_at is not None
+                    else None
+                )
+                results.append(
+                    CityQuality(
+                        city=city,
+                        expected_hours=expected_hours,
+                        observed_hours=0,
+                        completeness=0.0,
+                        max_gap_hours=0.0,
+                        null_rate=None,
+                        last_observed_at=last_observed_at,
+                        age_hours=age_hours,
+                        status=_quality_status(0.0, age_hours),
+                    )
+                )
+                continue
+
+            raw_entries = summary.get("entries") or []
+            rows: list[tuple[datetime, Any]] = []
+            for entry in raw_entries:
+                if not isinstance(entry, dict):
+                    continue
+                hour_ts = as_utc(entry.get("hour"))
+                if hour_ts is not None:
+                    rows.append((hour_ts, entry.get("temperature")))
+            rows.sort(key=lambda item: item[0])
+
+            observed_hours = len(rows)
+            completeness = min(1.0, observed_hours / expected_hours) if expected_hours else 0.0
+            gaps = [
+                (rows[index + 1][0] - rows[index][0]).total_seconds() / 3600.0
+                for index in range(len(rows) - 1)
+            ]
+            nulls = sum(1 for _, temperature in rows if to_float(temperature) is None)
+            null_rate = (nulls / observed_hours) if observed_hours else None
+            last_observed_at = as_utc(summary.get("latest_at"))
+            age_hours = (
+                (now - last_observed_at).total_seconds() / 3600.0
+                if last_observed_at is not None
+                else None
             )
-            async for doc in cursor:
-                last_observed_at = as_utc(doc.get("timestamp"))
-        age_hours = (
-            (now - last_observed_at).total_seconds() / 3600.0
-            if last_observed_at is not None
-            else None
-        )
-        return CityQuality(
-            city=city,
-            expected_hours=expected_hours,
-            observed_hours=observed_hours,
-            completeness=completeness,
-            max_gap_hours=max(gaps, default=0.0),
-            null_rate=null_rate,
-            last_observed_at=last_observed_at,
-            age_hours=age_hours,
-            status=_quality_status(completeness, age_hours),
-        )
+            results.append(
+                CityQuality(
+                    city=city,
+                    expected_hours=expected_hours,
+                    observed_hours=observed_hours,
+                    completeness=completeness,
+                    max_gap_hours=max(gaps, default=0.0),
+                    null_rate=null_rate,
+                    last_observed_at=last_observed_at,
+                    age_hours=age_hours,
+                    status=_quality_status(completeness, age_hours),
+                )
+            )
+        return results
 
 
 def get_weather_repo(db: AsyncIOMotorDatabase = Depends(get_db)) -> WeatherRepository:

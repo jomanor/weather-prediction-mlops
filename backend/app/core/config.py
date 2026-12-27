@@ -5,6 +5,7 @@ else in the package.
 """
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -26,20 +27,35 @@ class Settings(BaseSettings):
     service_name: str = "weather-api"
     app_version: str = "2.0.0"
     log_level: str = "INFO"
+    log_format: Literal["text", "json"] = "json"
 
     # MONGO_URL is accepted for backwards compatibility with the old scripts.
     mongo_uri: str = Field(
-        "mongodb://localhost:27017",
+        default="mongodb://localhost:27017",
         validation_alias=AliasChoices("MONGO_URI", "MONGO_URL"),
     )
     mongo_db: str = "weather_db"
     mongo_timeout_ms: int = 5000
+    mongo_socket_timeout_ms: int = 15000
+    mongo_max_pool_size: int = 10
+    mongo_query_max_time_ms: int = 10000
 
     #: Index creation and registry seeding run once per process, asynchronously,
     #: so a cold request does not pay for them. Set false to skip entirely.
     ensure_indexes_on_start: bool = True
 
     cors_origins: str = "http://localhost:5173"
+
+    #: In-process token-bucket rate limiter on registry writes and external proxies.
+    rate_limit_enabled: bool = True
+    #: Number of trusted reverse-proxy hops appending the real client IP to the
+    #: right side of ``X-Forwarded-For`` (1 behind Render or Nginx; 2 behind
+    #: Netlify Edge -> Render; 0 ignores XFF and keys solely on ``request.client.host``).
+    trusted_proxy_hops: int = Field(default=1, ge=0)
+
+    #: Bounded in-process TTL cache entry caps tuned for 512 MB Render containers.
+    cache_max_entries: int = Field(default=128, ge=1, le=2048)
+    proxy_cache_max_entries: int = Field(default=64, ge=1, le=2048)
 
     aemet_api_key: str | None = None
     aemet_base_url: str = "https://opendata.aemet.es/opendata/api"
@@ -58,6 +74,22 @@ class Settings(BaseSettings):
     air_traffic_enabled: bool = True
     air_traffic_ttl_seconds: int = 60
     air_traffic_timeout_seconds: float = 8.0
+
+    #: Zero-storage 120-city real-time Spain live map mesh (batched Open-Meteo).
+    #: Cached 10 minutes in its dedicated single-slot TTL cache (<= 1,358 weighted calls/day).
+    spain_live_enabled: bool = True
+    spain_live_ttl_seconds: int = Field(default=600, ge=30, le=3600)
+    spain_live_timeout_seconds: float = Field(default=8.0, gt=0.0)
+    spain_live_max_stale_seconds: int = Field(default=3600, ge=60)
+    open_meteo_forecast_url: str = "https://api.open-meteo.com/v1/forecast"
+
+    #: Atlas M0 (512 MiB) 54-city retention windows (days), reconciled via
+    #: ``collMod`` on startup by ``ensure_indexes``.
+    ttl_raw_weather_days: int = Field(default=30, ge=1, le=365)
+    ttl_weather_features_days: int = Field(default=180, ge=1, le=730)
+    ttl_weather_predictions_days: int = Field(default=14, ge=1, le=365)
+    ttl_prediction_errors_days: int = Field(default=30, ge=1, le=365)
+    ttl_weather_data_days: int = Field(default=30, ge=1, le=365)
 
     #: Shared secret for the registry writes (``POST /cities``,
     #: ``DELETE /cities/{name}``). The registry drives ingestion and the quality

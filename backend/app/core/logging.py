@@ -31,7 +31,9 @@ import logging
 import re
 import sys
 import time
+from contextvars import ContextVar
 from datetime import datetime, timezone
+from urllib.parse import quote
 from uuid import uuid4
 
 from starlette.datastructures import Headers, MutableHeaders
@@ -42,6 +44,9 @@ from app.core.metrics import RequestMetrics, route_template
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 REQUEST_LOGGER = logging.getLogger("app.request")
 logger = logging.getLogger(__name__)
+
+#: Request correlation id propagated to application logs during a request.
+REQUEST_ID_VAR: ContextVar[str | None] = ContextVar("request_id", default=None)
 
 #: Response header carrying the correlation id (also in every error envelope).
 REQUEST_ID_HEADER = "X-Request-Id"
@@ -54,16 +59,47 @@ REQUEST_ID_MAX_LENGTH = 64
 REQUEST_ID_PATTERN = re.compile(rf"^[A-Za-z0-9._-]{{1,{REQUEST_ID_MAX_LENGTH}}}$")
 
 
-def configure_logging(level: str = "INFO") -> None:
+class _JsonLogFormatter(logging.Formatter):
+    """Structured JSON formatter for application logs with ``request_id``."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload: dict[str, object] = {
+            "ts": _timestamp(),
+            "level": record.levelname.lower(),
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        request_id = REQUEST_ID_VAR.get()
+        if request_id is not None:
+            payload["request_id"] = request_id
+        if record.exc_info:
+            payload["exc_info"] = self.formatException(record.exc_info)
+        return json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+
+
+def configure_logging(level: str = "INFO", log_format: str = "json") -> None:
     """Root config, plus a raw-line stdout handler for the access log.
 
     The access logger gets its own handler and stops propagating: the only
     thing it ever emits is a JSON object, which must not be decorated with the
     human-readable ``LOG_FORMAT`` prefix.
     """
-    logging.basicConfig(level=level.upper(), format=LOG_FORMAT)
+    root = logging.getLogger()
+    root.setLevel(level.upper())
+    if not root.handlers:
+        root.addHandler(logging.StreamHandler(sys.stderr))
+    formatter: logging.Formatter = (
+        _JsonLogFormatter() if log_format == "json" else logging.Formatter(LOG_FORMAT)
+    )
+    for existing_handler in root.handlers:
+        # Never overwrite pytest's LogCaptureHandler formatter.
+        if type(existing_handler) is logging.StreamHandler:
+            existing_handler.setFormatter(formatter)
+
     # uvicorn already logs every request; keep our structured line only.
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+    # httpx logs full upstream URLs at INFO (including signed AEMET datos URLs).
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(logging.Formatter("%(message)s"))
     REQUEST_LOGGER.handlers = [handler]
@@ -176,16 +212,31 @@ class RequestContextMiddleware:
 
         started = time.perf_counter()
         status_code = 500
+        path = str(scope.get("path", ""))
+        is_legacy = (
+            path.startswith("/api/") and not path.startswith("/api/v1/") and path != "/api/v1"
+        )
+        successor = (
+            quote(f"/api/v1/{path.removeprefix('/api/')}", safe="/-._~") if is_legacy else None
+        )
 
         async def send_with_request_id(message: Message) -> None:
             nonlocal status_code
             if message["type"] == "http.response.start":
                 status_code = message["status"]
+                headers = MutableHeaders(scope=message)
                 # Every response carries it, errors included: the 5xx path goes
                 # through the exception handler, which adds the same header.
-                MutableHeaders(scope=message)[REQUEST_ID_HEADER] = request_id
+                headers[REQUEST_ID_HEADER] = request_id
+                remaining = state.get("rate_limit_remaining")
+                if remaining is not None and "x-ratelimit-remaining" not in headers:
+                    headers["X-RateLimit-Remaining"] = str(remaining)
+                if successor is not None and scope.get("route") is not None:
+                    headers["Deprecation"] = "true"
+                    headers["Link"] = f'<{successor}>; rel="successor-version"'
             await send(message)
 
+        token = REQUEST_ID_VAR.set(request_id)
         try:
             await self.app(scope, receive, send_with_request_id)
         except Exception:
@@ -206,6 +257,8 @@ class RequestContextMiddleware:
             # Re-raised: uvicorn/ServerErrorMiddleware owns the traceback, and
             # the registered ``Exception`` handler builds the 500 envelope.
             raise
+        finally:
+            REQUEST_ID_VAR.reset(token)
 
         _log_request(
             request_id=request_id,

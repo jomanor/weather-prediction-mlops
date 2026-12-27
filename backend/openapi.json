@@ -111,7 +111,7 @@
         "type": "object"
       },
       "AircraftCollection": {
-        "description": "``GET /api/map/aircraft``: a snapshot for one viewport, nearest first.",
+        "description": "``GET /api/v1/map/aircraft``: a snapshot for one viewport, nearest first.",
         "properties": {
           "aircraft": {
             "items": {
@@ -160,6 +160,16 @@
           "metrics": {
             "$ref": "#/components/schemas/MetricsPair"
           },
+          "rain": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RainBenchmarkMetrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "series": {
             "items": {
               "$ref": "#/components/schemas/SeriesPoint"
@@ -196,6 +206,16 @@
             "format": "date-time",
             "title": "Generated At",
             "type": "string"
+          },
+          "rain": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RainBenchmarkMetrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -204,6 +224,76 @@
           "cities"
         ],
         "title": "BenchmarkSummary",
+        "type": "object"
+      },
+      "CacheMetrics": {
+        "properties": {
+          "core": {
+            "$ref": "#/components/schemas/CachePoolMetrics"
+          },
+          "hit_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hit Rate"
+          },
+          "proxy": {
+            "$ref": "#/components/schemas/CachePoolMetrics"
+          },
+          "total_hits": {
+            "title": "Total Hits",
+            "type": "integer"
+          },
+          "total_misses": {
+            "title": "Total Misses",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "core",
+          "proxy",
+          "total_hits",
+          "total_misses"
+        ],
+        "title": "CacheMetrics",
+        "type": "object"
+      },
+      "CachePoolMetrics": {
+        "properties": {
+          "entries": {
+            "title": "Entries",
+            "type": "integer"
+          },
+          "evictions": {
+            "title": "Evictions",
+            "type": "integer"
+          },
+          "hits": {
+            "title": "Hits",
+            "type": "integer"
+          },
+          "max_entries": {
+            "title": "Max Entries",
+            "type": "integer"
+          },
+          "misses": {
+            "title": "Misses",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entries",
+          "max_entries",
+          "hits",
+          "misses",
+          "evictions"
+        ],
+        "title": "CachePoolMetrics",
         "type": "object"
       },
       "City": {
@@ -260,6 +350,16 @@
           "n": {
             "title": "N",
             "type": "integer"
+          },
+          "rain": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RainBenchmarkMetrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -392,6 +492,145 @@
           "points"
         ],
         "title": "CitySeries",
+        "type": "object"
+      },
+      "CityVerification": {
+        "properties": {
+          "bias": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bias"
+          },
+          "city": {
+            "title": "City",
+            "type": "string"
+          },
+          "interval_coverage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval Coverage"
+          },
+          "interval_level": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval Level"
+          },
+          "interval_n": {
+            "default": 0,
+            "title": "Interval N",
+            "type": "integer"
+          },
+          "latest_target_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Target At"
+          },
+          "mae": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mae"
+          },
+          "mean_interval_width": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Interval Width"
+          },
+          "n_samples": {
+            "default": 0,
+            "title": "N Samples",
+            "type": "integer"
+          },
+          "persistence_mae": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Persistence Mae"
+          },
+          "rain_brier": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rain Brier"
+          },
+          "rain_n": {
+            "default": 0,
+            "title": "Rain N",
+            "type": "integer"
+          },
+          "rmse": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rmse"
+          },
+          "skill_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skill Score"
+          }
+        },
+        "required": [
+          "city"
+        ],
+        "title": "CityVerification",
         "type": "object"
       },
       "CurrentWeather": {
@@ -583,6 +822,108 @@
         "title": "CurrentWeatherList",
         "type": "object"
       },
+      "DailyVerificationPoint": {
+        "properties": {
+          "bias": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bias"
+          },
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "interval_coverage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval Coverage"
+          },
+          "mae": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mae"
+          },
+          "n_samples": {
+            "default": 0,
+            "title": "N Samples",
+            "type": "integer"
+          },
+          "rmse": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rmse"
+          }
+        },
+        "required": [
+          "date"
+        ],
+        "title": "DailyVerificationPoint",
+        "type": "object"
+      },
+      "DatabaseIndexStatus": {
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "ok": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ok"
+          }
+        },
+        "title": "DatabaseIndexStatus",
+        "type": "object"
+      },
+      "DatabaseStatus": {
+        "properties": {
+          "indexes": {
+            "$ref": "#/components/schemas/DatabaseIndexStatus"
+          }
+        },
+        "required": [
+          "indexes"
+        ],
+        "title": "DatabaseStatus",
+        "type": "object"
+      },
       "DiurnalCell": {
         "properties": {
           "city": {
@@ -642,6 +983,247 @@
           "cells"
         ],
         "title": "DiurnalResponse",
+        "type": "object"
+      },
+      "DriftReportSummary": {
+        "properties": {
+          "features": {
+            "items": {
+              "$ref": "#/components/schemas/FeatureDrift"
+            },
+            "title": "Features",
+            "type": "array"
+          },
+          "generated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generated At"
+          },
+          "status": {
+            "default": "unknown",
+            "enum": [
+              "ok",
+              "warn",
+              "drift",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "window_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Window Days"
+          }
+        },
+        "title": "DriftReportSummary",
+        "type": "object"
+      },
+      "DriftResponse": {
+        "properties": {
+          "features": {
+            "items": {
+              "$ref": "#/components/schemas/FeatureDrift"
+            },
+            "title": "Features",
+            "type": "array"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "has_live_report": {
+            "default": false,
+            "title": "Has Live Report",
+            "type": "boolean"
+          },
+          "live_report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DriftReportSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_psi": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Psi"
+          },
+          "production_models": {
+            "items": {
+              "$ref": "#/components/schemas/ModelDriftEntry"
+            },
+            "title": "Production Models",
+            "type": "array"
+          },
+          "status": {
+            "default": "unknown",
+            "enum": [
+              "ok",
+              "warn",
+              "drift",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generated_at"
+        ],
+        "title": "DriftResponse",
+        "type": "object"
+      },
+      "ErrorDetail": {
+        "description": "Canonical error object returned for every 4xx/5xx API failure.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ValidationFieldError"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fields"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "request_id"
+        ],
+        "title": "ErrorDetail",
+        "type": "object"
+      },
+      "ErrorEnvelope": {
+        "description": "Canonical error envelope: ``{\"error\": {\"code\", \"message\", \"request_id\"}}``.",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "title": "ErrorEnvelope",
+        "type": "object"
+      },
+      "FeatureDrift": {
+        "properties": {
+          "feature": {
+            "title": "Feature",
+            "type": "string"
+          },
+          "ks_pvalue": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ks Pvalue"
+          },
+          "ks_stat": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ks Stat"
+          },
+          "psi": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Psi"
+          },
+          "source": {
+            "default": "production_registry",
+            "enum": [
+              "live_report",
+              "production_registry"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "default": "unknown",
+            "enum": [
+              "ok",
+              "warn",
+              "drift",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "wasserstein": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wasserstein"
+          }
+        },
+        "required": [
+          "feature"
+        ],
+        "title": "FeatureDrift",
         "type": "object"
       },
       "GeoResult": {
@@ -704,19 +1286,6 @@
           "results"
         ],
         "title": "GeoSearchResponse",
-        "type": "object"
-      },
-      "HTTPValidationError": {
-        "properties": {
-          "detail": {
-            "items": {
-              "$ref": "#/components/schemas/ValidationError"
-            },
-            "title": "Detail",
-            "type": "array"
-          }
-        },
-        "title": "HTTPValidationError",
         "type": "object"
       },
       "HealthResponse": {
@@ -783,6 +1352,145 @@
           "points"
         ],
         "title": "HistoryResponse",
+        "type": "object"
+      },
+      "HorizonVerification": {
+        "properties": {
+          "bias": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bias"
+          },
+          "horizon_hours": {
+            "title": "Horizon Hours",
+            "type": "integer"
+          },
+          "interval_coverage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval Coverage"
+          },
+          "interval_level": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval Level"
+          },
+          "interval_n": {
+            "default": 0,
+            "title": "Interval N",
+            "type": "integer"
+          },
+          "latest_target_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Target At"
+          },
+          "mae": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mae"
+          },
+          "mean_interval_width": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Interval Width"
+          },
+          "n_samples": {
+            "default": 0,
+            "title": "N Samples",
+            "type": "integer"
+          },
+          "persistence_mae": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Persistence Mae"
+          },
+          "rain_brier": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rain Brier"
+          },
+          "rain_n": {
+            "default": 0,
+            "title": "Rain N",
+            "type": "integer"
+          },
+          "rmse": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rmse"
+          },
+          "skill_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skill Score"
+          }
+        },
+        "required": [
+          "horizon_hours"
+        ],
+        "title": "HorizonVerification",
         "type": "object"
       },
       "LatestPredictionsResponse": {
@@ -878,8 +1586,237 @@
         "title": "MetricsPair",
         "type": "object"
       },
+      "MetricsResponse": {
+        "properties": {
+          "cache": {
+            "$ref": "#/components/schemas/CacheMetrics"
+          },
+          "database": {
+            "$ref": "#/components/schemas/DatabaseStatus"
+          },
+          "requests": {
+            "$ref": "#/components/schemas/RequestTotals"
+          },
+          "routes": {
+            "items": {
+              "$ref": "#/components/schemas/RouteMetric"
+            },
+            "title": "Routes",
+            "type": "array"
+          },
+          "slo": {
+            "$ref": "#/components/schemas/SloStatus"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          },
+          "upstreams": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/UpstreamCircuitStatus"
+            },
+            "title": "Upstreams",
+            "type": "object"
+          },
+          "uptime_seconds": {
+            "title": "Uptime Seconds",
+            "type": "number"
+          }
+        },
+        "required": [
+          "started_at",
+          "uptime_seconds",
+          "requests",
+          "routes",
+          "slo",
+          "database",
+          "cache"
+        ],
+        "title": "MetricsResponse",
+        "type": "object"
+      },
+      "ModelCalibration": {
+        "additionalProperties": true,
+        "description": "Out-of-sample conformal interval or probability calibration diagnostics.",
+        "properties": {
+          "avg_width": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Width"
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage"
+          },
+          "ece": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ece"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level"
+          },
+          "mean_width": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Width"
+          },
+          "method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method"
+          },
+          "reliability_bins": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reliability Bins"
+          }
+        },
+        "title": "ModelCalibration",
+        "type": "object"
+      },
+      "ModelDataSnapshot": {
+        "additionalProperties": true,
+        "description": "Training frame snapshot metadata.",
+        "properties": {
+          "cities": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cities"
+          },
+          "city_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "City Count"
+          },
+          "feature_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Feature Count"
+          },
+          "features": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Features"
+          },
+          "from_ts": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Ts"
+          },
+          "rows": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rows"
+          },
+          "to_ts": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Ts"
+          }
+        },
+        "title": "ModelDataSnapshot",
+        "type": "object"
+      },
       "ModelDiagnostics": {
-        "description": "Temporal-test-split slice diagnostics + train→test drift PSI (Batch 4).\n\nAdditive: ``model_registry`` documents written before Batch 4 have no\n``diagnostics`` key, and the mapping keeps them ``None`` rather than\ninventing empty slices.",
+        "description": "Temporal-test-split slice diagnostics + train->test drift PSI (Batch 4).\n\nAdditive: ``model_registry`` documents written before Batch 4 have no\n``diagnostics`` key, and the mapping keeps them ``None`` rather than\ninventing empty slices.",
         "properties": {
           "by_city": {
             "items": {
@@ -920,8 +1857,91 @@
         "title": "ModelDiagnostics",
         "type": "object"
       },
+      "ModelDriftEntry": {
+        "properties": {
+          "drift_psi": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Drift Psi",
+            "type": "object"
+          },
+          "drift_psi_max": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drift Psi Max"
+          },
+          "horizon_hours": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Horizon Hours"
+          },
+          "model_name": {
+            "title": "Model Name",
+            "type": "string"
+          },
+          "status": {
+            "default": "unknown",
+            "enum": [
+              "ok",
+              "warn",
+              "drift",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "model_name"
+        ],
+        "title": "ModelDriftEntry",
+        "type": "object"
+      },
       "ModelInfo": {
         "example": {
+          "artifact_format": "joblib-v1",
           "commit": "GITHUB_SHA or \"unknown\"",
           "created_at": "2026-09-23T02:00:00Z",
           "horizon_hours": 1,
@@ -932,9 +1952,11 @@
           },
           "metrics": {
             "mae": 1.12,
+            "n_test": 11680,
             "r2": 0.91,
             "rmse": 1.44
           },
+          "model_type": "HistGradientBoostingRegressor",
           "name": "temp_prediction_1h_GradientBoostedTrees",
           "split": {
             "kind": "temporal",
@@ -947,6 +1969,27 @@
           "version": "20260923_020000"
         },
         "properties": {
+          "artifact_format": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Format"
+          },
+          "calibration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelCalibration"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "commit": {
             "anyOf": [
               {
@@ -970,6 +2013,16 @@
             ],
             "title": "Created At"
           },
+          "data_snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelDataSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "diagnostics": {
             "anyOf": [
               {
@@ -990,6 +2043,20 @@
               }
             ],
             "title": "Drift Psi Max"
+          },
+          "feature_importance": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Feature Importance"
           },
           "horizon_hours": {
             "anyOf": [
@@ -1014,6 +2081,16 @@
             ],
             "title": "Interval"
           },
+          "lineage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelLineage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "metrics": {
             "anyOf": [
               {
@@ -1024,9 +2101,42 @@
               }
             ]
           },
+          "model_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Type"
+          },
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "params": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Params"
+          },
+          "promotion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelPromotion"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "split": {
             "anyOf": [
@@ -1078,6 +2188,114 @@
           "name"
         ],
         "title": "ModelInfo",
+        "type": "object"
+      },
+      "ModelLineage": {
+        "additionalProperties": true,
+        "description": "Artifact integrity and reproducibility lineage metadata.",
+        "properties": {
+          "artifact_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Bytes"
+          },
+          "artifact_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Sha256"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "feature_schema_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Feature Schema Hash"
+          },
+          "git_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Sha"
+          },
+          "runtime": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runtime"
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed"
+          },
+          "train_window_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Train Window Days"
+          },
+          "training_duration_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Training Duration Seconds"
+          }
+        },
+        "title": "ModelLineage",
         "type": "object"
       },
       "ModelMetrics": {
@@ -1147,6 +2365,17 @@
               }
             ],
             "title": "Mae"
+          },
+          "n_test": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N Test"
           },
           "persistence_brier": {
             "anyOf": [
@@ -1227,6 +2456,70 @@
           }
         },
         "title": "ModelMetrics",
+        "type": "object"
+      },
+      "ModelPromotion": {
+        "description": "Promotion/supersession audit metadata written by ``scripts/promote_model.py``.",
+        "properties": {
+          "promoted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promoted At"
+          },
+          "promoted_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promoted By"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "superseded_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Superseded At"
+          },
+          "superseded_via": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Superseded Via"
+          }
+        },
+        "title": "ModelPromotion",
         "type": "object"
       },
       "ModelsResponse": {
@@ -1424,6 +2717,279 @@
         "title": "Prediction",
         "type": "object"
       },
+      "RainBenchmarkMetrics": {
+        "description": "Probabilistic & binary rain verification metrics over aligned valid times.",
+        "properties": {
+          "auc_roc": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auc Roc"
+          },
+          "brier_skill": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Brier Skill"
+          },
+          "climatology_brier": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Climatology Brier"
+          },
+          "false_alarm_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "False Alarm Rate"
+          },
+          "hit_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hit Rate"
+          },
+          "mean_predicted_prob": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Predicted Prob"
+          },
+          "model_brier": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Brier"
+          },
+          "n_samples": {
+            "default": 0,
+            "title": "N Samples",
+            "type": "integer"
+          },
+          "persistence_brier": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Persistence Brier"
+          },
+          "prevalence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prevalence"
+          },
+          "rain_events": {
+            "default": 0,
+            "title": "Rain Events",
+            "type": "integer"
+          },
+          "recall": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recall"
+          }
+        },
+        "title": "RainBenchmarkMetrics",
+        "type": "object"
+      },
+      "ReadyResponse": {
+        "description": "Operational readiness probe payload (200 ok / 503 unavailable).",
+        "properties": {
+          "database": {
+            "title": "Database",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "database"
+        ],
+        "title": "ReadyResponse",
+        "type": "object"
+      },
+      "RequestTotals": {
+        "properties": {
+          "by_status_class": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Status Class",
+            "type": "object"
+          },
+          "cache_hit_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Hit Rate"
+          },
+          "cache_hits": {
+            "title": "Cache Hits",
+            "type": "integer"
+          },
+          "cache_misses": {
+            "title": "Cache Misses",
+            "type": "integer"
+          },
+          "errors_5xx": {
+            "title": "Errors 5Xx",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "errors_5xx",
+          "cache_hits",
+          "cache_misses"
+        ],
+        "title": "RequestTotals",
+        "type": "object"
+      },
+      "RouteMetric": {
+        "properties": {
+          "cache_hit_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Hit Rate"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "error_count": {
+            "title": "Error Count",
+            "type": "integer"
+          },
+          "max_ms": {
+            "title": "Max Ms",
+            "type": "number"
+          },
+          "method": {
+            "title": "Method",
+            "type": "string"
+          },
+          "p50_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P50 Ms"
+          },
+          "p95_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P95 Ms"
+          },
+          "p99_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P99 Ms"
+          },
+          "route": {
+            "title": "Route",
+            "type": "string"
+          }
+        },
+        "required": [
+          "method",
+          "route",
+          "count",
+          "error_count",
+          "max_ms"
+        ],
+        "title": "RouteMetric",
+        "type": "object"
+      },
       "SeriesPoint": {
         "properties": {
           "aemet": {
@@ -1448,6 +3014,17 @@
             ],
             "title": "Model"
           },
+          "model_rain_prob": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Rain Prob"
+          },
           "observed": {
             "anyOf": [
               {
@@ -1458,6 +3035,28 @@
               }
             ],
             "title": "Observed"
+          },
+          "observed_rain_mm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed Rain Mm"
+          },
+          "observed_will_rain": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed Will Rain"
           },
           "residual_aemet": {
             "anyOf": [
@@ -1517,6 +3116,241 @@
           "cities"
         ],
         "title": "SeriesResponse",
+        "type": "object"
+      },
+      "ShadowComparison": {
+        "properties": {
+          "horizon_hours": {
+            "title": "Horizon Hours",
+            "type": "integer"
+          },
+          "last_source_timestamp": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Source Timestamp"
+          },
+          "n_samples": {
+            "default": 0,
+            "title": "N Samples",
+            "type": "integer"
+          },
+          "production_model_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Production Model Name"
+          },
+          "production_model_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Production Model Version"
+          },
+          "rain_disagreement_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rain Disagreement Rate"
+          },
+          "rain_prob_delta_mean": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rain Prob Delta Mean"
+          },
+          "shadow_model_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shadow Model Name"
+          },
+          "shadow_model_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shadow Model Version"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          },
+          "temp_abs_delta_max": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temp Abs Delta Max"
+          },
+          "temp_abs_delta_mean": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temp Abs Delta Mean"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "target",
+          "horizon_hours"
+        ],
+        "title": "ShadowComparison",
+        "type": "object"
+      },
+      "ShadowResponse": {
+        "properties": {
+          "comparisons": {
+            "items": {
+              "$ref": "#/components/schemas/ShadowComparison"
+            },
+            "title": "Comparisons",
+            "type": "array"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/ShadowSummary"
+          }
+        },
+        "required": [
+          "generated_at",
+          "count",
+          "summary"
+        ],
+        "title": "ShadowResponse",
+        "type": "object"
+      },
+      "ShadowSummary": {
+        "properties": {
+          "max_temp_abs_delta": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Temp Abs Delta"
+          },
+          "mean_rain_disagreement_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Rain Disagreement Rate"
+          },
+          "mean_rain_prob_delta": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Rain Prob Delta"
+          },
+          "mean_temp_abs_delta": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Temp Abs Delta"
+          },
+          "rain_pairs": {
+            "default": 0,
+            "title": "Rain Pairs",
+            "type": "integer"
+          },
+          "temperature_pairs": {
+            "default": 0,
+            "title": "Temperature Pairs",
+            "type": "integer"
+          },
+          "total_pairs": {
+            "default": 0,
+            "title": "Total Pairs",
+            "type": "integer"
+          },
+          "total_samples": {
+            "default": 0,
+            "title": "Total Samples",
+            "type": "integer"
+          }
+        },
+        "title": "ShadowSummary",
         "type": "object"
       },
       "SliceMetric": {
@@ -1582,6 +3416,269 @@
         "title": "SliceMetric",
         "type": "object"
       },
+      "SloStatus": {
+        "properties": {
+          "latency_p95_ms_target": {
+            "title": "Latency P95 Ms Target",
+            "type": "integer"
+          },
+          "met": {
+            "title": "Met",
+            "type": "boolean"
+          },
+          "p95_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P95 Ms"
+          }
+        },
+        "required": [
+          "latency_p95_ms_target",
+          "met"
+        ],
+        "title": "SloStatus",
+        "type": "object"
+      },
+      "SpainLiveFeature": {
+        "properties": {
+          "geometry": {
+            "$ref": "#/components/schemas/StationPoint"
+          },
+          "properties": {
+            "$ref": "#/components/schemas/SpainLiveProperties"
+          },
+          "type": {
+            "const": "Feature",
+            "default": "Feature",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "geometry",
+          "properties"
+        ],
+        "title": "SpainLiveFeature",
+        "type": "object"
+      },
+      "SpainLiveFeatureCollection": {
+        "description": "``GET /api/v1/map/spain-live``: zero-storage 120-city Spain GeoJSON mesh.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "degraded": {
+            "default": false,
+            "title": "Degraded",
+            "type": "boolean"
+          },
+          "features": {
+            "items": {
+              "$ref": "#/components/schemas/SpainLiveFeature"
+            },
+            "title": "Features",
+            "type": "array"
+          },
+          "fetched_at": {
+            "format": "date-time",
+            "title": "Fetched At",
+            "type": "string"
+          },
+          "source": {
+            "default": "open-meteo",
+            "enum": [
+              "open-meteo",
+              "stale-cache",
+              "persisted-stations",
+              "unavailable"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "type": {
+            "const": "FeatureCollection",
+            "default": "FeatureCollection",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "count",
+          "fetched_at",
+          "features"
+        ],
+        "title": "SpainLiveFeatureCollection",
+        "type": "object"
+      },
+      "SpainLiveProperties": {
+        "description": "Real-time weather properties for one station in the 120-city Spain mesh.",
+        "properties": {
+          "apparent_temperature": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Apparent Temperature"
+          },
+          "cloud_cover": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cloud Cover"
+          },
+          "community": {
+            "title": "Community",
+            "type": "string"
+          },
+          "elevation": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elevation"
+          },
+          "humidity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Humidity"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "title": "Observed At",
+            "type": "string"
+          },
+          "precipitation": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Precipitation"
+          },
+          "pressure": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pressure"
+          },
+          "province": {
+            "title": "Province",
+            "type": "string"
+          },
+          "rain": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rain"
+          },
+          "temperature": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temperature"
+          },
+          "weather_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weather Code"
+          },
+          "wind_direction": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wind Direction"
+          },
+          "wind_gusts": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wind Gusts"
+          },
+          "wind_speed": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wind Speed"
+          }
+        },
+        "required": [
+          "name",
+          "province",
+          "community",
+          "observed_at"
+        ],
+        "title": "SpainLiveProperties",
+        "type": "object"
+      },
       "StationCollection": {
         "properties": {
           "features": {
@@ -1636,9 +3733,16 @@
         },
         "properties": {
           "coordinates": {
-            "items": {
-              "type": "number"
-            },
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
             "title": "Coordinates",
             "type": "array"
           },
@@ -1672,6 +3776,17 @@
             "title": "City",
             "type": "string"
           },
+          "cloud_cover": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cloud Cover"
+          },
           "is_day": {
             "anyOf": [
               {
@@ -1682,6 +3797,28 @@
               }
             ],
             "title": "Is Day"
+          },
+          "model_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Name"
+          },
+          "model_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Version"
           },
           "observed_at": {
             "format": "date-time",
@@ -1699,6 +3836,72 @@
             ],
             "title": "Precipitation"
           },
+          "predicted_rain": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Predicted Rain"
+          },
+          "predicted_temperature": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Predicted Temperature"
+          },
+          "prediction_delta": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prediction Delta"
+          },
+          "prediction_horizon": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prediction Horizon"
+          },
+          "prediction_stale": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prediction Stale"
+          },
+          "pressure": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pressure"
+          },
           "relative_humidity": {
             "anyOf": [
               {
@@ -1709,6 +3912,28 @@
               }
             ],
             "title": "Relative Humidity"
+          },
+          "temp_lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temp Lower"
+          },
+          "temp_upper": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temp Upper"
           },
           "temperature": {
             "anyOf": [
@@ -1762,35 +3987,50 @@
         "title": "StationProperties",
         "type": "object"
       },
-      "ValidationError": {
+      "UpstreamCircuitStatus": {
         "properties": {
-          "ctx": {
-            "title": "Context",
-            "type": "object"
+          "consecutive_failures": {
+            "title": "Consecutive Failures",
+            "type": "integer"
           },
-          "input": {
-            "title": "Input"
+          "retry_after_seconds": {
+            "title": "Retry After Seconds",
+            "type": "number"
           },
+          "state": {
+            "enum": [
+              "closed",
+              "open",
+              "half_open"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "consecutive_failures",
+          "retry_after_seconds"
+        ],
+        "title": "UpstreamCircuitStatus",
+        "type": "object"
+      },
+      "ValidationFieldError": {
+        "description": "Reduced Pydantic validation detail (no submitted input or ctx echo).",
+        "properties": {
           "loc": {
             "items": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "integer"
-                }
-              ]
+              "type": "string"
             },
-            "title": "Location",
+            "title": "Loc",
             "type": "array"
           },
           "msg": {
-            "title": "Message",
+            "title": "Msg",
             "type": "string"
           },
           "type": {
-            "title": "Error Type",
+            "title": "Type",
             "type": "string"
           }
         },
@@ -1799,7 +4039,193 @@
           "msg",
           "type"
         ],
-        "title": "ValidationError",
+        "title": "ValidationFieldError",
+        "type": "object"
+      },
+      "VerificationMetrics": {
+        "properties": {
+          "bias": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bias"
+          },
+          "interval_coverage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval Coverage"
+          },
+          "interval_level": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval Level"
+          },
+          "interval_n": {
+            "default": 0,
+            "title": "Interval N",
+            "type": "integer"
+          },
+          "mae": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mae"
+          },
+          "mean_interval_width": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Interval Width"
+          },
+          "n_samples": {
+            "default": 0,
+            "title": "N Samples",
+            "type": "integer"
+          },
+          "persistence_mae": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Persistence Mae"
+          },
+          "rain_brier": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rain Brier"
+          },
+          "rain_n": {
+            "default": 0,
+            "title": "Rain N",
+            "type": "integer"
+          },
+          "rmse": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rmse"
+          },
+          "skill_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skill Score"
+          }
+        },
+        "title": "VerificationMetrics",
+        "type": "object"
+      },
+      "VerificationResponse": {
+        "properties": {
+          "by_city": {
+            "items": {
+              "$ref": "#/components/schemas/CityVerification"
+            },
+            "title": "By City",
+            "type": "array"
+          },
+          "by_horizon": {
+            "items": {
+              "$ref": "#/components/schemas/HorizonVerification"
+            },
+            "title": "By Horizon",
+            "type": "array"
+          },
+          "city": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "City"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "horizon_hours": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Horizon Hours"
+          },
+          "overall": {
+            "$ref": "#/components/schemas/VerificationMetrics"
+          },
+          "recent_trend": {
+            "items": {
+              "$ref": "#/components/schemas/DailyVerificationPoint"
+            },
+            "title": "Recent Trend",
+            "type": "array"
+          }
+        },
+        "required": [
+          "generated_at",
+          "days",
+          "overall"
+        ],
+        "title": "VerificationResponse",
         "type": "object"
       },
       "WeatherQuality": {
@@ -1880,10 +4306,42 @@
       },
       "WindSector": {
         "properties": {
+          "avg_speed": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Speed"
+          },
+          "bands": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WindSpeedBands"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "count": {
             "default": 0,
             "title": "Count",
             "type": "integer"
+          },
+          "max_speed": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Speed"
           },
           "mean_speed": {
             "anyOf": [
@@ -1906,11 +4364,43 @@
         ],
         "title": "WindSector",
         "type": "object"
+      },
+      "WindSpeedBands": {
+        "description": "Per-sector sample counts by km/h speed band (Beaufort-aligned).\n\n- ``calm``: ``< 5 km/h``\n- ``light``: ``5 <= speed < 15 km/h``\n- ``moderate``: ``15 <= speed < 30 km/h``\n- ``strong``: ``30 <= speed < 50 km/h``\n- ``gale``: ``>= 50 km/h``",
+        "properties": {
+          "calm": {
+            "default": 0,
+            "title": "Calm",
+            "type": "integer"
+          },
+          "gale": {
+            "default": 0,
+            "title": "Gale",
+            "type": "integer"
+          },
+          "light": {
+            "default": 0,
+            "title": "Light",
+            "type": "integer"
+          },
+          "moderate": {
+            "default": 0,
+            "title": "Moderate",
+            "type": "integer"
+          },
+          "strong": {
+            "default": 0,
+            "title": "Strong",
+            "type": "integer"
+          }
+        },
+        "title": "WindSpeedBands",
+        "type": "object"
       }
     }
   },
   "info": {
-    "description": "Observations, model predictions, and an AEMET benchmark.",
+    "description": "Observations, model predictions, MLOps telemetry, and an AEMET benchmark.",
     "title": "MLOps Weather API",
     "version": "2.0.0"
   },
@@ -1919,21 +4409,40 @@
     "/api/analytics/diurnal": {
       "get": {
         "deprecated": true,
-        "description": "All canonical cities x local hour 0..23 mean temperature.",
+        "description": "Active registry cities (optionally filtered) x local hour 0..23 mean temperature.",
         "operationId": "analytics_diurnal_api_analytics_diurnal_get",
         "parameters": [
           {
-            "description": "Lookback window in days (7-365)",
+            "description": "Lookback window in days (1-365)",
             "in": "query",
             "name": "days",
             "required": false,
             "schema": {
-              "default": 90,
-              "description": "Lookback window in days (7-365)",
+              "default": 14,
+              "description": "Lookback window in days (1-365)",
               "maximum": 365,
-              "minimum": 7,
+              "minimum": 1,
               "title": "Days",
               "type": "integer"
+            }
+          },
+          {
+            "description": "Optional comma-separated city names filtered against the active station registry",
+            "in": "query",
+            "name": "cities",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 2048,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional comma-separated city names filtered against the active station registry",
+              "title": "Cities"
             }
           }
         ],
@@ -1952,7 +4461,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -1968,7 +4477,7 @@
     "/api/analytics/wind-rose": {
       "get": {
         "deprecated": true,
-        "description": "16-sector wind rose, count and mean speed in km/h.",
+        "description": "16-sector wind rose: count, mean/max speed (km/h), and Beaufort speed bands.",
         "operationId": "analytics_wind_rose_api_analytics_wind_rose_get",
         "parameters": [
           {
@@ -1985,15 +4494,15 @@
             }
           },
           {
-            "description": "Lookback window in days (7-365)",
+            "description": "Lookback window in days (1-365)",
             "in": "query",
             "name": "days",
             "required": false,
             "schema": {
-              "default": 90,
-              "description": "Lookback window in days (7-365)",
+              "default": 14,
+              "description": "Lookback window in days (1-365)",
               "maximum": 365,
-              "minimum": 7,
+              "minimum": 1,
               "title": "Days",
               "type": "integer"
             }
@@ -2014,7 +4523,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -2045,6 +4554,20 @@
               "title": "Hours",
               "type": "integer"
             }
+          },
+          {
+            "description": "Forecast horizon to benchmark (hours, 1-24)",
+            "in": "query",
+            "name": "horizon",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "description": "Forecast horizon to benchmark (hours, 1-24)",
+              "maximum": 24,
+              "minimum": 1,
+              "title": "Horizon",
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -2062,7 +4585,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -2081,10 +4604,14 @@
         "operationId": "benchmark_for_city_api_benchmark__city__get",
         "parameters": [
           {
+            "description": "City name",
             "in": "path",
             "name": "city",
             "required": true,
             "schema": {
+              "description": "City name",
+              "maxLength": 100,
+              "minLength": 1,
               "title": "City",
               "type": "string"
             }
@@ -2100,6 +4627,20 @@
               "maximum": 168,
               "minimum": 1,
               "title": "Hours",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Forecast horizon to benchmark (hours, 1-24)",
+            "in": "query",
+            "name": "horizon",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "description": "Forecast horizon to benchmark (hours, 1-24)",
+              "maximum": 24,
+              "minimum": 1,
+              "title": "Horizon",
               "type": "integer"
             }
           }
@@ -2119,7 +4660,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -2185,7 +4726,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -2204,10 +4745,14 @@
         "operationId": "delete_city_api_cities__name__delete",
         "parameters": [
           {
+            "description": "City name",
             "in": "path",
             "name": "name",
             "required": true,
             "schema": {
+              "description": "City name",
+              "maxLength": 100,
+              "minLength": 1,
               "title": "Name",
               "type": "string"
             }
@@ -2220,6 +4765,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 16,
                   "type": "string"
                 },
                 {
@@ -2239,7 +4785,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -2265,6 +4811,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 100,
                   "type": "string"
                 },
                 {
@@ -2291,7 +4838,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -2336,10 +4883,22 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyResponse"
+                }
               }
             },
             "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyResponse"
+                }
+              }
+            },
+            "description": "MongoDB is not reachable"
           }
         },
         "summary": "Ready",
@@ -2351,16 +4910,17 @@
     "/api/map/aircraft": {
       "get": {
         "deprecated": true,
-        "description": "Live aircraft over the viewport, proxied from OpenSky Network.\n\nOpenSky's anonymous budget is **400 credits/day** with a state-vector\nresolution of **10 seconds**; a ``/states/all`` call spends several of those\ncredits. The bbox is rounded to one decimal and cached for\n``AIR_TRAFFIC_TTL_SECONDS`` (60 s) per process, so repeated polling of the\nsame view is free. A cache hit never touches the network.\n\nA viewport wider than 10° on either axis is rejected with 400\n(``bbox_too_large``) instead of paying for a continental query. Upstream\n429/5xx/timeout/invalid payloads become a machine-readable 503\n(``air_traffic_unavailable``); the handler never lets an OpenSky exception\nescape.",
+        "description": "Live aircraft over the viewport, proxied from OpenSky Network.",
         "operationId": "map_aircraft_api_map_aircraft_get",
         "parameters": [
           {
-            "description": "Viewport as minLon,minLat,maxLon,maxLat (at most 10° on each axis).",
+            "description": "Viewport as minLon,minLat,maxLon,maxLat (at most 10 deg on each axis).",
             "in": "query",
             "name": "bbox",
             "required": true,
             "schema": {
-              "description": "Viewport as minLon,minLat,maxLon,maxLat (at most 10° on each axis).",
+              "description": "Viewport as minLon,minLat,maxLon,maxLat (at most 10 deg on each axis).",
+              "maxLength": 128,
               "title": "Bbox",
               "type": "string"
             }
@@ -2384,11 +4944,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
             "description": "Validation Error"
+          },
+          "429": {
+            "description": "Caller rate limit exceeded"
           },
           "503": {
             "description": "OpenSky unavailable or the overlay is disabled"
@@ -2400,11 +4963,56 @@
         ]
       }
     },
+    "/api/map/spain-live": {
+      "get": {
+        "deprecated": true,
+        "description": "Zero-storage 120-city real-time Spain weather mesh via 1 batched Open-Meteo call.",
+        "operationId": "map_spain_live_api_map_spain_live_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpainLiveFeatureCollection"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "429": {
+            "description": "Caller rate limit exceeded"
+          },
+          "503": {
+            "description": "The Spain live weather mesh is disabled"
+          }
+        },
+        "summary": "Map Spain Live",
+        "tags": [
+          "map"
+        ]
+      }
+    },
     "/api/map/stations": {
       "get": {
         "deprecated": true,
-        "description": "Latest observation per city, joined against station coordinates.",
+        "description": "Latest observation per registered city joined against latest ML forecast.",
         "operationId": "map_stations_api_map_stations_get",
+        "parameters": [
+          {
+            "description": "Forecast horizon (hours) joined onto each station feature",
+            "in": "query",
+            "name": "horizon",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "description": "Forecast horizon (hours) joined onto each station feature",
+              "maximum": 24,
+              "minimum": 1,
+              "title": "Horizon",
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -2415,6 +5023,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Map Stations",
@@ -2426,16 +5044,57 @@
     "/api/metrics": {
       "get": {
         "deprecated": true,
-        "description": "Totals, per-route percentiles and the p95 SLO verdict for this process.\n\n``routes`` is keyed by ``(method, route template)`` — the template the app\ndeclares, never the served path — with an unmatched request (404 before\nrouting) in ``<unmatched>``. The method column is normalized to\nGET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS; any other token is ``<other>``, and\nthe table is capped at ``MAX_ROUTES`` entries in total, with everything past\nthe cap folded into one ``(<other>, <other>)`` row. Query strings, city\nnames, request ids and client-supplied method text are never recorded, so\nthe payload is safe to serve publicly. ``error_count`` counts 5xx only.\n\nPercentiles are **bucket upper bounds** (no interpolation): 5/10/25/50/100/\n250/500/1000/2500/5000/10000 ms, so a 30 ms request is reported as 50 ms and\nthe estimate is never below the true value. One above 10 000 ms reports the\nlargest duration seen on that route.\n\n``/metrics`` is counted like every other route; the request reading this\npayload is counted once its own response is complete, so it shows up from\nthe next call on. The response is ``Cache-Control: no-store``.\n\n``database.indexes`` is the one non-counter key: ``app.state.index_status``\n(see ``main._prepare_database``) as ``{\"ok\": bool|null, \"error\": str|null}``,\n``null`` while the background index task has not run. It is reported here and\nnot in ``/health/ready`` on purpose: a missing index slows reads down, it does\nnot make the instance unable to serve, and readiness failure would have Render\nrestart a working process.",
+        "description": "Totals, per-route percentiles, cache stats, upstreams, and the p95 SLO verdict.",
         "operationId": "metrics_api_metrics_get",
+        "parameters": [
+          {
+            "description": "Response format override (defaults to Accept header negotiation).",
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "json",
+                    "prometheus"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Response format override (defaults to Accept header negotiation).",
+              "title": "Format"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/MetricsResponse"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Metrics",
@@ -2447,7 +5106,7 @@
     "/api/models": {
       "get": {
         "deprecated": true,
-        "description": "Registry listing; ``?slim=1`` is the list view's payload.\n\n``slim`` drops the slice arrays (84 % of the full listing at 75 artefacts)\nand keeps ``drift_psi_max``, which is every fact the registry table draws.\nThe two shapes are cached under separate keys so a slim request can never\nserve a document that lost its slices to a caller that asked for them.",
+        "description": "Registry listing prioritized ``production -> staging -> superseded``.",
         "operationId": "list_models_api_models_get",
         "parameters": [
           {
@@ -2460,6 +5119,29 @@
               "description": "Omit the per-slice diagnostics block; keep its maximum drift PSI.",
               "title": "Slim",
               "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional lifecycle stage filter (production, staging, superseded).",
+            "in": "query",
+            "name": "stage",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "production",
+                    "staging",
+                    "superseded"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional lifecycle stage filter (production, staging, superseded).",
+              "title": "Stage"
             }
           }
         ],
@@ -2478,7 +5160,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -2486,6 +5168,167 @@
           }
         },
         "summary": "List Models",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/api/models/drift": {
+      "get": {
+        "deprecated": true,
+        "description": "Feature drift telemetry combining ``drift_reports`` and active production PSI.",
+        "operationId": "models_drift_api_models_drift_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriftResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Models Drift",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/api/models/shadow": {
+      "get": {
+        "deprecated": true,
+        "description": "Live Champion vs Challenger shadow A/B comparisons from ``model_shadow``.",
+        "operationId": "models_shadow_api_models_shadow_get",
+        "parameters": [
+          {
+            "description": "Maximum shadow comparison records (1-200)",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "description": "Maximum shadow comparison records (1-200)",
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShadowResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Models Shadow",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/api/models/verification": {
+      "get": {
+        "deprecated": true,
+        "description": "Closed-loop production forecast verification from ``prediction_errors``.",
+        "operationId": "models_verification_api_models_verification_get",
+        "parameters": [
+          {
+            "description": "Lookback window in days (1-365)",
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "description": "Lookback window in days (1-365)",
+              "maximum": 365,
+              "minimum": 1,
+              "title": "Days",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional forecast horizon filter (hours)",
+            "in": "query",
+            "name": "horizon",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 48,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional forecast horizon filter (hours)",
+              "title": "Horizon"
+            }
+          },
+          {
+            "description": "Optional station name filter",
+            "in": "query",
+            "name": "city",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional station name filter",
+              "title": "City"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerificationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Models Verification",
         "tags": [
           "models"
         ]
@@ -2532,7 +5375,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -2551,10 +5394,14 @@
         "operationId": "predictions_for_city_api_predictions__city__get",
         "parameters": [
           {
+            "description": "City name",
             "in": "path",
             "name": "city",
             "required": true,
             "schema": {
+              "description": "City name",
+              "maxLength": 100,
+              "minLength": 1,
               "title": "City",
               "type": "string"
             }
@@ -2613,7 +5460,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -2628,21 +5475,40 @@
     },
     "/api/v1/analytics/diurnal": {
       "get": {
-        "description": "All canonical cities x local hour 0..23 mean temperature.",
+        "description": "Active registry cities (optionally filtered) x local hour 0..23 mean temperature.",
         "operationId": "analytics_diurnal_api_v1_analytics_diurnal_get",
         "parameters": [
           {
-            "description": "Lookback window in days (7-365)",
+            "description": "Lookback window in days (1-365)",
             "in": "query",
             "name": "days",
             "required": false,
             "schema": {
-              "default": 90,
-              "description": "Lookback window in days (7-365)",
+              "default": 14,
+              "description": "Lookback window in days (1-365)",
               "maximum": 365,
-              "minimum": 7,
+              "minimum": 1,
               "title": "Days",
               "type": "integer"
+            }
+          },
+          {
+            "description": "Optional comma-separated city names filtered against the active station registry",
+            "in": "query",
+            "name": "cities",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 2048,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional comma-separated city names filtered against the active station registry",
+              "title": "Cities"
             }
           }
         ],
@@ -2661,7 +5527,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -2676,7 +5542,7 @@
     },
     "/api/v1/analytics/wind-rose": {
       "get": {
-        "description": "16-sector wind rose, count and mean speed in km/h.",
+        "description": "16-sector wind rose: count, mean/max speed (km/h), and Beaufort speed bands.",
         "operationId": "analytics_wind_rose_api_v1_analytics_wind_rose_get",
         "parameters": [
           {
@@ -2693,15 +5559,15 @@
             }
           },
           {
-            "description": "Lookback window in days (7-365)",
+            "description": "Lookback window in days (1-365)",
             "in": "query",
             "name": "days",
             "required": false,
             "schema": {
-              "default": 90,
-              "description": "Lookback window in days (7-365)",
+              "default": 14,
+              "description": "Lookback window in days (1-365)",
               "maximum": 365,
-              "minimum": 7,
+              "minimum": 1,
               "title": "Days",
               "type": "integer"
             }
@@ -2722,7 +5588,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -2752,6 +5618,20 @@
               "title": "Hours",
               "type": "integer"
             }
+          },
+          {
+            "description": "Forecast horizon to benchmark (hours, 1-24)",
+            "in": "query",
+            "name": "horizon",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "description": "Forecast horizon to benchmark (hours, 1-24)",
+              "maximum": 24,
+              "minimum": 1,
+              "title": "Horizon",
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -2769,7 +5649,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -2787,10 +5667,14 @@
         "operationId": "benchmark_for_city_api_v1_benchmark__city__get",
         "parameters": [
           {
+            "description": "City name",
             "in": "path",
             "name": "city",
             "required": true,
             "schema": {
+              "description": "City name",
+              "maxLength": 100,
+              "minLength": 1,
               "title": "City",
               "type": "string"
             }
@@ -2806,6 +5690,20 @@
               "maximum": 168,
               "minimum": 1,
               "title": "Hours",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Forecast horizon to benchmark (hours, 1-24)",
+            "in": "query",
+            "name": "horizon",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "description": "Forecast horizon to benchmark (hours, 1-24)",
+              "maximum": 24,
+              "minimum": 1,
+              "title": "Horizon",
               "type": "integer"
             }
           }
@@ -2825,7 +5723,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -2889,7 +5787,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -2907,10 +5805,14 @@
         "operationId": "delete_city_api_v1_cities__name__delete",
         "parameters": [
           {
+            "description": "City name",
             "in": "path",
             "name": "name",
             "required": true,
             "schema": {
+              "description": "City name",
+              "maxLength": 100,
+              "minLength": 1,
               "title": "Name",
               "type": "string"
             }
@@ -2923,6 +5825,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 16,
                   "type": "string"
                 },
                 {
@@ -2942,7 +5845,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -2967,6 +5870,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 100,
                   "type": "string"
                 },
                 {
@@ -2993,7 +5897,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -3036,10 +5940,22 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyResponse"
+                }
               }
             },
             "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyResponse"
+                }
+              }
+            },
+            "description": "MongoDB is not reachable"
           }
         },
         "summary": "Ready",
@@ -3050,16 +5966,17 @@
     },
     "/api/v1/map/aircraft": {
       "get": {
-        "description": "Live aircraft over the viewport, proxied from OpenSky Network.\n\nOpenSky's anonymous budget is **400 credits/day** with a state-vector\nresolution of **10 seconds**; a ``/states/all`` call spends several of those\ncredits. The bbox is rounded to one decimal and cached for\n``AIR_TRAFFIC_TTL_SECONDS`` (60 s) per process, so repeated polling of the\nsame view is free. A cache hit never touches the network.\n\nA viewport wider than 10° on either axis is rejected with 400\n(``bbox_too_large``) instead of paying for a continental query. Upstream\n429/5xx/timeout/invalid payloads become a machine-readable 503\n(``air_traffic_unavailable``); the handler never lets an OpenSky exception\nescape.",
+        "description": "Live aircraft over the viewport, proxied from OpenSky Network.",
         "operationId": "map_aircraft_api_v1_map_aircraft_get",
         "parameters": [
           {
-            "description": "Viewport as minLon,minLat,maxLon,maxLat (at most 10° on each axis).",
+            "description": "Viewport as minLon,minLat,maxLon,maxLat (at most 10 deg on each axis).",
             "in": "query",
             "name": "bbox",
             "required": true,
             "schema": {
-              "description": "Viewport as minLon,minLat,maxLon,maxLat (at most 10° on each axis).",
+              "description": "Viewport as minLon,minLat,maxLon,maxLat (at most 10 deg on each axis).",
+              "maxLength": 128,
               "title": "Bbox",
               "type": "string"
             }
@@ -3083,11 +6000,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
             "description": "Validation Error"
+          },
+          "429": {
+            "description": "Caller rate limit exceeded"
           },
           "503": {
             "description": "OpenSky unavailable or the overlay is disabled"
@@ -3099,10 +6019,54 @@
         ]
       }
     },
+    "/api/v1/map/spain-live": {
+      "get": {
+        "description": "Zero-storage 120-city real-time Spain weather mesh via 1 batched Open-Meteo call.",
+        "operationId": "map_spain_live_api_v1_map_spain_live_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpainLiveFeatureCollection"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "429": {
+            "description": "Caller rate limit exceeded"
+          },
+          "503": {
+            "description": "The Spain live weather mesh is disabled"
+          }
+        },
+        "summary": "Map Spain Live",
+        "tags": [
+          "map"
+        ]
+      }
+    },
     "/api/v1/map/stations": {
       "get": {
-        "description": "Latest observation per city, joined against station coordinates.",
+        "description": "Latest observation per registered city joined against latest ML forecast.",
         "operationId": "map_stations_api_v1_map_stations_get",
+        "parameters": [
+          {
+            "description": "Forecast horizon (hours) joined onto each station feature",
+            "in": "query",
+            "name": "horizon",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "description": "Forecast horizon (hours) joined onto each station feature",
+              "maximum": 24,
+              "minimum": 1,
+              "title": "Horizon",
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -3113,6 +6077,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Map Stations",
@@ -3123,16 +6097,57 @@
     },
     "/api/v1/metrics": {
       "get": {
-        "description": "Totals, per-route percentiles and the p95 SLO verdict for this process.\n\n``routes`` is keyed by ``(method, route template)`` — the template the app\ndeclares, never the served path — with an unmatched request (404 before\nrouting) in ``<unmatched>``. The method column is normalized to\nGET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS; any other token is ``<other>``, and\nthe table is capped at ``MAX_ROUTES`` entries in total, with everything past\nthe cap folded into one ``(<other>, <other>)`` row. Query strings, city\nnames, request ids and client-supplied method text are never recorded, so\nthe payload is safe to serve publicly. ``error_count`` counts 5xx only.\n\nPercentiles are **bucket upper bounds** (no interpolation): 5/10/25/50/100/\n250/500/1000/2500/5000/10000 ms, so a 30 ms request is reported as 50 ms and\nthe estimate is never below the true value. One above 10 000 ms reports the\nlargest duration seen on that route.\n\n``/metrics`` is counted like every other route; the request reading this\npayload is counted once its own response is complete, so it shows up from\nthe next call on. The response is ``Cache-Control: no-store``.\n\n``database.indexes`` is the one non-counter key: ``app.state.index_status``\n(see ``main._prepare_database``) as ``{\"ok\": bool|null, \"error\": str|null}``,\n``null`` while the background index task has not run. It is reported here and\nnot in ``/health/ready`` on purpose: a missing index slows reads down, it does\nnot make the instance unable to serve, and readiness failure would have Render\nrestart a working process.",
+        "description": "Totals, per-route percentiles, cache stats, upstreams, and the p95 SLO verdict.",
         "operationId": "metrics_api_v1_metrics_get",
+        "parameters": [
+          {
+            "description": "Response format override (defaults to Accept header negotiation).",
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "json",
+                    "prometheus"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Response format override (defaults to Accept header negotiation).",
+              "title": "Format"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/MetricsResponse"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Metrics",
@@ -3143,7 +6158,7 @@
     },
     "/api/v1/models": {
       "get": {
-        "description": "Registry listing; ``?slim=1`` is the list view's payload.\n\n``slim`` drops the slice arrays (84 % of the full listing at 75 artefacts)\nand keeps ``drift_psi_max``, which is every fact the registry table draws.\nThe two shapes are cached under separate keys so a slim request can never\nserve a document that lost its slices to a caller that asked for them.",
+        "description": "Registry listing prioritized ``production -> staging -> superseded``.",
         "operationId": "list_models_api_v1_models_get",
         "parameters": [
           {
@@ -3156,6 +6171,29 @@
               "description": "Omit the per-slice diagnostics block; keep its maximum drift PSI.",
               "title": "Slim",
               "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional lifecycle stage filter (production, staging, superseded).",
+            "in": "query",
+            "name": "stage",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "production",
+                    "staging",
+                    "superseded"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional lifecycle stage filter (production, staging, superseded).",
+              "title": "Stage"
             }
           }
         ],
@@ -3174,7 +6212,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -3182,6 +6220,164 @@
           }
         },
         "summary": "List Models",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/api/v1/models/drift": {
+      "get": {
+        "description": "Feature drift telemetry combining ``drift_reports`` and active production PSI.",
+        "operationId": "models_drift_api_v1_models_drift_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriftResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Models Drift",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/api/v1/models/shadow": {
+      "get": {
+        "description": "Live Champion vs Challenger shadow A/B comparisons from ``model_shadow``.",
+        "operationId": "models_shadow_api_v1_models_shadow_get",
+        "parameters": [
+          {
+            "description": "Maximum shadow comparison records (1-200)",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "description": "Maximum shadow comparison records (1-200)",
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShadowResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Models Shadow",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/api/v1/models/verification": {
+      "get": {
+        "description": "Closed-loop production forecast verification from ``prediction_errors``.",
+        "operationId": "models_verification_api_v1_models_verification_get",
+        "parameters": [
+          {
+            "description": "Lookback window in days (1-365)",
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "description": "Lookback window in days (1-365)",
+              "maximum": 365,
+              "minimum": 1,
+              "title": "Days",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional forecast horizon filter (hours)",
+            "in": "query",
+            "name": "horizon",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 48,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional forecast horizon filter (hours)",
+              "title": "Horizon"
+            }
+          },
+          {
+            "description": "Optional station name filter",
+            "in": "query",
+            "name": "city",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional station name filter",
+              "title": "City"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerificationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Models Verification",
         "tags": [
           "models"
         ]
@@ -3227,7 +6423,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -3245,10 +6441,14 @@
         "operationId": "predictions_for_city_api_v1_predictions__city__get",
         "parameters": [
           {
+            "description": "City name",
             "in": "path",
             "name": "city",
             "required": true,
             "schema": {
+              "description": "City name",
+              "maxLength": 100,
+              "minLength": 1,
               "title": "City",
               "type": "string"
             }
@@ -3307,7 +6507,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -3346,10 +6546,14 @@
         "operationId": "current_weather_for_city_api_v1_weather_current__city__get",
         "parameters": [
           {
+            "description": "City name",
             "in": "path",
             "name": "city",
             "required": true,
             "schema": {
+              "description": "City name",
+              "maxLength": 100,
+              "minLength": 1,
               "title": "City",
               "type": "string"
             }
@@ -3370,7 +6574,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -3388,10 +6592,14 @@
         "operationId": "weather_history_api_v1_weather_history__city__get",
         "parameters": [
           {
+            "description": "City name",
             "in": "path",
             "name": "city",
             "required": true,
             "schema": {
+              "description": "City name",
+              "maxLength": 100,
+              "minLength": 1,
               "title": "City",
               "type": "string"
             }
@@ -3440,7 +6648,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -3455,7 +6663,7 @@
     },
     "/api/v1/weather/quality": {
       "get": {
-        "description": "Per-city completeness/gap/null/age meter over ``weather_features``.\n\nCached with the shared helper so it gets an ETag and ``Cache-Control`` like\nevery other read route; the window is part of the cache key.",
+        "description": "Per-city completeness/gap/null/age meter over ``weather_features``.",
         "operationId": "weather_quality_api_v1_weather_quality_get",
         "parameters": [
           {
@@ -3488,7 +6696,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -3503,16 +6711,17 @@
     },
     "/api/v1/weather/series": {
       "get": {
-        "description": "One bulk query for up to 15 cities; one compact series per city.",
+        "description": "One bulk query for up to 60 cities; one compact series per city.",
         "operationId": "weather_series_api_v1_weather_series_get",
         "parameters": [
           {
-            "description": "Comma-separated city names (1-15)",
+            "description": "Comma-separated city names (1-60)",
             "in": "query",
             "name": "cities",
             "required": true,
             "schema": {
-              "description": "Comma-separated city names (1-15)",
+              "description": "Comma-separated city names (1-60)",
+              "maxLength": 2048,
               "title": "Cities",
               "type": "string"
             }
@@ -3539,6 +6748,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 256,
                   "type": "string"
                 },
                 {
@@ -3579,7 +6789,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -3620,10 +6830,14 @@
         "operationId": "current_weather_for_city_api_weather_current__city__get",
         "parameters": [
           {
+            "description": "City name",
             "in": "path",
             "name": "city",
             "required": true,
             "schema": {
+              "description": "City name",
+              "maxLength": 100,
+              "minLength": 1,
               "title": "City",
               "type": "string"
             }
@@ -3644,7 +6858,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -3663,10 +6877,14 @@
         "operationId": "weather_history_api_weather_history__city__get",
         "parameters": [
           {
+            "description": "City name",
             "in": "path",
             "name": "city",
             "required": true,
             "schema": {
+              "description": "City name",
+              "maxLength": 100,
+              "minLength": 1,
               "title": "City",
               "type": "string"
             }
@@ -3715,7 +6933,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -3731,7 +6949,7 @@
     "/api/weather/quality": {
       "get": {
         "deprecated": true,
-        "description": "Per-city completeness/gap/null/age meter over ``weather_features``.\n\nCached with the shared helper so it gets an ETag and ``Cache-Control`` like\nevery other read route; the window is part of the cache key.",
+        "description": "Per-city completeness/gap/null/age meter over ``weather_features``.",
         "operationId": "weather_quality_api_weather_quality_get",
         "parameters": [
           {
@@ -3764,7 +6982,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },
@@ -3780,16 +6998,17 @@
     "/api/weather/series": {
       "get": {
         "deprecated": true,
-        "description": "One bulk query for up to 15 cities; one compact series per city.",
+        "description": "One bulk query for up to 60 cities; one compact series per city.",
         "operationId": "weather_series_api_weather_series_get",
         "parameters": [
           {
-            "description": "Comma-separated city names (1-15)",
+            "description": "Comma-separated city names (1-60)",
             "in": "query",
             "name": "cities",
             "required": true,
             "schema": {
-              "description": "Comma-separated city names (1-15)",
+              "description": "Comma-separated city names (1-60)",
+              "maxLength": 2048,
               "title": "Cities",
               "type": "string"
             }
@@ -3816,6 +7035,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 256,
                   "type": "string"
                 },
                 {
@@ -3856,7 +7076,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             },

@@ -225,7 +225,9 @@ async def test_forecast_reports_api_error():
 async def test_forecast_gives_up_after_retries():
     def handler(request: httpx.Request) -> httpx.Response:
         if "municipio/horaria" in str(request.url):
-            return httpx.Response(200, json={"estado": 200, "datos": "https://x/datos"})
+            return httpx.Response(
+                200, json={"estado": 200, "datos": "https://opendata.aemet.es/datos/28079"}
+            )
         return httpx.Response(200, content=b"")
 
     service = AemetService(_settings(aemet_retries=2), transport=httpx.MockTransport(handler))
@@ -241,7 +243,9 @@ async def test_forecast_gives_up_after_retries():
 async def test_forecast_reports_empty_payload_as_error():
     def handler(request: httpx.Request) -> httpx.Response:
         if "municipio/horaria" in str(request.url):
-            return httpx.Response(200, json={"estado": 200, "datos": "https://x/datos"})
+            return httpx.Response(
+                200, json={"estado": 200, "datos": "https://opendata.aemet.es/datos/28079"}
+            )
         return httpx.Response(200, content=b"[]", headers={"content-type": "text/plain"})
 
     service = AemetService(_settings(), transport=httpx.MockTransport(handler))
@@ -252,3 +256,99 @@ async def test_forecast_reports_empty_payload_as_error():
 
     assert forecast.available is False
     assert "no hourly temperatures" in forecast.error
+
+
+def test_aemet_ine_codes_cover_all_54_spanish_stations_and_52_provinces():
+    assert len(AEMET_INE_CODES) == 54
+    assert all(len(code) == 5 and code.isdigit() for code in AEMET_INE_CODES.values())
+    # All 52 INE province prefixes 01..52 covered.
+    provinces = {code[:2] for code in AEMET_INE_CODES.values()}
+    assert provinces == {f"{num:02d}" for num in range(1, 53)}
+    # Verified critical official codes + legacy stations.
+    assert AEMET_INE_CODES["Las Palmas de Gran Canaria"] == "35016"
+    assert AEMET_INE_CODES["Huelva"] == "21041"
+    assert AEMET_INE_CODES["Ceuta"] == "51001"
+    assert AEMET_INE_CODES["Melilla"] == "52001"
+    assert AEMET_INE_CODES["Malaga"] == "29067"
+    assert AEMET_INE_CODES["El Ejido"] == "04079"
+    assert AEMET_INE_CODES["Paterna"] == "46190"
+
+
+async def test_aemet_step2_http_429_does_not_retry_or_overwrite_retry_after_cooldown():
+    """Regression (P1-3): datos HTTP 429 trips Retry-After cooldown once with zero retries."""
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if "municipio/horaria" in str(request.url):
+            return httpx.Response(
+                200,
+                json={"estado": 200, "datos": "https://opendata.aemet.es/datos/28079"},
+            )
+        return httpx.Response(429, headers={"Retry-After": "300"}, text="Too Many Requests")
+
+    service = AemetService(_settings(aemet_retries=3), transport=httpx.MockTransport(handler))
+    try:
+        forecast = await service.forecast("Madrid")
+        status = service.circuit_status()
+        fast_fail = await service.forecast("Barcelona")
+    finally:
+        await service.aclose()
+
+    assert forecast.available is False
+    assert "429" in (forecast.error or "")
+    # Exactly 1 metadata + 1 datos call; no retries through the tripped cooldown!
+    assert len(calls) == 2
+    assert status["state"] == "open"
+    assert status["retry_after_seconds"] > 250.0
+    assert fast_fail.available is False
+    assert "circuit open" in (fast_fail.error or "")
+    assert len(calls) == 2
+
+
+async def test_aemet_step1_estado_429_and_http_429_trip_cooldown_without_retries():
+    """Regression (P1-3): step-1 estado=429 and HTTP 429 trip cooldown immediately."""
+    estado_calls: list[str] = []
+
+    def estado_handler(request: httpx.Request) -> httpx.Response:
+        estado_calls.append(str(request.url))
+        return httpx.Response(200, json={"estado": 429, "descripcion": "Limite superado"})
+
+    service_estado = AemetService(
+        _settings(aemet_retries=3), transport=httpx.MockTransport(estado_handler)
+    )
+    try:
+        res_estado = await service_estado.forecast("Madrid")
+        status_estado = service_estado.circuit_status()
+        blocked_estado = await service_estado.forecast("Valencia")
+    finally:
+        await service_estado.aclose()
+
+    assert res_estado.available is False
+    assert "429" in (res_estado.error or "")
+    assert len(estado_calls) == 1
+    assert status_estado["state"] == "open"
+    assert status_estado["retry_after_seconds"] > 50.0
+    assert "circuit open" in (blocked_estado.error or "")
+    assert len(estado_calls) == 1
+
+    http_calls: list[str] = []
+
+    def http_429_handler(request: httpx.Request) -> httpx.Response:
+        http_calls.append(str(request.url))
+        return httpx.Response(429, headers={"Retry-After": "180"}, text="Too Many Requests")
+
+    service_http = AemetService(
+        _settings(aemet_retries=3), transport=httpx.MockTransport(http_429_handler)
+    )
+    try:
+        res_http = await service_http.forecast("Madrid")
+        status_http = service_http.circuit_status()
+    finally:
+        await service_http.aclose()
+
+    assert res_http.available is False
+    assert "429" in (res_http.error or "")
+    assert len(http_calls) == 1
+    assert status_http["state"] == "open"
+    assert status_http["retry_after_seconds"] > 150.0

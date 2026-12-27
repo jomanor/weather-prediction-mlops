@@ -6,7 +6,12 @@ from httpx import ASGITransport, AsyncClient
 from app.core.cities import DEFAULT_CITIES
 from app.core.config import Settings
 from app.main import create_app
-from app.repositories.city_repo import get_city_repo, registry_names, seed_default_cities
+from app.repositories.city_repo import (
+    CityRepository,
+    get_city_repo,
+    registry_names,
+    seed_default_cities,
+)
 from tests.conftest import CITY_WRITES_TOKEN
 
 #: Credentials the ``settings`` fixture accepts for a registry write.
@@ -531,3 +536,35 @@ async def test_registry_names_skips_documents_without_a_usable_name():
     names = await registry_names(_FakeDb(collection))
 
     assert names == ["Madrid", "Sevilla"]
+
+
+async def test_spanish_city_names_sort_diacritic_insensitively():
+    """P1-9: Ávila must sort after Alicante/Almería and before Badajoz, not after Zaragoza."""
+    docs = [
+        {"name": "Zaragoza", "country": "ES", "latitude": 41.65, "longitude": -0.89},
+        {"name": "Ávila", "country": "ES", "latitude": 40.66, "longitude": -4.68},
+        {"name": "Badajoz", "country": "ES", "latitude": 38.88, "longitude": -6.97},
+        {"name": "Almería", "country": "ES", "latitude": 36.84, "longitude": -2.46},
+        {"name": "Alicante", "country": "ES", "latitude": 38.35, "longitude": -0.48},
+        {"name": "Cádiz", "country": "ES", "latitude": 36.53, "longitude": -6.29},
+        {"name": "Cáceres", "country": "ES", "latitude": 39.48, "longitude": -6.37},
+        {"name": "Castellón de la Plana", "country": "ES", "latitude": 39.99, "longitude": -0.05},
+    ]
+    expected = [
+        "Alicante",
+        "Almería",
+        "Ávila",
+        "Badajoz",
+        "Cáceres",
+        "Cádiz",
+        "Castellón de la Plana",
+        "Zaragoza",
+    ]
+
+    from tests.fakes import FakeMongoCollection, FakeMongoDb
+
+    db = FakeMongoDb(cities=FakeMongoCollection(docs))
+
+    assert await registry_names(db) == expected
+    listed = await CityRepository(db).list()
+    assert [city.name for city in listed] == expected

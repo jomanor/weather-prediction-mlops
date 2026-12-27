@@ -1,17 +1,18 @@
-"""Weather endpoints: ``/api/weather/*``."""
+"""Weather endpoints: ``/api/v1/weather/*``."""
 
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 
 from app.core.cache import (
     CACHE_TTL_AGGREGATE_SECONDS,
     CACHE_TTL_LIVE_SECONDS,
     TTLCache,
-    cached_value,
+    cached_json,
     get_cache,
+    get_proxy_cache,
 )
-from app.core.http_cache import conditional_json
+from app.core.coerce import as_utc
 from app.repositories.weather_repo import WeatherRepository, get_weather_repo
 from app.routers.cities import MAX_NAME_LENGTH
 from app.schemas.quality import WeatherQuality
@@ -27,16 +28,19 @@ from app.schemas.weather import (
 
 router = APIRouter(prefix="/weather", tags=["weather"])
 
+CITY_PATH = Path(..., min_length=1, max_length=MAX_NAME_LENGTH, description="City name")
 HOURS_QUERY = Query(default=24, ge=1, le=168, description="Hours of data (max 168 = 1 week)")
 
-MAX_BULK_CITIES = 15
+MAX_BULK_CITIES = 60
 
 CITIES_QUERY = Query(
     ...,
-    description="Comma-separated city names (1-15)",
+    max_length=2048,
+    description="Comma-separated city names (1-60)",
 )
 FIELDS_QUERY = Query(
     default=None,
+    max_length=256,
     description="Comma-separated weather fields to project (defaults to all)",
 )
 STEP_HOURS_QUERY = Query(
@@ -49,7 +53,13 @@ DAYS_QUERY = Query(default=7, ge=1, le=30, description="Quality lookback window 
 
 
 def _parse_cities(raw: str) -> list[str]:
-    names = list(dict.fromkeys(part.strip() for part in raw.split(",") if part.strip()))
+    raw_parts = raw.split(",")
+    if len(raw_parts) > MAX_BULK_CITIES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"cities must contain between 1 and {MAX_BULK_CITIES} names",
+        )
+    names = list(dict.fromkeys(part.strip() for part in raw_parts if part.strip()))
     if not 1 <= len(names) <= MAX_BULK_CITIES:
         raise HTTPException(
             status_code=422,
@@ -68,7 +78,13 @@ def _parse_cities(raw: str) -> list[str]:
 def _parse_fields(raw: str | None) -> list[str] | None:
     if raw is None:
         return None
-    fields = [part.strip() for part in raw.split(",") if part.strip()]
+    raw_parts = raw.split(",")
+    if len(raw_parts) > MAX_BULK_CITIES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"fields must contain at most {MAX_BULK_CITIES} entries",
+        )
+    fields = [part.strip() for part in raw_parts if part.strip()]
     unknown = sorted(set(fields) - WEATHER_FIELDS)
     if unknown:
         raise HTTPException(
@@ -78,22 +94,12 @@ def _parse_fields(raw: str | None) -> list[str] | None:
     return fields or None
 
 
-def _as_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
-
-
-def _data_age_seconds(observed_at: datetime | None) -> int | None:
-    if observed_at is None:
-        return None
-    return max(0, int((datetime.now(timezone.utc) - _as_utc(observed_at)).total_seconds()))
-
-
-def _set_data_age(response: Response, observed_at: datetime | None) -> None:
-    age = _data_age_seconds(observed_at)
-    if age is not None:
-        response.headers["X-Data-Age-Seconds"] = str(age)
+def _data_age_headers(observed_at: datetime | None) -> dict[str, str]:
+    utc = as_utc(observed_at)
+    if utc is None:
+        return {}
+    age = max(0, int((datetime.now(timezone.utc) - utc).total_seconds()))
+    return {"X-Data-Age-Seconds": str(age)}
 
 
 @router.get("/current", response_model=CurrentWeatherList)
@@ -106,23 +112,25 @@ async def current_weather(
         stations = await repo.latest_per_city()
         return CurrentWeatherList(count=len(stations), stations=stations)
 
-    payload = await cached_value(request, cache, "weather:current", CACHE_TTL_LIVE_SECONDS, load)
-    result = conditional_json(
-        request, payload, max_age=CACHE_TTL_LIVE_SECONDS, stale_while_revalidate=True
+    return await cached_json(
+        request,
+        cache,
+        "weather:current",
+        CACHE_TTL_LIVE_SECONDS,
+        load,
+        stale_while_revalidate=True,
+        headers_fn=lambda payload: _data_age_headers(
+            max((station.observed_at for station in payload.stations), default=None)
+        ),
     )
-    _set_data_age(
-        result,
-        max((station.observed_at for station in payload.stations), default=None),
-    )
-    return result
 
 
 @router.get("/current/{city}", response_model=CurrentWeather)
 async def current_weather_for_city(
-    city: str,
     request: Request,
+    city: str = CITY_PATH,
     repo: WeatherRepository = Depends(get_weather_repo),
-    cache: TTLCache = Depends(get_cache),
+    cache: TTLCache = Depends(get_proxy_cache),
 ) -> Response:
     async def load() -> CurrentWeather:
         station = await repo.latest_for_city(city)
@@ -130,36 +138,48 @@ async def current_weather_for_city(
             raise HTTPException(status_code=404, detail=f"City '{city}' not found")
         return station
 
-    payload = await cached_value(
-        request, cache, f"weather:current:{city}", CACHE_TTL_LIVE_SECONDS, load
+    return await cached_json(
+        request,
+        cache,
+        f"weather:current:{city}",
+        CACHE_TTL_LIVE_SECONDS,
+        load,
+        stale_while_revalidate=True,
+        headers_fn=lambda payload: _data_age_headers(payload.observed_at),
     )
-    result = conditional_json(
-        request, payload, max_age=CACHE_TTL_LIVE_SECONDS, stale_while_revalidate=True
-    )
-    _set_data_age(result, payload.observed_at)
-    return result
 
 
 @router.get("/history/{city}", response_model=HistoryResponse)
 async def weather_history(
-    city: str,
     request: Request,
+    city: str = CITY_PATH,
     hours: int = HOURS_QUERY,
     limit: int = Query(default=200, ge=1, le=1000, description="Maximum number of records"),
     repo: WeatherRepository = Depends(get_weather_repo),
+    cache: TTLCache = Depends(get_proxy_cache),
 ) -> Response:
-    now = datetime.now(timezone.utc)
-    points = await repo.find_range(
-        city, now - timedelta(hours=hours), now, limit=limit, newest_first=True
+    async def load() -> HistoryResponse:
+        now = datetime.now(timezone.utc)
+        points = await repo.find_range(
+            city, now - timedelta(hours=hours), now, limit=limit, newest_first=True
+        )
+        if not points:
+            raise HTTPException(
+                status_code=404, detail=f"No historical data found for city '{city}'"
+            )
+        # Query newest-first so ``limit`` keeps the most recent window, then flip to
+        # chronological order: charts read left-to-right from oldest to newest.
+        return HistoryResponse(
+            city=city, hours=hours, count=len(points), points=list(reversed(points))
+        )
+
+    return await cached_json(
+        request,
+        cache,
+        f"weather:history:{city}:{hours}:{limit}",
+        CACHE_TTL_LIVE_SECONDS,
+        load,
     )
-    if not points:
-        raise HTTPException(status_code=404, detail=f"No historical data found for city '{city}'")
-    # Query newest-first so ``limit`` keeps the most recent window, then flip to
-    # chronological order: charts read left-to-right from oldest to newest.
-    payload = HistoryResponse(
-        city=city, hours=hours, count=len(points), points=list(reversed(points))
-    )
-    return conditional_json(request, payload)
 
 
 @router.get("/series", response_model=SeriesResponse)
@@ -170,9 +190,9 @@ async def weather_series(
     fields: str | None = FIELDS_QUERY,
     step_hours: int = STEP_HOURS_QUERY,
     repo: WeatherRepository = Depends(get_weather_repo),
-    cache: TTLCache = Depends(get_cache),
+    cache: TTLCache = Depends(get_proxy_cache),
 ) -> Response:
-    """One bulk query for up to 15 cities; one compact series per city."""
+    """One bulk query for up to 60 cities; one compact series per city."""
     names = _parse_cities(cities)
     selected = _parse_fields(fields)
     key = _series_key(names, hours, selected, step_hours)
@@ -188,20 +208,18 @@ async def weather_series(
             cities=[_city_series(name, points) for name in names],
         )
 
-    payload = await cached_value(request, cache, key, CACHE_TTL_LIVE_SECONDS, load)
-    return conditional_json(
-        request, payload, max_age=CACHE_TTL_LIVE_SECONDS, stale_while_revalidate=True
+    return await cached_json(
+        request,
+        cache,
+        key,
+        CACHE_TTL_LIVE_SECONDS,
+        load,
+        stale_while_revalidate=True,
     )
 
 
 def _series_key(names: list[str], hours: int, fields: list[str] | None, step_hours: int) -> str:
-    """Cache key covering every parameter that changes the ``/series`` payload.
-
-    ``names`` keeps the request order (it is the order of ``cities`` in the
-    response) and is already stripped/deduplicated by ``_parse_cities``. The
-    projected ``fields`` are sorted: the projection is a set, so a reordered
-    field list produces the same payload and must hit the same entry.
-    """
+    """Cache key covering every parameter that changes the ``/series`` payload."""
     return (
         f"weather:series:{','.join(names)}"
         f":{hours}:{','.join(sorted(fields)) if fields else 'all'}:{step_hours}"
@@ -225,21 +243,20 @@ async def weather_quality(
     repo: WeatherRepository = Depends(get_weather_repo),
     cache: TTLCache = Depends(get_cache),
 ) -> Response:
-    """Per-city completeness/gap/null/age meter over ``weather_features``.
-
-    Cached with the shared helper so it gets an ETag and ``Cache-Control`` like
-    every other read route; the window is part of the cache key.
-    """
-    now = datetime.now(timezone.utc)
+    """Per-city completeness/gap/null/age meter over ``weather_features``."""
 
     async def load() -> WeatherQuality:
+        now = datetime.now(timezone.utc)
         return WeatherQuality(
             generated_at=now,
             days=days,
             cities=await repo.quality_report(days, now),
         )
 
-    payload = await cached_value(
-        request, cache, f"weather:quality:{days}", CACHE_TTL_AGGREGATE_SECONDS, load
+    return await cached_json(
+        request,
+        cache,
+        f"weather:quality:{days}",
+        CACHE_TTL_AGGREGATE_SECONDS,
+        load,
     )
-    return conditional_json(request, payload, max_age=CACHE_TTL_AGGREGATE_SECONDS)

@@ -1,18 +1,19 @@
-"""Station registry (``/api/cities``) and geocoding proxy (``/api/geo/search``).
+"""Station registry (``/api/v1/cities``) and geocoding proxy (``/api/v1/geo/search``).
 
-The two registry writes are gated (see :func:`require_city_writes_token`): the
-registry is the source of truth for ingestion, so deleting a station silently
-stops its ingestion and degrades the quality meter. Reads stay public.
+The two registry writes are rate-limited and Bearer-gated (see
+:func:`require_city_writes_token`): the registry is the source of truth for
+ingestion, so deleting a station silently stops its ingestion and degrades the
+quality meter. Reads stay public.
 """
 
 import secrets
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 
-from app.core.cache import TTLCache, cached_value, get_cache
+from app.core.cache import TTLCache, cached_json, get_cache, get_proxy_cache
 from app.core.config import Settings
 from app.core.errors import APIError
-from app.core.http_cache import conditional_json
+from app.core.rate_limit import rate_limit_city_writes, rate_limit_geo_search
 from app.repositories.city_repo import AmbiguousCityError, CityRepository, get_city_repo
 from app.schemas.city import COUNTRY_PATTERN, City, GeoSearchResponse
 from app.services.geo import GeocodingError, GeocodingService, get_geo_service
@@ -70,9 +71,13 @@ async def list_cities(
     repo: CityRepository = Depends(get_city_repo),
     cache: TTLCache = Depends(get_cache),
 ) -> Response:
-    payload = await cached_value(request, cache, CITIES_CACHE_KEY, CITIES_TTL_SECONDS, repo.list)
-    return conditional_json(
-        request, payload, max_age=CITIES_TTL_SECONDS, stale_while_revalidate=True
+    return await cached_json(
+        request,
+        cache,
+        CITIES_CACHE_KEY,
+        CITIES_TTL_SECONDS,
+        repo.list,
+        stale_while_revalidate=True,
     )
 
 
@@ -80,7 +85,7 @@ async def list_cities(
     "/cities",
     response_model=City,
     status_code=201,
-    dependencies=[Depends(require_city_writes_token)],
+    dependencies=[Depends(rate_limit_city_writes), Depends(require_city_writes_token)],
 )
 async def create_city(
     city: City,
@@ -119,12 +124,14 @@ async def create_city(
 @router.delete(
     "/cities/{name}",
     status_code=204,
-    dependencies=[Depends(require_city_writes_token)],
+    dependencies=[Depends(rate_limit_city_writes), Depends(require_city_writes_token)],
 )
 async def delete_city(
-    name: str,
+    name: str = Path(..., min_length=1, max_length=MAX_NAME_LENGTH, description="City name"),
     country: str | None = Query(
-        default=None, description="ISO 3166-1 alpha-2 code; required when the name is shared"
+        default=None,
+        max_length=16,
+        description="ISO 3166-1 alpha-2 code; required when the name is shared",
     ),
     repo: CityRepository = Depends(get_city_repo),
     cache: TTLCache = Depends(get_cache),
@@ -146,12 +153,18 @@ async def delete_city(
     cache.delete(CITIES_CACHE_KEY)
 
 
-@router.get("/geo/search", response_model=GeoSearchResponse)
+@router.get(
+    "/geo/search",
+    response_model=GeoSearchResponse,
+    dependencies=[Depends(rate_limit_geo_search)],
+)
 async def geo_search(
     request: Request,
-    q: str | None = Query(default=None, description="Place name to geocode"),
+    q: str | None = Query(
+        default=None, max_length=MAX_NAME_LENGTH, description="Place name to geocode"
+    ),
     service: GeocodingService = Depends(get_geo_service),
-    cache: TTLCache = Depends(get_cache),
+    cache: TTLCache = Depends(get_proxy_cache),
 ) -> Response:
     query = q or ""
 
@@ -162,7 +175,11 @@ async def geo_search(
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         return GeoSearchResponse(results=results)
 
-    payload = await cached_value(
-        request, cache, f"geo:{query.strip().lower()}", GEO_TTL_SECONDS, load
+    return await cached_json(
+        request,
+        cache,
+        f"geo:{query.strip().lower()}",
+        GEO_TTL_SECONDS,
+        load,
+        stale_while_revalidate=True,
     )
-    return conditional_json(request, payload, max_age=GEO_TTL_SECONDS, stale_while_revalidate=True)

@@ -26,6 +26,7 @@ from app.schemas.analytics import (
     DiurnalResponse,
     WindRoseResponse,
     WindSector,
+    WindSpeedBands,
 )
 from tests.fakes import FakeMongoCollection, FakeMongoDb
 
@@ -73,8 +74,13 @@ class StubAnalyticsRepository:
         assert self.wind_rose_response is not None
         return self.wind_rose_response
 
-    async def diurnal(self, days: int, now: datetime) -> DiurnalResponse:
-        self.calls.append(("diurnal", days))
+    async def diurnal(
+        self, days: int, now: datetime, cities: list[str] | None = None
+    ) -> DiurnalResponse:
+        if cities is None:
+            self.calls.append(("diurnal", days))
+        else:
+            self.calls.append(("diurnal", days, tuple(cities)))
         await self._gate()
         assert self.diurnal_response is not None
         return self.diurnal_response
@@ -121,15 +127,36 @@ async def test_wind_rose_returns_16_sectors_and_null_speed(client, analytics_rep
         generated_at=NOW,
         sectors=[WindSector(sector=index) for index in range(16)],
     )
-    analytics_repo.wind_rose_response.sectors[0] = WindSector(sector=0, count=3, mean_speed=18.0)
+    analytics_repo.wind_rose_response.sectors[0] = WindSector(
+        sector=0,
+        count=3,
+        mean_speed=18.0,
+        avg_speed=18.0,
+        max_speed=24.0,
+        bands=WindSpeedBands(light=1, moderate=2),
+    )
 
     response = await client.get("/api/analytics/wind-rose", params={"city": "Madrid", "days": 90})
 
     assert response.status_code == 200
     body = response.json()
     assert len(body["sectors"]) == 16
-    assert body["sectors"][0] == {"sector": 0, "count": 3, "mean_speed": 18.0}
-    assert body["sectors"][1] == {"sector": 1, "count": 0, "mean_speed": None}
+    assert body["sectors"][0] == {
+        "sector": 0,
+        "count": 3,
+        "mean_speed": 18.0,
+        "avg_speed": 18.0,
+        "max_speed": 24.0,
+        "bands": {"calm": 0, "light": 1, "moderate": 2, "strong": 0, "gale": 0},
+    }
+    assert body["sectors"][1] == {
+        "sector": 1,
+        "count": 0,
+        "mean_speed": None,
+        "avg_speed": None,
+        "max_speed": None,
+        "bands": None,
+    }
 
 
 async def test_diurnal_returns_cells_and_null_city(client, analytics_repo):
@@ -162,6 +189,7 @@ async def test_diurnal_is_cached_with_etag_and_304(client, analytics_repo):
     assert first.status_code == 200
     assert first.json()["generated_at"].endswith("Z")
     assert "max-age=300" in first.headers["cache-control"]
+    assert "stale-while-revalidate=300" in first.headers["cache-control"]
 
     second = await client.get(
         "/api/analytics/diurnal",
@@ -222,26 +250,111 @@ async def test_analytics_bounds_concurrent_repo_computation(client, analytics_re
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("days", [6, 366])
+@pytest.mark.parametrize("days", [0, -1, 366])
 async def test_wind_rose_rejects_out_of_range_days(client, days):
     response = await client.get("/api/analytics/wind-rose", params={"city": "Madrid", "days": days})
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize("days", [1, 3, 7, 14, 30, 90, 365])
+async def test_wind_rose_accepts_short_and_long_windows(client, analytics_repo, days):
+    analytics_repo.wind_rose_response = WindRoseResponse(
+        city="Madrid", days=days, generated_at=NOW, sectors=[]
+    )
+    response = await client.get(
+        "/api/v1/analytics/wind-rose", params={"city": "Madrid", "days": days}
+    )
+    assert response.status_code == 200
+    assert analytics_repo.calls[-1] == ("wind_rose", "Madrid", days)
+
+
+async def test_wind_rose_defaults_to_14_days(client, analytics_repo):
+    analytics_repo.wind_rose_response = WindRoseResponse(
+        city="Madrid", days=14, generated_at=NOW, sectors=[]
+    )
+    response = await client.get("/api/v1/analytics/wind-rose", params={"city": "Madrid"})
+    assert response.status_code == 200
+    assert analytics_repo.calls[-1] == ("wind_rose", "Madrid", 14)
 
 
 async def test_wind_rose_requires_city(client):
     assert (await client.get("/api/analytics/wind-rose")).status_code == 422
 
 
-@pytest.mark.parametrize("days", [6, 366])
+@pytest.mark.parametrize("days", [0, -1, 366])
 async def test_diurnal_rejects_out_of_range_days(client, days):
     assert (await client.get("/api/analytics/diurnal", params={"days": days})).status_code == 422
 
 
-@pytest.mark.parametrize("days", [7, 365])
+@pytest.mark.parametrize("days", [1, 3, 7, 14, 30, 90, 365])
 async def test_diurnal_accepts_boundary_days(client, analytics_repo, days):
     analytics_repo.diurnal_response = DiurnalResponse(days=days, generated_at=NOW, cells=[])
     response = await client.get("/api/analytics/diurnal", params={"days": days})
     assert response.status_code == 200
+
+
+async def test_diurnal_defaults_to_14_days_and_supports_city_filter(client, analytics_repo):
+    analytics_repo.diurnal_response = DiurnalResponse(
+        days=14,
+        generated_at=NOW,
+        cells=[DiurnalCell(city="Madrid", hour=12, tmean=22.0, n=5)],
+    )
+    default_res = await client.get("/api/v1/analytics/diurnal")
+    assert default_res.status_code == 200
+    assert analytics_repo.calls[-1] == ("diurnal", 14)
+
+    # Order- and case-insensitive cache key normalization for filtered cities
+    first = await client.get(
+        "/api/v1/analytics/diurnal", params={"days": 7, "cities": "Madrid, Barcelona"}
+    )
+    assert first.status_code == 200
+    assert analytics_repo.calls[-1] == ("diurnal", 7, ("Madrid", "Barcelona"))
+
+    second = await client.get(
+        "/api/v1/analytics/diurnal",
+        params={"days": 7, "cities": "barcelona,MADRID"},
+        headers={"If-None-Match": first.headers["etag"]},
+    )
+    assert second.status_code == 304
+    assert len(analytics_repo.calls) == 2
+
+    # Whitespace/comma-only cities parameter falls back to unfiltered registry query
+    blank = await client.get("/api/v1/analytics/diurnal", params={"days": 3, "cities": " , "})
+    assert blank.status_code == 200
+    assert analytics_repo.calls[-1] == ("diurnal", 3)
+
+
+async def test_diurnal_rejects_overlong_or_excessive_cities_filter(client, analytics_repo):
+    analytics_repo.diurnal_response = DiurnalResponse(days=14, generated_at=NOW, cells=[])
+
+    overlong = await client.get("/api/v1/analytics/diurnal", params={"cities": "M" * 101})
+    assert overlong.status_code == 422
+
+    # All 54 persistent Spanish stations (and up to 60) fit in one filter call.
+    cities_54 = ",".join(f"City{i}" for i in range(54))
+    ok_54 = await client.get("/api/v1/analytics/diurnal", params={"cities": cities_54})
+    assert ok_54.status_code == 200
+
+    cities_60 = ",".join(f"City{i}" for i in range(60))
+    ok_60 = await client.get("/api/v1/analytics/diurnal", params={"cities": cities_60})
+    assert ok_60.status_code == 200
+
+    too_many = ",".join(f"City{i}" for i in range(61))
+    excessive = await client.get("/api/v1/analytics/diurnal", params={"cities": too_many})
+    assert excessive.status_code == 422
+
+    # Regression (P1-2): 5,000 duplicate Madrid entries (~35 KB) rejected by max_length=2048 -> 422.
+    huge_dups = ",".join(["Madrid"] * 5000)
+    assert (
+        await client.get("/api/v1/analytics/diurnal", params={"cities": huge_dups})
+    ).status_code == 422
+
+    # Short duplicates exceeding 60 raw comma-separated parts rejected BEFORE dedup -> 422.
+    short_dups_61 = ",".join(["A"] * 61)
+    assert len(short_dups_61) < 2048
+    assert (
+        await client.get("/api/v1/analytics/diurnal", params={"cities": short_dups_61})
+    ).status_code == 422
 
 
 # ---------------------------------------------------------------------------
@@ -266,8 +379,13 @@ def test_wind_sector_maps_and_handles_missing():
 class _Cursor:
     def __init__(self, documents: list[dict[str, Any]]) -> None:
         self._documents = documents
+        self.max_time_ms_value: int | None = None
 
     def sort(self, spec, direction=None):  # noqa: ANN001, ANN201 - duck-typed
+        return self
+
+    def max_time_ms(self, max_time_ms: int):
+        self.max_time_ms_value = max_time_ms
         return self
 
     def __aiter__(self):
@@ -297,9 +415,11 @@ def _matches(document: dict[str, Any], query: dict[str, Any]) -> bool:
 class _Collection:
     def __init__(self, documents: list[dict[str, Any]]) -> None:
         self.documents = documents
+        self.last_cursor: _Cursor | None = None
 
     def find(self, query, projection=None):  # noqa: ANN001, ANN201 - duck-typed
-        return _Cursor([doc for doc in self.documents if _matches(doc, query)])
+        self.last_cursor = _Cursor([doc for doc in self.documents if _matches(doc, query)])
+        return self.last_cursor
 
 
 class _Db:
@@ -323,17 +443,58 @@ async def test_repository_wind_rose_buckets_and_converts_ms_to_kmh():
         }
         for hour, direction in enumerate((0.0, 90.0, 180.0, 270.0, None))
     ]
-    repo = AnalyticsRepository(_Db(features))
+    db = _Db(features)
+    repo = AnalyticsRepository(db)
 
     result = await repo.wind_rose("Madrid", 90, NOW)
 
+    from app.db.mongo import DEFAULT_QUERY_MAX_TIME_MS
+
+    assert db["weather_features"].last_cursor is not None
+    assert db["weather_features"].last_cursor.max_time_ms_value == DEFAULT_QUERY_MAX_TIME_MS
+
     assert len(result.sectors) == 16
     assert result.sectors[0].count == 1 and result.sectors[0].mean_speed == 3.6
+    assert result.sectors[0].avg_speed == 3.6
+    assert result.sectors[0].max_speed == 3.6
+    assert result.sectors[0].bands == WindSpeedBands(calm=1)
     assert result.sectors[4].mean_speed == 3.6
     assert result.sectors[8].mean_speed == 3.6
     assert result.sectors[12].mean_speed == 3.6
     assert sum(sector.count for sector in result.sectors) == 4  # null direction skipped
     assert result.sectors[1].mean_speed is None
+    assert result.sectors[1].avg_speed is None
+    assert result.sectors[1].max_speed is None
+    assert result.sectors[1].bands == WindSpeedBands()
+
+
+async def test_repository_wind_rose_classifies_speed_bands_and_max_speed():
+    # Speeds in m/s that map to exact km/h band boundaries:
+    # 0.0 -> 0.0 (calm <5), 1.388 -> ~5.0 -> use clear values:
+    # 1.0 m/s = 3.6 km/h (calm), 2.5 m/s = 9.0 km/h (light),
+    # 5.0 m/s = 18.0 km/h (moderate), 10.0 m/s = 36.0 km/h (strong),
+    # 15.0 m/s = 54.0 km/h (gale), plus None (counted in count, excluded from bands/stats)
+    speeds_ms = (1.0, 2.5, 5.0, 10.0, 15.0, None)
+    features = [
+        {
+            "city": "Bilbao",
+            "timestamp": datetime(2026, 9, 25, hour, tzinfo=timezone.utc),
+            "wind_direction": 0.0,
+            "wind_speed": speed,
+        }
+        for hour, speed in enumerate(speeds_ms)
+    ]
+    repo = AnalyticsRepository(_Db(features))
+
+    result = await repo.wind_rose("Bilbao", 1, NOW)
+    north = result.sectors[0]
+
+    assert north.count == 6
+    expected_mean = (3.6 + 9.0 + 18.0 + 36.0 + 54.0) / 5
+    assert north.mean_speed == pytest.approx(expected_mean)
+    assert north.avg_speed == pytest.approx(expected_mean)
+    assert north.max_speed == pytest.approx(54.0)
+    assert north.bands == WindSpeedBands(calm=1, light=1, moderate=1, strong=1, gale=1)
 
 
 # ---------------------------------------------------------------------------
@@ -394,3 +555,33 @@ async def test_station_deleted_from_the_registry_stops_being_reported():
 
     after = await AnalyticsRepository(db).diurnal(1, NOW)
     assert {cell.city for cell in after.cells} == {"Madrid"}
+
+
+async def test_diurnal_filters_requested_cities_against_active_registry():
+    features = FakeMongoCollection(
+        [
+            _hourly("Madrid", 12, 25.0),
+            _hourly("Barcelona", 12, 22.0),
+            _hourly("Valencia", 12, 27.0),
+            _hourly("Pasadena", 12, 30.0),  # unregistered / deleted
+        ]
+    )
+    registry = _registry("Barcelona", "Madrid", "Valencia")
+    db = FakeMongoDb(weather_features=features, cities=registry)
+    repo = AnalyticsRepository(db)
+
+    filtered = await repo.diurnal(7, NOW, cities=["valencia", "MADRID", "Pasadena"])
+    assert sorted({cell.city for cell in filtered.cells}) == ["Madrid", "Valencia"]
+    assert len(filtered.cells) == 2 * 24
+    assert features.aggregate_calls[-1]["pipeline"][0]["$match"]["city"]["$in"] == [
+        "Madrid",
+        "Valencia",
+    ]
+    noon = {cell.city: cell.tmean for cell in filtered.cells if cell.hour == 12}
+    assert noon == {"Madrid": 25.0, "Valencia": 27.0}
+
+    # Unknown-only filter short-circuits cleanly with zero Mongo aggregation
+    calls_before = len(features.aggregate_calls)
+    empty = await repo.diurnal(7, NOW, cities=["Atlantis"])
+    assert empty.cells == []
+    assert len(features.aggregate_calls) == calls_before

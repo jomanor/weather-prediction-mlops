@@ -23,13 +23,49 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.core.coerce import to_float, to_int
 from app.core.units import MS_TO_KMH
-from app.db.mongo import get_db
+from app.db.mongo import DEFAULT_QUERY_MAX_TIME_MS, get_db
 from app.repositories.city_repo import registry_names
-from app.schemas.analytics import DiurnalCell, DiurnalResponse, WindRoseResponse, WindSector
+from app.schemas.analytics import (
+    DiurnalCell,
+    DiurnalResponse,
+    WindRoseResponse,
+    WindSector,
+    WindSpeedBands,
+)
 
 #: 16 compass sectors, clockwise from North.
 WIND_SECTORS = 16
 WIND_SECTOR_DEGREES = 360.0 / WIND_SECTORS  # 22.5°
+
+#: Speed band upper thresholds in km/h (Beaufort-aligned):
+#: calm < 5, light [5, 15), moderate [15, 30), strong [30, 50), gale >= 50.
+WIND_BAND_CALM_MAX_KMH = 5.0
+WIND_BAND_LIGHT_MAX_KMH = 15.0
+WIND_BAND_MODERATE_MAX_KMH = 30.0
+WIND_BAND_STRONG_MAX_KMH = 50.0
+
+
+def _speed_bands(speeds_kmh: Iterable[float]) -> WindSpeedBands:
+    """Bucket km/h speeds into Beaufort-aligned counts for one compass sector."""
+    calm = light = moderate = strong = gale = 0
+    for speed in speeds_kmh:
+        if speed < WIND_BAND_CALM_MAX_KMH:
+            calm += 1
+        elif speed < WIND_BAND_LIGHT_MAX_KMH:
+            light += 1
+        elif speed < WIND_BAND_MODERATE_MAX_KMH:
+            moderate += 1
+        elif speed < WIND_BAND_STRONG_MAX_KMH:
+            strong += 1
+        else:
+            gale += 1
+    return WindSpeedBands(
+        calm=calm,
+        light=light,
+        moderate=moderate,
+        strong=strong,
+        gale=gale,
+    )
 
 
 def _mean(values: Iterable[float]) -> float | None:
@@ -80,7 +116,11 @@ class AnalyticsRepository:
         projection: dict[str, int] = {"city": 1, "timestamp": 1}
         for field in fields:
             projection[field] = 1
-        cursor = self._features.find(query, projection).sort([("city", 1), ("timestamp", 1)])
+        cursor = (
+            self._features.find(query, projection)
+            .sort([("city", 1), ("timestamp", 1)])
+            .max_time_ms(DEFAULT_QUERY_MAX_TIME_MS)
+        )
         return [doc async for doc in cursor]
 
     async def wind_rose(self, city: str, days: int, now: datetime) -> WindRoseResponse:
@@ -100,14 +140,29 @@ class AnalyticsRepository:
             if speed is not None:
                 speeds[sector].append(speed * MS_TO_KMH)
 
-        sectors = [
-            WindSector(sector=index, count=counts[index], mean_speed=_mean(speeds[index]))
-            for index in range(WIND_SECTORS)
-        ]
+        sectors: list[WindSector] = []
+        for index in range(WIND_SECTORS):
+            sector_speeds = speeds[index]
+            mean = _mean(sector_speeds)
+            sectors.append(
+                WindSector(
+                    sector=index,
+                    count=counts[index],
+                    mean_speed=mean,
+                    avg_speed=mean,
+                    max_speed=max(sector_speeds) if sector_speeds else None,
+                    bands=_speed_bands(sector_speeds),
+                )
+            )
         return WindRoseResponse(city=city, days=days, generated_at=now, sectors=sectors)
 
-    async def diurnal(self, days: int, now: datetime) -> DiurnalResponse:
-        """Every registry station x local hour 0..23, mean temperature per cell.
+    async def diurnal(
+        self,
+        days: int,
+        now: datetime,
+        cities: list[str] | None = None,
+    ) -> DiurnalResponse:
+        """Registry stations (optionally filtered) x local hour 0..23, mean temp per cell.
 
         One aggregation, not one cursor per city: the 90-day window holds ~30k
         feature rows, and pulling them into the API process measured 2.6-3.4 s
@@ -116,12 +171,21 @@ class AnalyticsRepository:
         index still serves each range) and groups by ``(city, hour)``: ~336
         groups, ~20 kB. The hour is the stored local hour, never a UTC one.
         """
-        cities = await registry_names(self._db)
+        registry = await registry_names(self._db)
+        if cities is not None:
+            wanted = {name.strip().casefold() for name in cities if name and name.strip()}
+            selected = [name for name in registry if name.casefold() in wanted]
+        else:
+            selected = list(registry)
+
+        if not selected:
+            return DiurnalResponse(days=days, generated_at=now, cells=[])
+
         start = now - timedelta(days=days)
         pipeline = [
             {
                 "$match": {
-                    "city": {"$in": list(cities)},
+                    "city": {"$in": selected},
                     "timestamp": {"$gte": start, "$lte": now},
                 }
             },
@@ -135,7 +199,9 @@ class AnalyticsRepository:
             },
         ]
         grouped: dict[tuple[str, int], dict] = {}
-        cursor = self._features.aggregate(pipeline, allowDiskUse=True)
+        cursor = self._features.aggregate(
+            pipeline, allowDiskUse=True, maxTimeMS=DEFAULT_QUERY_MAX_TIME_MS
+        )
         async for group in cursor:
             key = group.get("_id") or {}
             city = key.get("city")
@@ -145,7 +211,7 @@ class AnalyticsRepository:
             grouped[(city, hour)] = group
 
         cells: list[DiurnalCell] = []
-        for city in cities:
+        for city in selected:
             for hour in range(24):
                 group = grouped.get((city, hour))
                 cells.append(

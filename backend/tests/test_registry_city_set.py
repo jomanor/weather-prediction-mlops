@@ -37,10 +37,13 @@ async def test_quality_report_reports_the_registry_not_the_seed_tuple():
     report = await WeatherRepository(db).quality_report(days=1, now=OBSERVED_AT)
 
     assert [city.city for city in report] == ["Barcelona", "Madrid"]
-    # One equality-prefixed query per registry station: 2, not the 14 seed
-    # stations and not ``distinct("city")`` (which would add Alicante).
-    assert len(features.find_calls) == 2
-    assert {call[0]["city"] for call in features.find_calls} == {"Barcelona", "Madrid"}
+    # Collapsed to ONE aggregation matching only the active registry stations
+    # (2 registered cities, never the 14 seed stations or ``distinct("city")``).
+    assert features.find_calls == []
+    assert len(features.aggregate_calls) == 1
+    assert features.aggregate_calls[0]["pipeline"][0]["$match"]["city"] == {
+        "$in": ["Barcelona", "Madrid"]
+    }
 
 
 async def test_station_deleted_from_the_registry_stops_being_reported():

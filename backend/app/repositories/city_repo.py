@@ -9,6 +9,7 @@ countries are distinct stations. The operator's original casing is preserved in
 """
 
 import logging
+import unicodedata
 from typing import Any
 
 from fastapi import Depends
@@ -30,6 +31,13 @@ class AmbiguousCityError(Exception):
 def name_key(name: str) -> str:
     """Case-insensitive identity for a station name."""
     return name.strip().casefold()
+
+
+def sort_key(name: str) -> tuple[str, str]:
+    """Diacritic-insensitive alphabetical sort key (e.g. ``Ávila`` before ``Badajoz``)."""
+    decomposed = unicodedata.normalize("NFKD", name)
+    folded = "".join(ch for ch in decomposed if not unicodedata.combining(ch)).casefold()
+    return (folded, name.casefold())
 
 
 def country_key(country: str) -> str:
@@ -71,7 +79,7 @@ def _seed_country(name: str | None) -> str | None:
 
 def _seed_names() -> list[str]:
     """Sorted names from the seed tuple: the registry's fallback set."""
-    return sorted({name for name, _, _, _ in DEFAULT_CITIES})
+    return sorted({name for name, _, _, _ in DEFAULT_CITIES}, key=sort_key)
 
 
 async def registry_names(db: AsyncIOMotorDatabase) -> list[str]:
@@ -95,7 +103,7 @@ async def registry_names(db: AsyncIOMotorDatabase) -> list[str]:
     except Exception:  # noqa: BLE001 - a monitor must survive Mongo being unreachable
         logger.warning("Could not read the cities registry; using the seed list", exc_info=True)
         return _seed_names()
-    return sorted(names) or _seed_names()
+    return sorted(names, key=sort_key) or _seed_names()
 
 
 class CityRepository:
@@ -109,7 +117,9 @@ class CityRepository:
     async def list(self) -> list[City]:
         cursor = self._collection.find({}).sort("name", 1)
         docs = [doc async for doc in cursor]
-        return [city for city in (city_from_doc(doc) for doc in docs) if city is not None]
+        cities = [city for city in (city_from_doc(doc) for doc in docs) if city is not None]
+        cities.sort(key=lambda city: (sort_key(city.name), city.country))
+        return cities
 
     async def get(self, name: str, country: str) -> City | None:
         key = name_key(name)

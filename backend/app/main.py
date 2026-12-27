@@ -6,16 +6,21 @@ Run with: ``uvicorn app.main:app --host 0.0.0.0 --port 8000``
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.openapi.utils import get_openapi
 
 from app.core.cache import TTLCache
 from app.core.config import Settings, get_settings
 from app.core.errors import register_error_handlers
-from app.core.http_cache import HeadToGet
+from app.core.http_cache import GZIP_COMPRESS_LEVEL, GZIP_MINIMUM_SIZE, HeadToGet
 from app.core.logging import RequestContextMiddleware, configure_logging
 from app.core.metrics import RequestMetrics
+from app.core.rate_limit import TokenBucketLimiter
+from app.core.security import SecurityHeadersMiddleware, UnhandledExceptionMiddleware
 from app.db.mongo import create_client, ensure_indexes, ping
 from app.repositories.city_repo import seed_default_cities
 from app.routers import (
@@ -28,26 +33,47 @@ from app.routers import (
     predictions,
     weather,
 )
+from app.routers.analytics import ANALYTICS_MAX_CONCURRENCY
 from app.routers.map import router as map_router
+from app.schemas.common import ErrorEnvelope
 from app.services.aemet import AemetService
 from app.services.air_traffic import AirTrafficService
 from app.services.geo import GeocodingService
+from app.services.spain_live import SpainLiveService
 
 logger = logging.getLogger(__name__)
+_DEFAULT_ENSURE_INDEXES = ensure_indexes
 
 #: Canonical mount. Batch 5 R6 froze ``/api/v1`` as the versioned surface every
 #: client should use from now on.
 API_V1_PREFIX = "/api/v1"
-#: Legacy alias, served by the same route objects. It stays until a later batch
-#: removes it; Render's ``healthCheckPath`` is ``/api/health`` and the Netlify
-#: edge proxy plus today's frontend both consume ``/api/*``, so dropping it is a
-#: coordinated change, not a deploy detail.
+#: Legacy alias, served by the same route objects. Emits RFC 8594 Deprecation
+#: and successor Link headers until external monitors finish migrating.
 API_LEGACY_PREFIX = "/api"
 
 #: Bound on awaiting the background index/seed task during shutdown. A slow
 #: ``create_index`` on a free-tier Atlas cluster must not hold the process open
 #: forever; on timeout the task is cancelled and shutdown continues.
 PREPARE_SHUTDOWN_TIMEOUT_SECONDS = 10.0
+
+#: Explicit CORS allowlists: the API uses Bearer auth (no cookies), so
+#: ``allow_credentials=False`` and methods/headers are enumerated explicitly.
+CORS_ALLOW_METHODS: list[str] = ["GET", "HEAD", "POST", "DELETE", "OPTIONS"]
+CORS_ALLOW_HEADERS: list[str] = [
+    "Authorization",
+    "Content-Type",
+    "If-None-Match",
+    "X-Request-Id",
+    "Cache-Control",
+]
+CORS_EXPOSE_HEADERS: list[str] = [
+    "ETag",
+    "Cache-Control",
+    "X-Data-Age-Seconds",
+    "X-Request-Id",
+    "X-RateLimit-Remaining",
+    "Retry-After",
+]
 
 
 async def _prepare_database(db, state) -> None:
@@ -63,11 +89,14 @@ async def _prepare_database(db, state) -> None:
     restart a process that can still answer requests correctly.
     """
     try:
-        await ensure_indexes(db)
-    except Exception as exc:  # noqa: BLE001 - logged loudly, service keeps serving
+        if ensure_indexes is _DEFAULT_ENSURE_INDEXES:
+            await ensure_indexes(db, settings=getattr(state, "settings", None))
+        else:
+            await ensure_indexes(db)
+    except Exception:  # noqa: BLE001 - logged loudly, service keeps serving
         logger.exception("ensure_indexes failed; continuing without guaranteed indexes")
-        # Bounded: the payload is public, so no full driver traceback in it.
-        state.index_status = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:500]}
+        # Public /metrics surface: never expose raw driver exception details.
+        state.index_status = {"ok": False, "error": "index initialization failed"}
     else:
         state.index_status = {"ok": True, "error": None}
     await seed_default_cities(db)
@@ -92,9 +121,56 @@ def _api_routes() -> APIRouter:
     return api
 
 
+def _install_error_envelope_openapi(app: FastAPI) -> None:
+    """Replace FastAPI's built-in 422 ``HTTPValidationError`` with ``ErrorEnvelope``."""
+
+    def custom_openapi() -> dict[str, Any]:
+        if app.openapi_schema:
+            return app.openapi_schema
+        schema = get_openapi(
+            title=app.title,
+            version=app.version,
+            description=app.description,
+            routes=app.routes,
+        )
+        components = schema.setdefault("components", {}).setdefault("schemas", {})
+        envelope_schema = ErrorEnvelope.model_json_schema(
+            ref_template="#/components/schemas/{model}"
+        )
+        defs = envelope_schema.pop("$defs", {})
+        for def_name, def_body in defs.items():
+            components[def_name] = def_body
+        components["ErrorEnvelope"] = envelope_schema
+
+        for path_item in schema.get("paths", {}).values():
+            if not isinstance(path_item, dict):
+                continue
+            for operation in path_item.values():
+                if not isinstance(operation, dict):
+                    continue
+                responses = operation.get("responses")
+                if not isinstance(responses, dict):
+                    continue
+                resp_422 = responses.get("422")
+                if not isinstance(resp_422, dict):
+                    continue
+                app_json = resp_422.get("content", {}).get("application/json", {})
+                if app_json.get("schema", {}).get("$ref") == (
+                    "#/components/schemas/HTTPValidationError"
+                ):
+                    app_json["schema"] = {"$ref": "#/components/schemas/ErrorEnvelope"}
+
+        components.pop("HTTPValidationError", None)
+        components.pop("ValidationError", None)
+        app.openapi_schema = schema
+        return schema
+
+    app.openapi = custom_openapi  # type: ignore[method-assign]
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, settings.log_format)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -112,6 +188,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.aemet = AemetService(settings)
         app.state.geo = GeocodingService(settings)
         app.state.air_traffic = AirTrafficService(settings)
+        app.state.spain_live = SpainLiveService(settings)
         # One background task per process; awaited on shutdown so it is never
         # orphaned. ``ping`` above already guaranteed Mongo is reachable, so the
         # first request is served without waiting for indexes/seeding.
@@ -136,9 +213,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # and leaves the task running, instead of blocking shutdown.
                 done, _ = await asyncio.wait({task}, timeout=PREPARE_SHUTDOWN_TIMEOUT_SECONDS)
                 if task in done:
-                    error = task.exception()
-                    if error is not None:
-                        logger.exception("Background database preparation failed", exc_info=error)
+                    if not task.cancelled():
+                        error = task.exception()
+                        if error is not None:
+                            logger.exception(
+                                "Background database preparation failed", exc_info=error
+                            )
                 else:
                     logger.warning(
                         "Background database preparation did not finish within %.0fs; cancelling",
@@ -148,54 +228,63 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await app.state.aemet.aclose()
             await app.state.geo.aclose()
             await app.state.air_traffic.aclose()
+            await app.state.spain_live.aclose()
             client.close()
             logger.info("MongoDB client closed")
 
     app = FastAPI(
         title="MLOps Weather API",
         version=settings.app_version,
-        description="Observations, model predictions, and an AEMET benchmark.",
+        description="Observations, model predictions, MLOps telemetry, and an AEMET benchmark.",
         lifespan=lifespan,
     )
 
-    # Single process => one in-memory cache; created per app so tests and any
-    # future multi-app embedding never share state across instances.
-    app.state.ttl_cache = TTLCache()
+    # Partitioned in-process caches per app instance: core bounded routes keep
+    # their own pool so external proxy traffic (/geo/search, /map/aircraft)
+    # cannot evict weather/model entries.
+    app.state.ttl_cache = TTLCache(max_entries=settings.cache_max_entries)
+    app.state.proxy_cache = TTLCache(max_entries=settings.proxy_cache_max_entries)
+    # Per-app compute semaphore for heavy analytics queries (never module-global).
+    app.state.analytics_semaphore = asyncio.Semaphore(ANALYTICS_MAX_CONCURRENCY)
+    # Per-app token-bucket rate limiter for writes and external proxies.
+    app.state.rate_limiter = TokenBucketLimiter()
     # The routes read the app's settings rather than the env-cached
     # ``get_settings()``, so a test or an embedding can override them.
     app.state.settings = settings
     # Request counters for ``GET /metrics``: per app, so an embedding (or a test)
-    # never sees another instance's traffic. The mount prefixes are passed in
-    # because both mounts share the same route objects, so the route template
-    # alone cannot say which one served the request.
+    # never sees another instance's traffic.
     app.state.metrics = RequestMetrics(
         mount_prefixes=(API_V1_PREFIX, API_LEGACY_PREFIX),
     )
     #: ``{"ok": bool, "error": str | None}`` once the background index task has
-    #: run, ``None`` while it is unknown (not started yet, or disabled with
-    #: ``ENSURE_INDEXES_ON_START=false``). ``/metrics`` reports it as
-    #: ``database.indexes``; a failure is not a readiness failure.
+    #: run, ``None`` while it is unknown.
     app.state.index_status = None
 
-    # Order matters: middleware added last is outermost. RequestContext must wrap
-    # CORS so that preflights are logged too and so the id/access line covers
-    # every response. X-Request-Id is in ``expose_headers`` for the same reason
-    # ETag is: the frontend is cross-origin and must be able to read it.
-    # Innermost: HEAD is routed as GET so ``curl -I`` and a cache probing the
-    # validator see the same headers a GET returns. Added before the others
-    # because the middleware added last is outermost, and the access log should
-    # keep naming the real method.
+    # Middleware order (added first -> innermost, added last -> outermost):
+    #   RequestContextMiddleware (outermost: request_id, Deprecation, access log, metrics)
+    #     -> SecurityHeadersMiddleware (nosniff, DENY, Referrer-Policy, Permissions-Policy)
+    #       -> CORSMiddleware (applies to 2xx, 4xx, AND inner-caught 500s!)
+    #         -> UnhandledExceptionMiddleware (turns unhandled exceptions into 500 envelopes)
+    #           -> HeadToGet (routes HEAD as GET and drops body)
+    #             -> GZipMiddleware (compresses >=500 B inline at level 5; inside HeadToGet
+    #                so HEAD and GET emit identical Content-Length, Content-Encoding, and Vary)
+    app.add_middleware(
+        GZipMiddleware,
+        minimum_size=GZIP_MINIMUM_SIZE,
+        compresslevel=GZIP_COMPRESS_LEVEL,
+    )
     app.add_middleware(HeadToGet)
+    app.add_middleware(UnhandledExceptionMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins_list,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-        # The frontend is cross-origin (Netlify -> Render); without this JS
-        # cannot read the ETag or show the X-Data-Age-Seconds freshness badge.
-        expose_headers=["ETag", "Cache-Control", "X-Data-Age-Seconds", "X-Request-Id"],
+        allow_credentials=False,
+        allow_methods=CORS_ALLOW_METHODS,
+        allow_headers=CORS_ALLOW_HEADERS,
+        expose_headers=CORS_EXPOSE_HEADERS,
+        max_age=3600,
     )
+    app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(
         RequestContextMiddleware,
         metrics=app.state.metrics,
@@ -206,11 +295,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     api = _api_routes()
     app.include_router(api, prefix=API_V1_PREFIX)
-    # Legacy alias, marked deprecated in the OpenAPI schema. Same route objects;
-    # ``/api/health`` keeps answering 200 because Render's health check depends
-    # on it.
+    # Legacy alias, marked deprecated in OpenAPI and carrying RFC 8594 headers.
     app.include_router(api, prefix=API_LEGACY_PREFIX, deprecated=True)
 
+    _install_error_envelope_openapi(app)
     return app
 
 

@@ -315,9 +315,16 @@ async def test_benchmark_for_city(client):
         "aemet",
         "residual_model",
         "residual_aemet",
+        "observed_rain_mm",
+        "observed_will_rain",
+        "model_rain_prob",
     }
-    assert body["metrics"]["model"] == {"mae": 0.45, "rmse": 0.45, "bias": 0.45, "n": 2}
+    assert body["metrics"]["model"] == {"mae": 0.55, "rmse": 0.55, "bias": -0.55, "n": 2}
     assert body["metrics"]["aemet"] == {"mae": 0.5, "rmse": 0.58, "bias": 0.5, "n": 2}
+    assert body["rain"]["n_samples"] == 2
+    assert body["rain"]["rain_events"] == 0
+    assert body["rain"]["model_brier"] == 0.0
+    assert body["rain"]["auc_roc"] is None
 
 
 async def test_benchmark_for_unknown_city_is_404(client):
@@ -335,7 +342,10 @@ async def test_benchmark_summary(client):
     assert len(body["cities"]) == 1
     assert body["cities"][0]["city"] == "Madrid"
     assert body["cities"][0]["n"] == 3
-    assert body["cities"][0]["model"]["mae"] == 0.45
+    assert body["cities"][0]["model"]["mae"] == 0.55
+    assert body["cities"][0]["rain"]["n_samples"] == 2
+    assert body["rain"]["n_samples"] == 2
+    assert body["rain"]["rain_events"] == 0
 
 
 async def test_models(client):
@@ -366,6 +376,7 @@ async def test_models(client):
         "coverage": 0.79,
         "auc_roc": None,
         "auc_pr": None,
+        "n_test": None,
     }
     assert first["split"] == {
         "kind": "temporal",
@@ -432,7 +443,8 @@ async def test_models_conditional_get_is_byte_stable_and_revalidates(client):
     assert first.content == second.content
     etag = first.headers["etag"]
     assert len(etag) == 34  # quoted 32-char sha256 prefix
-    assert "must-revalidate" in first.headers["cache-control"]
+    assert "max-age=300" in first.headers["cache-control"]
+    assert "stale-while-revalidate=300" in first.headers["cache-control"]
 
     revalidated = await client.get("/api/models", headers={"If-None-Match": etag})
     assert revalidated.status_code == 304
@@ -452,6 +464,7 @@ async def test_benchmark_without_aemet_key_still_returns_series(client, app):
     response = await client.get("/api/benchmark/Madrid")
 
     assert response.status_code == 200
+    assert "stale-while-revalidate=120" in response.headers["cache-control"]
     body = response.json()
     assert body["aemet"]["available"] is False
     assert body["aemet"]["error"] == "AEMET_API_KEY is not configured"
@@ -473,6 +486,7 @@ async def test_openapi_documents_every_contract_path(client):
         "/api/weather/series",
         "/api/weather/quality",
         "/api/map/stations",
+        "/api/map/spain-live",
         "/api/predictions/latest",
         "/api/predictions/{city}",
         "/api/benchmark",
@@ -627,10 +641,52 @@ async def test_series_rejects_unknown_field(client):
     assert response.status_code == 422
 
 
-async def test_series_rejects_too_many_cities(client):
-    cities = ",".join(f"City{index}" for index in range(16))
-    response = await client.get("/api/weather/series", params={"cities": cities})
+async def test_series_accepts_54_and_60_cities_and_rejects_over_60(client):
+    cities_54 = ",".join(f"City{index}" for index in range(54))
+    ok_54 = await client.get("/api/weather/series", params={"cities": cities_54})
+    assert ok_54.status_code == 200
+    assert ok_54.json()["count"] == 54
+
+    cities_60 = ",".join(f"City{index}" for index in range(60))
+    ok_60 = await client.get("/api/weather/series", params={"cities": cities_60})
+    assert ok_60.status_code == 200
+    assert ok_60.json()["count"] == 60
+
+    cities_61 = ",".join(f"City{index}" for index in range(61))
+    response = await client.get("/api/weather/series", params={"cities": cities_61})
     assert response.status_code == 422
+
+
+async def test_series_rejects_unbounded_duplicate_cities_and_fields_csv(client):
+    """Regression (P1-2): oversized or >60-part CSV strings rejected with 422 before dedup."""
+    huge_dups = ",".join(["Madrid"] * 5000)
+    assert (
+        await client.get("/api/v1/weather/series", params={"cities": huge_dups})
+    ).status_code == 422
+
+    short_dups_61 = ",".join(["A"] * 61)
+    assert len(short_dups_61) < 2048
+    assert (
+        await client.get("/api/v1/weather/series", params={"cities": short_dups_61})
+    ).status_code == 422
+
+    overlong_fields = ",".join(["temperature"] * 30)
+    assert len(overlong_fields) > 256
+    assert (
+        await client.get(
+            "/api/v1/weather/series",
+            params={"cities": "Madrid", "fields": overlong_fields},
+        )
+    ).status_code == 422
+
+    many_field_parts = ",".join(["a"] * 61)
+    assert len(many_field_parts) < 256
+    assert (
+        await client.get(
+            "/api/v1/weather/series",
+            params={"cities": "Madrid", "fields": many_field_parts},
+        )
+    ).status_code == 422
 
 
 async def test_series_rejects_empty_cities(client):

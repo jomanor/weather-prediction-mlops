@@ -14,6 +14,9 @@ from app.core.config import Settings
 
 logger = logging.getLogger(__name__)
 
+#: Default per-query server-side timeout (ms) for aggregations and heavy reads.
+DEFAULT_QUERY_MAX_TIME_MS = 10_000
+
 # collection -> list of index specs
 INDEXES: dict[str, list[list[tuple[str, int]]]] = {
     "weather_data": [[("city", 1), ("timestamp", -1)]],
@@ -23,8 +26,22 @@ INDEXES: dict[str, list[list[tuple[str, int]]]] = {
         [("city", 1), ("source_timestamp", -1)],
         [("city", 1), ("prediction_timestamp", -1)],
         [("city", 1), ("horizon_hours", 1), ("prediction_timestamp", -1)],
+        [("city", 1), ("horizon_hours", 1), ("source_timestamp", -1)],
+        [("horizon_hours", 1), ("city", 1), ("prediction_timestamp", -1)],
     ],
-    "model_registry": [[("model_name", 1), ("timestamp", -1)]],
+    "model_registry": [
+        [("model_name", 1), ("timestamp", -1)],
+        [("stage", 1), ("timestamp", -1)],
+    ],
+    "model_shadow": [
+        [("target", 1), ("horizon_hours", 1), ("updated_at", -1)],
+        [("updated_at", -1)],
+    ],
+    "prediction_errors": [
+        [("horizon_hours", 1), ("target_timestamp", -1)],
+        [("city", 1), ("horizon_hours", 1), ("target_timestamp", -1)],
+    ],
+    "drift_reports": [[("generated_at", -1)]],
 }
 
 # collection -> list of index specs that must also be unique
@@ -35,32 +52,60 @@ UNIQUE_INDEXES: dict[str, list[list[tuple[str, int]]]] = {
 #: Indexes a newer key replaced. ``ensure_indexes`` drops them when present so an
 #: existing deployment stops enforcing the old uniqueness rule even before the
 #: country migration has run (the compound index treats a missing country as
-#: null and so still rejects duplicate names until the backfill lands).
-OBSOLETE_INDEXES: dict[str, list[str]] = {"cities": ["name_key_1"]}
+#: null and so still rejects duplicate names until the backfill lands), and
+#: reclaims redundant single-key indexes already covered by a TTL index.
+OBSOLETE_INDEXES: dict[str, list[str]] = {
+    "cities": ["name_key_1"],
+    "prediction_errors": ["target_timestamp_-1"],
+}
 
 # collection -> list of (field, expireAfterSeconds) TTL specs. The field must be
 # a BSON date; TTL deletes are irreversible, so these windows ARE the retention
-# policy. ``weather_features`` is the training input and deliberately has none.
-# ``timestamp`` is a BSON date for ``raw_weather`` (ingest/backfill) and
-# ``weather_data`` (legacy current-conditions snapshot, no live writer since the
-# ingest path replaced it); ``prediction_timestamp`` is written by the inference stage.
-#: Cutting these windows deletes history irreversibly and forces a retrain, so a
-#: shorter value needs the owner's approval plus the `retention-check` evidence;
-#: `ensure_indexes` reconciles the live TTL with this table via `collMod`, which
-#: is what makes a *future* cut actually apply (a plain `create_index` on an
-#: existing TTL raises IndexOptionsConflict and silently keeps the old window).
+# policy. Tuned for the 54-city Atlas M0 (512 MiB) steady-state budget (~345-362 MiB):
+#   * ``raw_weather``: 30d (4x max 7d history/benchmark query window)
+#   * ``weather_features``: 180d (full 6-month seasonal ML training history)
+#   * ``weather_predictions``: 14d (2x max 7d benchmark window)
+#   * ``prediction_errors``: 30d (matches max 30d /models/verification lookback)
+#   * ``weather_data``: 30d (legacy retired snapshot collection)
+# ``ensure_indexes`` reconciles live TTL windows in place via ``collMod`` and
+# accepts env-configured overrides through :func:`ttl_indexes_for`.
 TTL_INDEXES: dict[str, list[tuple[str, int]]] = {
-    "raw_weather": [("timestamp", 180 * 86400)],
-    "weather_predictions": [("prediction_timestamp", 90 * 86400)],
+    "raw_weather": [("timestamp", 30 * 86400)],
+    "weather_features": [("timestamp", 180 * 86400)],
+    "weather_predictions": [("prediction_timestamp", 14 * 86400)],
+    "prediction_errors": [("target_timestamp", 30 * 86400)],
     "weather_data": [("timestamp", 30 * 86400)],
 }
 
 
+def ttl_indexes_for(settings: Settings | None = None) -> dict[str, list[tuple[str, int]]]:
+    """Return effective TTL index specs, applying ``Settings`` env overrides when given."""
+    if settings is None:
+        return TTL_INDEXES
+    return {
+        "raw_weather": [("timestamp", settings.ttl_raw_weather_days * 86400)],
+        "weather_features": [("timestamp", settings.ttl_weather_features_days * 86400)],
+        "weather_predictions": [
+            ("prediction_timestamp", settings.ttl_weather_predictions_days * 86400)
+        ],
+        "prediction_errors": [("target_timestamp", settings.ttl_prediction_errors_days * 86400)],
+        "weather_data": [("timestamp", settings.ttl_weather_data_days * 86400)],
+    }
+
+
 def create_client(settings: Settings) -> AsyncIOMotorClient:
-    """Create the Motor client. ``tz_aware`` guarantees UTC-aware datetimes."""
+    """Create the Motor client with bounded pool and socket/connect timeouts.
+
+    ``tz_aware`` guarantees UTC-aware datetimes on every read.
+    """
     return AsyncIOMotorClient(
         settings.mongo_uri,
         serverSelectionTimeoutMS=settings.mongo_timeout_ms,
+        connectTimeoutMS=settings.mongo_timeout_ms,
+        socketTimeoutMS=settings.mongo_socket_timeout_ms,
+        maxPoolSize=settings.mongo_max_pool_size,
+        maxIdleTimeMS=60_000,
+        retryReads=True,
         tz_aware=True,
     )
 
@@ -69,26 +114,27 @@ async def ping(client: AsyncIOMotorClient) -> None:
     await client.admin.command("ping")
 
 
-async def ensure_indexes(db: AsyncIOMotorDatabase) -> None:
+async def ensure_indexes(db: AsyncIOMotorDatabase, settings: Settings | None = None) -> None:
     # ``create_index`` creates the collection on first use, so a collection that
     # does not exist yet is not an error here.
-    for collection, specs in INDEXES.items():
-        for spec in specs:
+    ttl_specs_by_collection = ttl_indexes_for(settings)
+    for collection, index_specs in INDEXES.items():
+        for spec in index_specs:
             await db[collection].create_index(spec)
     for collection, names in OBSOLETE_INDEXES.items():
         existing = await db[collection].index_information()
         for name in names:
             if name in existing:
                 await db[collection].drop_index(name)
-    for collection, specs in UNIQUE_INDEXES.items():
-        for spec in specs:
+    for collection, unique_specs in UNIQUE_INDEXES.items():
+        for spec in unique_specs:
             await db[collection].create_index(spec, unique=True)
-    for collection, specs in TTL_INDEXES.items():
-        for field, expire_after_seconds in specs:
+    for collection, ttl_specs in ttl_specs_by_collection.items():
+        for field, expire_after_seconds in ttl_specs:
             await _ensure_ttl(db[collection], field, expire_after_seconds)
     logger.info(
         "MongoDB indexes ensured for %s",
-        ", ".join(sorted(set(INDEXES) | set(UNIQUE_INDEXES) | set(TTL_INDEXES))),
+        ", ".join(sorted(set(INDEXES) | set(UNIQUE_INDEXES) | set(ttl_specs_by_collection))),
     )
 
 

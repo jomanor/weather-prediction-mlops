@@ -71,9 +71,11 @@ async def _metrics_body(client) -> dict:
         (5.1, 1),
         (10.0, 1),
         (100.0, 4),
-        (2500.0, 8),
-        (10000.0, 10),
-        (10000.1, 11),  # the +Inf overflow counter
+        (1500.0, 8),
+        (2000.0, 9),
+        (2500.0, 10),
+        (10000.0, 12),
+        (10000.1, 13),  # the +Inf overflow counter
         (-1.0, 0),  # a broken duration folds into the first bucket
         (float("nan"), 0),
     ],
@@ -143,6 +145,7 @@ def test_empty_recorder_has_no_routes_and_no_percentiles():
         "by_status_class": {},
         "errors_5xx": 0,
         "cache_hits": 0,
+        "cache_misses": 0,
         "cache_hit_rate": None,
     }
     assert body["slo"] == {
@@ -427,12 +430,22 @@ async def test_metrics_is_served_on_both_prefixes_with_the_documented_shape(clie
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
     body = response.json()
-    assert set(body) == {"started_at", "uptime_seconds", "requests", "routes", "slo", "database"}
+    assert set(body) == {
+        "started_at",
+        "uptime_seconds",
+        "requests",
+        "routes",
+        "slo",
+        "database",
+        "cache",
+        "upstreams",
+    }
     assert set(body["requests"]) == {
         "total",
         "by_status_class",
         "errors_5xx",
         "cache_hits",
+        "cache_misses",
         "cache_hit_rate",
     }
     assert set(body["slo"]) == {"latency_p95_ms_target", "p95_ms", "met"}
@@ -627,12 +640,22 @@ async def test_a_failed_index_creation_is_reported_with_its_error(app, client):
         "indexes": {"ok": False, "error": "OperationFailure: not authorized"}
     }
     # Additive only: every counter key is still served unchanged.
-    assert set(body) == {"started_at", "uptime_seconds", "requests", "routes", "slo", "database"}
+    assert set(body) == {
+        "started_at",
+        "uptime_seconds",
+        "requests",
+        "routes",
+        "slo",
+        "database",
+        "cache",
+        "upstreams",
+    }
     assert set(body["requests"]) == {
         "total",
         "by_status_class",
         "errors_5xx",
         "cache_hits",
+        "cache_misses",
         "cache_hit_rate",
     }
 

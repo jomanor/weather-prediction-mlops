@@ -1,17 +1,18 @@
-"""Prediction endpoints: ``/api/predictions/*``."""
+"""Prediction endpoints: ``/api/v1/predictions/*``."""
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 
-from app.core.cache import TTLCache, cached_value, get_cache
-from app.core.http_cache import conditional_json
+from app.core.cache import TTLCache, cached_json, get_cache, get_proxy_cache
 from app.core.thresholds import PREDICTION_STALE_AFTER_HOURS
 from app.repositories.prediction_repo import PredictionRepository, get_prediction_repo
+from app.routers.cities import MAX_NAME_LENGTH
 from app.schemas.predictions import LatestPredictionsResponse, Prediction, freshness_fields
 
 router = APIRouter(prefix="/predictions", tags=["predictions"])
 
+CITY_PATH = Path(..., min_length=1, max_length=MAX_NAME_LENGTH, description="City name")
 #: Client-supplied horizon bound; the M2 config (WS-A) emits [1, 3, 6, 12, 24].
 HORIZON_QUERY = Query(default=None, ge=1, le=48, description="Filter by forecast horizon (hours)")
 
@@ -55,26 +56,35 @@ async def latest_predictions(
             predictions=_with_freshness(predictions),
         )
 
-    payload = await cached_value(request, cache, _latest_key(horizon), LATEST_TTL_SECONDS, load)
-    return conditional_json(
-        request, payload, max_age=LATEST_TTL_SECONDS, stale_while_revalidate=True
+    return await cached_json(
+        request,
+        cache,
+        _latest_key(horizon),
+        LATEST_TTL_SECONDS,
+        load,
+        stale_while_revalidate=True,
     )
 
 
 @router.get("/{city}", response_model=list[Prediction])
 async def predictions_for_city(
-    city: str,
     request: Request,
+    city: str = CITY_PATH,
     limit: int = Query(default=48, ge=1, le=500, description="Maximum number of records"),
     horizon: int | None = HORIZON_QUERY,
     repo: PredictionRepository = Depends(get_prediction_repo),
+    cache: TTLCache = Depends(get_proxy_cache),
 ) -> Response:
-    predictions = await repo.for_city(city, limit=limit, horizon=horizon)
-    if not predictions:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No predictions found for city '{city}'. Run the inference job first.",
-        )
-    # ``for_city`` returns newest-first so ``limit`` keeps the latest window;
-    # serve chronological order because charts read oldest to newest.
-    return conditional_json(request, _with_freshness(list(reversed(predictions))))
+    async def load() -> list[Prediction]:
+        predictions = await repo.for_city(city, limit=limit, horizon=horizon)
+        if not predictions:
+            raise HTTPException(
+                status_code=404,
+                detail=f"No predictions found for city '{city}'. Run the inference job first.",
+            )
+        # ``for_city`` returns newest-first so ``limit`` keeps the latest window;
+        # serve chronological order because charts read oldest to newest.
+        return _with_freshness(list(reversed(predictions)))
+
+    key = f"predictions:city:{city}:{limit}:{horizon if horizon is not None else 'all'}"
+    return await cached_json(request, cache, key, LATEST_TTL_SECONDS, load)

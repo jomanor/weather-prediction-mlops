@@ -20,6 +20,15 @@ def test_defaults(monkeypatch):
     assert settings.aemet_api_key is None
     assert settings.aemet_cache_ttl_seconds == 3600
     assert settings.ensure_indexes_on_start is True
+    assert settings.trusted_proxy_hops == 1
+    assert settings.cache_max_entries == 128
+    assert settings.proxy_cache_max_entries == 64
+    assert settings.spain_live_enabled is True
+    assert settings.spain_live_ttl_seconds == 600
+    assert settings.ttl_raw_weather_days == 30
+    assert settings.ttl_weather_features_days == 180
+    assert settings.ttl_weather_predictions_days == 14
+    assert settings.ttl_prediction_errors_days == 30
     # Freshness is not a setting: it lives in ``app.core.thresholds`` so the API,
     # the watchdog and inference read the same number (audit finding 5).
     assert not hasattr(settings, "prediction_stale_after_hours")
@@ -86,6 +95,7 @@ async def test_cors_preflight(client):
     )
     assert response.status_code == 200
     assert response.headers["access-control-allow-origin"] == "http://example.com"
+    assert response.headers["access-control-max-age"] == "3600"
 
 
 async def test_cors_exposes_validator_and_freshness_headers(client):

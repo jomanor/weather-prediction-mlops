@@ -55,6 +55,8 @@ async def test_lifespan_pings_before_serving_then_prepares_in_background(setting
         assert app.state.db is client.database
         assert app.state.aemet.configured is False
         assert app.state.geo is not None
+        assert app.state.spain_live is not None
+        assert app.state.spain_live.circuit_status()["state"] == "closed"
 
     assert client.closed is True
 
@@ -135,8 +137,10 @@ async def test_lifespan_shutdown_bounds_and_cancels_stuck_preparation(
     assert client.closed is True
 
 
-async def test_index_failure_is_recorded_on_app_state_instead_of_forgotten(settings, monkeypatch):
-    """Finding 11: the failure stays visible (via ``/metrics``) but never blocks serving."""
+async def test_index_failure_is_recorded_on_app_state_instead_of_forgotten(
+    settings, monkeypatch, caplog
+):
+    """Finding 11: the failure stays visible (via ``/metrics``) but never leaks raw driver text."""
     client = _FakeClient()
 
     async def fake_ping(_client):
@@ -157,13 +161,17 @@ async def test_index_failure_is_recorded_on_app_state_instead_of_forgotten(setti
     # Unknown until the background task has run.
     assert app.state.index_status is None
 
-    async with app.router.lifespan_context(app):
-        await app.state.prepare_database_task
+    with caplog.at_level(logging.ERROR):
+        async with app.router.lifespan_context(app):
+            await app.state.prepare_database_task
 
-        assert app.state.index_status == {
-            "ok": False,
-            "error": "RuntimeError: create_index timed out",
-        }
+            assert app.state.index_status == {
+                "ok": False,
+                "error": "index initialization failed",
+            }
+            assert "create_index timed out" not in (app.state.index_status["error"] or "")
+
+    assert "create_index timed out" in caplog.text
 
 
 async def test_successful_index_creation_is_recorded_as_ok(settings, monkeypatch):

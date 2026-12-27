@@ -393,26 +393,25 @@ async def test_quality_report_per_city_queries_are_city_prefixed_and_sorted():
     expected_cities = sorted(name for name, _, _, _ in DEFAULT_CITIES)
     assert [city.city for city in report] == expected_cities
     assert len(expected_cities) == 14
-    # One equality-prefixed query per city: ``city`` is pinned, so the
-    # ``{city: 1, timestamp: -1}`` index serves the ascending timestamp sort.
-    # Every city without a row in the window also gets a descending, still
-    # city-prefixed, latest-row fallback (12 of the 14 stations here).
-    window_cursors = [
-        cursor for cursor in features.cursors if cursor.sort_spec == [("city", 1), ("timestamp", 1)]
-    ]
-    fallback_cursors = [
-        cursor
-        for cursor in features.cursors
-        if cursor.sort_spec == [("city", 1), ("timestamp", -1)]
-    ]
-    assert len(window_cursors) == len(expected_cities)
-    assert len(fallback_cursors) == len(expected_cities) - 2
-    assert all(cursor.sort_spec[0] == ("city", 1) for cursor in features.cursors)
-    assert features.find_calls[0][0] == {
-        "city": "Alicante",
-        "timestamp": {"$gte": OBSERVED_AT - timedelta(days=1), "$lte": OBSERVED_AT},
+    # Collapsed from 14–28 N+1 cursors into ONE window aggregation + ONE bulk
+    # fallback aggregation for the 12 silent cities, both city-prefixed.
+    assert features.find_calls == []
+    assert len(features.aggregate_calls) == 2
+    window_agg, fallback_agg = features.aggregate_calls
+    assert window_agg["allowDiskUse"] is True
+    assert window_agg["pipeline"][0] == {
+        "$match": {
+            "city": {"$in": expected_cities},
+            "timestamp": {"$gte": OBSERVED_AT - timedelta(days=1), "$lte": OBSERVED_AT},
+        }
     }
-    assert features.find_calls[0][1] == {"city": 1, "timestamp": 1, "temperature": 1}
+    assert window_agg["pipeline"][1] == {"$sort": {"city": 1, "timestamp": -1}}
+    assert window_agg["pipeline"][2]["$group"]["temperature"] == {"$first": "$temperature"}
+    assert fallback_agg["allowDiskUse"] is True
+    assert fallback_agg["pipeline"][0]["$match"]["city"]["$in"] == [
+        city for city in expected_cities if city not in {"Alicante", "Madrid"}
+    ]
+    assert fallback_agg["pipeline"][1] == {"$sort": {"city": 1, "timestamp": -1}}
 
 
 async def test_quality_report_computes_gaps_nulls_completeness_and_age():
@@ -479,6 +478,28 @@ async def test_quality_report_counts_hours_not_sub_hourly_rows():
     # The age uses the real latest sample, not the truncated hour.
     assert madrid.age_hours == 0.0
     assert madrid.last_observed_at == OBSERVED_AT
+
+
+async def test_quality_report_sub_hourly_dedupe_keeps_newest_temperature():
+    """With descending ``{city: 1, timestamp: -1}`` + ``$first``, the newest sample wins."""
+    features = FakeMongoCollection(
+        [
+            # Hour 11 (11:15 vs 11:45): older row is null, newer row is valid -> non-null.
+            _feature("Madrid", 0.75, None),
+            _feature("Madrid", 0.25, 21.5),
+            # Hour 10 (10:15 vs 10:45): older row is valid, newer row is null -> null.
+            _feature("Madrid", 1.75, 19.0),
+            _feature("Madrid", 1.25, None),
+        ]
+    )
+    repo = WeatherRepository(FakeMongoDb(weather_features=features))
+
+    report = {city.city: city for city in await repo.quality_report(days=1, now=OBSERVED_AT)}
+    madrid = report["Madrid"]
+
+    assert madrid.observed_hours == 2
+    assert madrid.null_rate == 0.5
+    assert madrid.last_observed_at == OBSERVED_AT - timedelta(minutes=15)
 
 
 async def test_quality_report_city_with_zero_features_is_bad():
@@ -660,7 +681,8 @@ async def test_latest_per_city_aggregates_raw_first_with_disk_use_and_city_sort(
     assert log == ["raw.aggregate"]
     aggregate = raw.aggregate_calls[0]
     assert aggregate["allowDiskUse"] is True
-    assert aggregate["pipeline"][0] == {"$sort": {"city": 1, "timestamp": -1}}
+    assert "city" in aggregate["pipeline"][0]["$match"]
+    assert aggregate["pipeline"][1] == {"$sort": {"city": 1, "timestamp": -1}}
 
 
 async def test_latest_per_city_falls_back_to_legacy_only_when_raw_has_no_rows():

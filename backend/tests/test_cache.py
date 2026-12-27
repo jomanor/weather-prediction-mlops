@@ -1,12 +1,14 @@
 """TTL cache and ETag helpers (single-process, payload-derived validators)."""
 
 import asyncio
+import gc
+import weakref
 
 import pytest
 from starlette.requests import Request
 from starlette.responses import Response
 
-from app.core.cache import TTLCache, cached, etag_for
+from app.core.cache import PROXY_MAX_ENTRIES, TTLCache, cached, cached_json, etag_for
 from app.schemas.city import City
 
 MADRID = City(name="Madrid", country="ES", latitude=40.4168, longitude=-3.7038)
@@ -307,3 +309,105 @@ async def test_an_older_finishing_load_cannot_unregister_the_newer_in_flight_one
         ALICANTE
     ]
     assert loads == ["old", "new"]
+
+
+# ---------------------------------------------------------------------------
+# Render 512 MB RAM optimizations: drop Python value when headers_fn is None,
+# purge expired entries on set(), conservative PROXY_MAX_ENTRIES.
+# ---------------------------------------------------------------------------
+
+
+async def test_cached_json_drops_python_value_when_headers_fn_is_none():
+    cache = TTLCache()
+    loads = 0
+    ref: weakref.ReferenceType[City] | None = None
+
+    async def loader() -> City:
+        nonlocal loads, ref
+        loads += 1
+        obj = City(name="Madrid", country="ES", latitude=40.4168, longitude=-3.7038)
+        ref = weakref.ref(obj)
+        return obj
+
+    first = await cached_json(_request(), cache, "city:madrid", 60, loader)
+    gc.collect()
+
+    assert first.status_code == 200
+    assert loads == 1
+    assert cache._entries["city:madrid"].value is None
+    assert cache._entries["city:madrid"].body == first.body
+    assert ref is not None and ref() is None
+
+    # Subsequent hits and 304s serve directly from cached bytes + ETag.
+    second = await cached_json(_request(), cache, "city:madrid", 60, loader)
+    revalidated = await cached_json(
+        Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "path": "/",
+                "headers": [(b"if-none-match", first.headers["etag"].encode("latin-1"))],
+            }
+        ),
+        cache,
+        "city:madrid",
+        60,
+        loader,
+    )
+    assert second.status_code == 200
+    assert second.body == first.body
+    assert revalidated.status_code == 304
+    assert loads == 1
+
+
+async def test_cached_json_retains_value_when_headers_fn_is_provided():
+    cache = TTLCache()
+
+    async def loader() -> City:
+        return MADRID
+
+    first = await cached_json(
+        _request(),
+        cache,
+        "city:with-header",
+        60,
+        loader,
+        headers_fn=lambda city: {"X-Station": city.name},
+    )
+    second = await cached_json(
+        _request(),
+        cache,
+        "city:with-header",
+        60,
+        loader,
+        headers_fn=lambda city: {"X-Station": city.name},
+    )
+
+    assert cache._entries["city:with-header"].value is MADRID
+    assert first.headers["x-station"] == "Madrid"
+    assert second.headers["x-station"] == "Madrid"
+
+
+def test_set_purges_expired_entries_before_lru_eviction(monkeypatch):
+    clock = {"now": 100.0}
+    monkeypatch.setattr("app.core.cache.time.monotonic", lambda: clock["now"])
+
+    cache = TTLCache(max_entries=2)
+    cache.set("short", MADRID, '"e1"', 10, body=b"{}")
+    cache.set("long", ALICANTE, '"e2"', 60, body=b"{}")
+
+    # Advance past "short"'s TTL; inserting "fresh" should purge "short" without
+    # counting a live LRU eviction or dropping "long".
+    clock["now"] = 120.0
+    cache.set("fresh", SEVILLA, '"e3"', 60, body=b"{}")
+
+    assert len(cache) == 2
+    assert cache.stats()["evictions"] == 0
+    assert "short" not in cache._entries
+    assert cache.get("long") == (ALICANTE, '"e2"')
+    assert cache.get("fresh") == (SEVILLA, '"e3"')
+
+
+def test_proxy_max_entries_is_conservatively_bounded_for_512mb():
+    assert 64 <= PROXY_MAX_ENTRIES <= 128
+    assert PROXY_MAX_ENTRIES == 64

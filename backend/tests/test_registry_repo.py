@@ -212,7 +212,7 @@ def test_model_from_doc_slim_keeps_the_max_and_drops_the_block():
     assert model.drift_psi_max == 0.31
 
 
-async def test_list_models_sorts_by_model_name_then_timestamp():
+async def test_list_models_sorts_by_stage_then_recency_then_name():
     registry = FakeMongoCollection(
         [
             {"model_name": "b_model", "timestamp": SEEN_AT},
@@ -223,7 +223,7 @@ async def test_list_models_sorts_by_model_name_then_timestamp():
 
     models = await ModelRepository(db).list_models()
 
-    assert registry.cursors[0].sort_spec == [("model_name", 1), ("timestamp", -1)]
+    assert registry.cursors[0].sort_spec == [("timestamp", -1), ("model_name", 1)]
     assert [model.name for model in models] == ["a_model", "b_model"]
 
 
@@ -334,10 +334,10 @@ async def test_latest_per_city_groups_per_horizon_with_index_backed_sort():
 
     call = predictions.aggregate_calls[0]
     assert call["allowDiskUse"] is True
-    # Inner sort must match the existing
-    # ``{city: 1, horizon_hours: 1, prediction_timestamp: -1}`` index; the outer
-    # sort is the response order.
-    assert call["pipeline"][0]["$sort"] == {
+    # First stage filters to active registry cities; inner sort matches the
+    # ``{city: 1, horizon_hours: 1, prediction_timestamp: -1}`` index.
+    assert "city" in call["pipeline"][0]["$match"]
+    assert call["pipeline"][1]["$sort"] == {
         "city": 1,
         "horizon_hours": 1,
         "prediction_timestamp": -1,
@@ -354,7 +354,8 @@ async def test_latest_per_city_filters_horizon():
     result = await repo.latest_per_city(horizon=3)
 
     pipeline = predictions.aggregate_calls[0]["pipeline"]
-    assert pipeline[0] == {"$match": {"horizon_hours": 3}}
+    assert pipeline[0]["$match"]["horizon_hours"] == 3
+    assert "city" in pipeline[0]["$match"]
     assert [p.horizon_hours for p in result] == [3]
 
 
@@ -435,7 +436,7 @@ async def test_get_sees_a_pre_migration_row_so_upsert_does_not_duplicate_it():
 
 async def test_get_still_rejects_a_legacy_row_from_another_country():
     cities = _Cities(
-        [{"name": "Pasadena", "name_key": "pasadenana", "latitude": 1.0, "longitude": 2.0}]
+        [{"name": "Pasadena", "name_key": "pasadena", "latitude": 1.0, "longitude": 2.0}]
     )
     repo = CityRepository(_Db(cities))
 

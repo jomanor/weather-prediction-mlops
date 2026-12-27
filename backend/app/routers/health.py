@@ -4,13 +4,13 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.core.config import Settings, get_settings
+from app.core.config import Settings
 from app.db.mongo import get_db
-from app.schemas.common import HealthResponse
+from app.schemas.common import HealthResponse, ReadyResponse
 
 logger = logging.getLogger(__name__)
 
@@ -22,8 +22,9 @@ READY_TIMEOUT_MS = 1500
 
 
 @router.get("/health", response_model=HealthResponse)
-async def health(settings: Settings = Depends(get_settings)) -> HealthResponse:
+async def health(request: Request) -> HealthResponse:
     """Liveness: never touches Mongo, so a transient blip cannot kill the instance."""
+    settings: Settings = request.app.state.settings
     return HealthResponse(
         status="ok",
         service=settings.service_name,
@@ -32,7 +33,11 @@ async def health(settings: Settings = Depends(get_settings)) -> HealthResponse:
     )
 
 
-@router.get("/health/ready")
+@router.get(
+    "/health/ready",
+    response_model=ReadyResponse,
+    responses={503: {"model": ReadyResponse, "description": "MongoDB is not reachable"}},
+)
 async def ready(db: AsyncIOMotorDatabase = Depends(get_db)) -> JSONResponse:
     """Readiness: ping Mongo within a tight budget; 503 when it does not answer."""
     try:

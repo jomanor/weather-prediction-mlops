@@ -3,7 +3,8 @@
 Thin proxy over ``https://geocoding-api.open-meteo.com/v1/search`` used by the
 station picker. Results are returned exactly as the upstream orders them and
 never fabricated: an unreachable or failing upstream raises ``GeocodingError``
-so the route can surface a 502.
+with a sanitized message so the route can surface a 502 without leaking raw
+upstream URLs or driver details.
 """
 
 import logging
@@ -52,8 +53,10 @@ class GeocodingService:
         settings: Settings,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        connect_timeout = min(3.0, float(settings.geo_timeout_seconds))
         self._client = httpx.AsyncClient(
-            timeout=settings.geo_timeout_seconds,
+            timeout=httpx.Timeout(settings.geo_timeout_seconds, connect=connect_timeout),
+            limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
             transport=transport,
             headers={"Accept": "application/json"},
         )
@@ -62,7 +65,7 @@ class GeocodingService:
         await self._client.aclose()
 
     async def search(self, query: str) -> list[GeoResult]:
-        """Geocode *query*. Raises ``GeocodingError`` on upstream failure."""
+        """Geocode *query*. Raises ``GeocodingError`` with sanitized detail on failure."""
         query = query.strip()
         if not query:
             return []
@@ -74,9 +77,19 @@ class GeocodingService:
             )
             response.raise_for_status()
             payload = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("Geocoding request failed for %r: %s", query, exc)
-            raise GeocodingError(f"Geocoding request failed: {exc}") from exc
+        except httpx.TimeoutException as exc:
+            logger.warning("Geocoding request timed out for %r: %s", query, exc)
+            raise GeocodingError("Geocoding upstream timed out") from exc
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            logger.warning("Geocoding HTTP %s for %r: %s", status, query, exc)
+            raise GeocodingError(f"Geocoding upstream returned HTTP {status}") from exc
+        except httpx.HTTPError as exc:
+            logger.warning("Geocoding network error for %r: %s", query, exc)
+            raise GeocodingError("Geocoding upstream request failed") from exc
+        except ValueError as exc:
+            logger.warning("Geocoding invalid JSON for %r: %s", query, exc)
+            raise GeocodingError("Geocoding upstream returned invalid JSON") from exc
 
         results = payload.get("results") if isinstance(payload, dict) else None
         if not isinstance(results, list):
