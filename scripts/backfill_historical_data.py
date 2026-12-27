@@ -81,23 +81,29 @@ import requests
 from pymongo import MongoClient, UpdateOne
 from pymongo.errors import BulkWriteError, PyMongoError
 
-# ``app.core.cities`` lives in the backend; it is pure stdlib, so importing it
-# here cannot drag FastAPI/motor into the script.
-BACKEND_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "backend")
-if BACKEND_DIR not in sys.path:
-    sys.path.insert(0, BACKEND_DIR)
+# Add repo root and scripts dir so ``spain_cities`` and ``pipeline`` resolve cleanly.
+REPO_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir)
+SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+for _path in (REPO_ROOT, SCRIPTS_DIR):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
-from app.core.cities import DEFAULT_CITIES  # noqa: E402
+from spain_cities import SPAIN_DEFAULT_CITIES as DEFAULT_CITIES  # noqa: E402
+
+from pipeline.mongo_retry import run_with_mongo_retries  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
 
-#: ``raw_weather`` is TTL-capped at 180 days, so backfilling more would be
-#: immediately expired data.
+#: Upper bound for historical backfill spans (aligned with 180-day feature retention).
 MAX_RANGE_DAYS = 180
 #: Default backfill window: the last 90 days.
 DEFAULT_DAYS = 90
+#: Open-Meteo Forecast API supports up to 92 ``past_days`` for recent top-ups.
+MAX_RECENT_DAYS = 92
+#: Default recent window when ``--recent-only`` is passed without an explicit day count.
+DEFAULT_RECENT_ONLY_DAYS = 2
 #: MongoDB duplicate-key error code — the only code treated as "already there".
 DUPLICATE_KEY_ERROR = 11000
 #: Short timeout so ``--dry-run`` never hangs on an unreachable MongoDB.
@@ -107,21 +113,45 @@ OPEN_METEO_HISTORICAL_URL = "https://archive-api.open-meteo.com/v1/archive"
 #: Serves the most recent days, which the archive API does not cover yet.
 OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 REQUEST_DELAY_SECONDS = 0.5  # Be polite to the free API
-#: Concurrent fetches per round. Open-Meteo's free tier allows orders of
-#: magnitude more calls than this pipeline makes; the point is to overlap the
-#: stalled ones, not to hammer the API.
+#: Concurrent fetches per round (used on single-city or per-city fallback).
 BACKFILL_WORKERS = 5
+#: Multi-coordinate batch sizes: 100 fits all 54 Spanish stations in 1 forecast
+#: call (~288 ms), while 10 keeps multi-month ERA5 archive payloads bounded.
+RECENT_BATCH_SIZE = 100
+ARCHIVE_BATCH_SIZE = 10
 #: Give up on the provider after this many consecutive fetch failures. A mass
 #: stall (GitHub's egress vs Open-Meteo) used to burn 30 minutes of a pipeline
 #: run on retries; the step is a density top-up, so it reports and stops.
 MAX_CONSECUTIVE_FETCH_FAILURES = 5
-BATCH_UPSERT_SIZE = 100  # MongoDB upsert batch size
+BATCH_UPSERT_SIZE = 500  # MongoDB upsert batch size
 
-#: {name: (lat, lon)} for the seed stations, used only when the registry is
-#: empty or unreachable — the ``cities`` collection is the runtime source.
+#: {name: (lat, lon)} for the 54-city Spanish catalog, used only when the
+#: MongoDB ``cities`` registry is empty or unreachable.
 FALLBACK_CITIES: dict[str, tuple[float, float]] = {
     name: (latitude, longitude) for name, latitude, longitude, _country in DEFAULT_CITIES
 }
+
+#: Integer-unit hourly fields stored as native BSON int32 (4 B vs 8 B double).
+_STRICT_INT_HOURLY_KEYS = frozenset(
+    {
+        "relative_humidity_2m",
+        "wind_direction_10m",
+        "wind_direction_80m",
+        "weather_code",
+        "cloud_cover",
+        "visibility",
+    }
+)
+_WHOLE_INT_HOURLY_KEYS = frozenset({"shortwave_radiation", "cape"})
+_INT32_MIN = -(2**31)
+_INT32_MAX = 2**31 - 1
+
+#: Distinct ``raw_weather.source`` provenance tags so downstream verification
+#: can exclude ERA5 historical archive rows while still matching recent
+#: forecast-API top-up observations.
+HISTORICAL_SOURCE = "historical_backfill"
+RECENT_SOURCE = "open_meteo_recent"
+DEFAULT_DB = "weather_db"
 
 # Hourly variables requested from the historical archive
 HOURLY_VARIABLES = [
@@ -146,18 +176,6 @@ HOURLY_VARIABLES = [
     "apparent_temperature",
 ]
 
-# Pressure-level variables (upper-air)
-PRESSURE_LEVEL_VARIABLES = [
-    "geopotential_height",
-    "temperature",
-    "relative_humidity",
-    "u_component_of_wind",
-    "v_component_of_wind",
-    "vertical_velocity",
-]
-
-PRESSURE_LEVELS = [200, 500, 700, 850, 925, 1000]
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -165,7 +183,13 @@ PRESSURE_LEVELS = [200, 500, 700, 850, 925, 1000]
 
 
 def fetch_historical_chunk(
-    city: str, lat: float, lon: float, start: date, end: date
+    city: str,
+    lat: float,
+    lon: float,
+    start: date,
+    end: date,
+    *,
+    session: requests.Session | None = None,
 ) -> dict | None:
     """
     Fetch one city's historical data for [start, end] from Open-Meteo.
@@ -177,19 +201,18 @@ def fetch_historical_chunk(
         "start_date": start.isoformat(),
         "end_date": end.isoformat(),
         "hourly": ",".join(HOURLY_VARIABLES),
-        "pressure_level": ",".join(str(p) for p in PRESSURE_LEVELS),
-        "hourly_pressure_level": ",".join(PRESSURE_LEVEL_VARIABLES),
         "wind_speed_unit": "ms",
         "timeformat": "unixtime",
         "timezone": "auto",
     }
 
+    getter = session.get if session is not None else requests.get
     try:
         # One retry on a transport stall: on 2026-12-12 seven of these timed out
         # at 60 s each and cost the pipeline run 7 minutes before --best-effort
         # swallowed them (see scripts/provider_http.py).
         resp = provider_http.get_with_retry(
-            requests.get,
+            getter,
             OPEN_METEO_HISTORICAL_URL,
             params,
             timeout=provider_http.HISTORICAL_TIMEOUT_S,
@@ -200,7 +223,7 @@ def fetch_historical_chunk(
             return data
         else:
             print(
-                f"  [WARN] HTTP {resp.status_code} for {city} ({start} – {end}): {resp.text[:200]}"
+                f"  [WARN] HTTP {resp.status_code} for {city} ({start} - {end}): {resp.text[:200]}"
             )
     except Exception as exc:
         print(f"  [ERROR] Request failed for {city}: {exc}")
@@ -208,7 +231,14 @@ def fetch_historical_chunk(
     return None
 
 
-def fetch_recent_chunk(city: str, lat: float, lon: float, past_days: int) -> dict | None:
+def fetch_recent_chunk(
+    city: str,
+    lat: float,
+    lon: float,
+    past_days: int,
+    *,
+    session: requests.Session | None = None,
+) -> dict | None:
     """
     Fetch the most recent *past_days* of hourly data from the forecast API,
     which extends closer to real time than the archive. Returns the parsed
@@ -225,8 +255,9 @@ def fetch_recent_chunk(city: str, lat: float, lon: float, past_days: int) -> dic
         "timezone": "auto",
     }
 
+    getter = session.get if session is not None else requests.get
     try:
-        resp = provider_http.get_with_retry(requests.get, OPEN_METEO_FORECAST_URL, params)
+        resp = provider_http.get_with_retry(getter, OPEN_METEO_FORECAST_URL, params)
         if resp.status_code == 200:
             data = resp.json()
             data["city"] = city
@@ -240,7 +271,7 @@ def fetch_recent_chunk(city: str, lat: float, lon: float, past_days: int) -> dic
     return None
 
 
-def _fetch_all(tasks, fetch):
+def _fetch_all(tasks, fetch, *, session: requests.Session | None = None):
     """Run ``fetch(*task)`` for every task, concurrently, preserving task order.
 
     The fetchers never raise (they return ``None`` and print), so one failing
@@ -250,8 +281,158 @@ def _fetch_all(tasks, fetch):
     if not tasks:
         return []
     with ThreadPoolExecutor(max_workers=min(BACKFILL_WORKERS, len(tasks))) as pool:
-        futures = [pool.submit(fetch, *task) for task in tasks]
+        if session is not None:
+            futures = [pool.submit(fetch, *task, session=session) for task in tasks]
+        else:
+            futures = [pool.submit(fetch, *task) for task in tasks]
         return [future.result() for future in futures]
+
+
+#: Sentinels so batched fetchers respect unit tests that monkeypatch the
+#: single-city ``fetch_historical_chunk`` / ``fetch_recent_chunk`` callables.
+_DEFAULT_FETCH_HISTORICAL = fetch_historical_chunk
+_DEFAULT_FETCH_RECENT = fetch_recent_chunk
+
+
+def _fetch_multi_coord_batch(
+    url: str,
+    cities: list[str],
+    lats: list[float],
+    lons: list[float],
+    extra_params: dict,
+    *,
+    timeout: float,
+    session: requests.Session | None = None,
+) -> list[dict] | None:
+    """Issue one Open-Meteo multi-coordinate GET and tag each entry with its city."""
+    params = {
+        "latitude": ",".join(str(lat) for lat in lats),
+        "longitude": ",".join(str(lon) for lon in lons),
+        "hourly": ",".join(HOURLY_VARIABLES),
+        "wind_speed_unit": "ms",
+        "timeformat": "unixtime",
+        "timezone": "auto",
+        **extra_params,
+    }
+    getter = session.get if session is not None else requests.get
+    try:
+        resp = provider_http.get_with_retry(getter, url, params, timeout=timeout)
+        if resp.status_code != 200:
+            print(
+                f"  [WARN] Batched HTTP {resp.status_code} for {len(cities)} station(s): "
+                f"{resp.text[:200]}"
+            )
+            return None
+        raw = resp.json()
+        if not isinstance(raw, list) or len(raw) != len(cities):
+            actual = len(raw) if isinstance(raw, list) else type(raw).__name__
+            print(f"  [WARN] Batched payload mismatch: expected {len(cities)} items, got {actual}")
+            return None
+        tagged: list[dict] = []
+        for city, item in zip(cities, raw):
+            if not isinstance(item, dict):
+                return None
+            entry = dict(item)
+            entry["city"] = city
+            tagged.append(entry)
+        return tagged
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [WARN] Batched request failed for {len(cities)} station(s): {exc}")
+        return None
+
+
+def fetch_historical_batch(
+    tasks: list[tuple[str, float, float, date, date]],
+    *,
+    session: requests.Session | None = None,
+) -> list[dict | None]:
+    """Fetch historical archive tasks using multi-coordinate batches with per-city fallback."""
+    if not tasks:
+        return []
+    if len(tasks) == 1 or fetch_historical_chunk is not _DEFAULT_FETCH_HISTORICAL:
+        return _fetch_all(tasks, fetch_historical_chunk, session=session)
+
+    results: list[dict | None] = [None] * len(tasks)
+    # Group indices sharing the same (start, end) date window so every batch
+    # passes one clean start_date/end_date pair to Open-Meteo.
+    by_window: dict[tuple[date, date], list[int]] = {}
+    for idx, (_city, _lat, _lon, chunk_start, chunk_end) in enumerate(tasks):
+        by_window.setdefault((chunk_start, chunk_end), []).append(idx)
+
+    for (chunk_start, chunk_end), indices in by_window.items():
+        for offset in range(0, len(indices), ARCHIVE_BATCH_SIZE):
+            group_idx = indices[offset : offset + ARCHIVE_BATCH_SIZE]
+            group_tasks = [tasks[i] for i in group_idx]
+            if len(group_tasks) == 1:
+                batch_res = _fetch_all(group_tasks, fetch_historical_chunk, session=session)
+            else:
+                batch_res = _fetch_multi_coord_batch(
+                    OPEN_METEO_HISTORICAL_URL,
+                    [t[0] for t in group_tasks],
+                    [t[1] for t in group_tasks],
+                    [t[2] for t in group_tasks],
+                    {
+                        "start_date": chunk_start.isoformat(),
+                        "end_date": chunk_end.isoformat(),
+                    },
+                    timeout=provider_http.HISTORICAL_TIMEOUT_S,
+                    session=session,
+                )
+                if batch_res is None:
+                    print(
+                        f"  [WARN] Falling back to per-city archive requests for "
+                        f"{len(group_tasks)} station(s)."
+                    )
+                    batch_res = _fetch_all(group_tasks, fetch_historical_chunk, session=session)
+            for i, payload in zip(group_idx, batch_res):
+                results[i] = payload
+    return results
+
+
+def fetch_recent_batch(
+    tasks: list[tuple[str, float, float, int]],
+    *,
+    session: requests.Session | None = None,
+) -> list[dict | None]:
+    """Fetch recent forecast-API tasks in 1 multi-coordinate batch (<=100 cities/call).
+
+    Falls back to per-city ``fetch_recent_chunk`` automatically if a batch fails.
+    """
+    if not tasks:
+        return []
+    if len(tasks) == 1 or fetch_recent_chunk is not _DEFAULT_FETCH_RECENT:
+        return _fetch_all(tasks, fetch_recent_chunk, session=session)
+
+    results: list[dict | None] = [None] * len(tasks)
+    by_days: dict[int, list[int]] = {}
+    for idx, (_city, _lat, _lon, past_days) in enumerate(tasks):
+        by_days.setdefault(past_days, []).append(idx)
+
+    for past_days, indices in by_days.items():
+        for offset in range(0, len(indices), RECENT_BATCH_SIZE):
+            group_idx = indices[offset : offset + RECENT_BATCH_SIZE]
+            group_tasks = [tasks[i] for i in group_idx]
+            if len(group_tasks) == 1:
+                batch_res = _fetch_all(group_tasks, fetch_recent_chunk, session=session)
+            else:
+                batch_res = _fetch_multi_coord_batch(
+                    OPEN_METEO_FORECAST_URL,
+                    [t[0] for t in group_tasks],
+                    [t[1] for t in group_tasks],
+                    [t[2] for t in group_tasks],
+                    {"past_days": past_days, "forecast_days": 1},
+                    timeout=provider_http.REQUEST_TIMEOUT_S,
+                    session=session,
+                )
+                if batch_res is None:
+                    print(
+                        f"  [WARN] Falling back to per-city recent requests for "
+                        f"{len(group_tasks)} station(s)."
+                    )
+                    batch_res = _fetch_all(group_tasks, fetch_recent_chunk, session=session)
+            for i, payload in zip(group_idx, batch_res):
+                results[i] = payload
+    return results
 
 
 def _normalise_city_name(name: str) -> str:
@@ -376,11 +557,29 @@ def _utc_offset_seconds(unix_ts: int, tz_name: object, fallback: object) -> obje
     return int(offset.total_seconds())
 
 
-def build_documents(city: str, payload: dict) -> list[dict]:
+def _compact_int(value: object, *, whole_only: bool = False):
+    """Coerce integer-valued telemetry to Python ``int`` (BSON int32) when lossless."""
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        if whole_only and not value.is_integer():
+            return value
+        candidate = int(round(value))
+        if _INT32_MIN <= candidate <= _INT32_MAX:
+            return candidate
+    return value
+
+
+def build_documents(city: str, payload: dict, *, source: str = HISTORICAL_SOURCE) -> list[dict]:
     """
-    Expand an Open-Meteo historical response into one document per hour.
-    Each document mirrors the same shape used by the live ingest script so that
-    batch_processing.py can read from a single collection.
+    Expand an Open-Meteo hourly response into one compact document per hour.
+    Each document mirrors the lean ~632 B shape written by ``ingest_weather.py``
+    so ``pipeline/features.py``, ``pipeline/verify.py`` and the read API see one
+    consistent schema across live and historical observations.
 
     ``payload.utc_offset_seconds`` is recomputed *per document* from the
     payload's IANA ``timezone`` and that document's own UTC timestamp, so hours
@@ -394,42 +593,56 @@ def build_documents(city: str, payload: dict) -> list[dict]:
 
     tz_name = payload.get("timezone")
     fallback_offset = payload.get("utc_offset_seconds")
+    elevation = payload.get("elevation")
+    compact_elevation = _compact_int(elevation, whole_only=True) if elevation is not None else None
+    latitude = payload.get("latitude")
+    longitude = payload.get("longitude")
+    fetched_at = datetime.now(tz=timezone.utc)
 
     docs = []
     for i, unix_ts in enumerate(times):
-        # Build a dict with all hourly scalar fields at this index
+        # Build a compact dict with non-null hourly telemetry at this index.
         hourly_point = {}
         for var, values in hourly.items():
             if var == "time":
                 continue
             if isinstance(values, list) and i < len(values):
-                hourly_point[var] = values[i]
+                val = values[i]
+                if val is None:
+                    continue
+                if var in _STRICT_INT_HOURLY_KEYS:
+                    val = _compact_int(val, whole_only=False)
+                elif var in _WHOLE_INT_HOURLY_KEYS:
+                    val = _compact_int(val, whole_only=True)
+                elif isinstance(val, float) and not math.isfinite(val):
+                    continue
+                if val is not None:
+                    hourly_point[var] = val
 
         timestamp_dt = datetime.fromtimestamp(int(unix_ts), tz=timezone.utc)
         doc_id = f"{city}_{int(unix_ts)}"
+        offset = _utc_offset_seconds(unix_ts, tz_name, fallback_offset)
+        if offset is not None:
+            offset = _compact_int(offset, whole_only=False)
+
+        doc_payload = {
+            "latitude": latitude,
+            "longitude": longitude,
+            "utc_offset_seconds": offset,
+            # Store the per-hour snapshot under "current" so downstream code
+            # treats it identically to live ingest observations.
+            "current": hourly_point,
+        }
+        if compact_elevation is not None:
+            doc_payload["elevation"] = compact_elevation
 
         doc = {
             "_id": doc_id,
             "city": city,
             "timestamp": timestamp_dt,
-            "fetched_at": datetime.now(tz=timezone.utc),
-            "source": "historical_backfill",
-            "payload": {
-                "city": city,
-                "latitude": payload.get("latitude"),
-                "longitude": payload.get("longitude"),
-                "utc_offset_seconds": _utc_offset_seconds(unix_ts, tz_name, fallback_offset),
-                "timezone": payload.get("timezone"),
-                # Store the per-hour snapshot under "current" so that
-                # downstream code can treat it the same way as live data.
-                "current": {
-                    "time": unix_ts,
-                    **hourly_point,
-                },
-                # Keep a reference to the pressure-level payload for the
-                # upper-air features without duplicating the full timeseries.
-                "hourly_meta": {k: v for k, v in payload.items() if k not in ("hourly", "city")},
-            },
+            "fetched_at": fetched_at,
+            "source": source,
+            "payload": doc_payload,
         }
         docs.append(doc)
 
@@ -450,7 +663,10 @@ def upsert_batch(collection, docs: list[dict]) -> tuple[int, int]:
     ops = [UpdateOne({"_id": d["_id"]}, {"$setOnInsert": d}, upsert=True) for d in docs]
 
     try:
-        result = collection.bulk_write(ops, ordered=False)
+        result = run_with_mongo_retries(
+            lambda: collection.bulk_write(ops, ordered=False),
+            label="backfill bulk_write",
+        )
     except BulkWriteError as bwe:
         details = bwe.details or {}
         write_errors = details.get("writeErrors") or []
@@ -506,6 +722,19 @@ def parse_args():
         help="Also fill the last N days from the forecast API (default: 0)",
     )
     parser.add_argument(
+        "--recent-only",
+        nargs="?",
+        const=0,
+        default=None,
+        type=_positive_int,
+        metavar="DAYS",
+        help=(
+            "Skip the lagging ERA5 archive API and run ONLY the fast batched "
+            "forecast-API recent top-up (optional day count; defaults to --recent "
+            f"or {DEFAULT_RECENT_ONLY_DAYS} days)"
+        ),
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help=(
@@ -537,9 +766,7 @@ def parse_args():
         default=180,
         help="Days per API request chunk (default: 180)",
     )
-    default_mongo = os.getenv("MONGO_URI") or os.getenv(
-        "MONGO_URL", "mongodb://admin:weatherpass123@localhost:27017/weather_db?authSource=admin"
-    )
+    default_mongo = os.getenv("MONGO_URI") or os.getenv("MONGO_URL") or ""
     if "@mongodb:27017" in default_mongo and not os.path.exists("/.dockerenv"):
         default_mongo = default_mongo.replace("@mongodb:27017", "@localhost:27017")
 
@@ -551,15 +778,34 @@ def parse_args():
     args = parser.parse_args()
     if args.days is not None:
         args.start = (today - timedelta(days=args.days)).isoformat()
+    if args.recent_only is not None:
+        if args.recent_only > 0:
+            args.recent = args.recent_only
+        elif args.recent <= 0:
+            args.recent = DEFAULT_RECENT_ONLY_DAYS
     return args
 
 
+def _is_recent_only(args) -> bool:
+    return getattr(args, "recent_only", None) is not None
+
+
 def resolve_range(args) -> tuple[date, date]:
-    """Parse and validate ``--start``/``--end``.
+    """Parse and validate ``--start``/``--end`` (or ``--recent-only`` bounds).
 
     Runs before any ``MongoClient`` is constructed, so a bad range fails fast and
     offline. Exits with status 1 on an invalid or over-long range.
     """
+    if _is_recent_only(args):
+        if args.recent < 1 or args.recent > MAX_RECENT_DAYS:
+            print(
+                f"[ERROR] --recent-only window ({args.recent}d) must be in 1..{MAX_RECENT_DAYS} "
+                "days (Open-Meteo forecast API past_days limit)."
+            )
+            sys.exit(1)
+        today = date.today()
+        return today - timedelta(days=args.recent), today
+
     start_date = date.fromisoformat(args.start)
     end_date = date.fromisoformat(args.end)
 
@@ -581,14 +827,19 @@ def resolve_range(args) -> tuple[date, date]:
 
 def print_plan(args, start_date: date, end_date: date, cities, registry, wanted) -> None:
     """The human-readable plan header shared by a real run and ``--dry-run``."""
-    print(f"Backfill range : {start_date} → {end_date}")
+    if _is_recent_only(args):
+        print("Backfill mode  : recent-only (skipping ERA5 archive)")
+    else:
+        print(f"Backfill range : {start_date} → {end_date}")
     print(f"Recent fill    : {args.recent} day(s) from the forecast API")
     if wanted:
         print(f"Cities         : {len(cities)} of {len(registry)} (filtered: {', '.join(cities)})")
     else:
         print(f"Cities         : {len(cities)}")
-    print(f"Chunk size     : {args.chunk_days} days")
-    print(f"MongoDB        : {args.mongo_url.split('@')[-1]}")  # hide credentials
+    if not _is_recent_only(args):
+        print(f"Chunk size     : {args.chunk_days} days")
+    mongo_display = args.mongo_url.split("@")[-1] if args.mongo_url else "(not set)"
+    print(f"MongoDB        : {mongo_display}")  # hide credentials
 
 
 def dry_run(args, start_date: date, end_date: date) -> None:
@@ -598,11 +849,15 @@ def dry_run(args, start_date: date, end_date: date) -> None:
     the seed ``FALLBACK_CITIES`` instead of aborting, so the flag works offline.
     """
     registry = dict(FALLBACK_CITIES)
-    try:
-        with MongoClient(args.mongo_url, serverSelectionTimeoutMS=DRY_RUN_TIMEOUT_MS) as client:
-            registry = load_cities(client["weather_db"]) or dict(FALLBACK_CITIES)
-    except PyMongoError as exc:
-        print(f"[WARN] MongoDB unreachable ({exc.__class__.__name__}); using the seed list")
+    db_name = os.getenv("MONGO_DB") or DEFAULT_DB
+    if args.mongo_url:
+        try:
+            with MongoClient(args.mongo_url, serverSelectionTimeoutMS=DRY_RUN_TIMEOUT_MS) as client:
+                registry = load_cities(client[db_name]) or dict(FALLBACK_CITIES)
+        except PyMongoError as exc:
+            print(f"[WARN] MongoDB unreachable ({exc.__class__.__name__}); using the seed list")
+    else:
+        print("[WARN] MONGO_URI not set; using the seed list")
 
     wanted = parse_city_filter(args.city)
     try:
@@ -612,18 +867,28 @@ def dry_run(args, start_date: date, end_date: date) -> None:
         print(f"        known cities: {', '.join(sorted(registry))}")
         sys.exit(1)
 
-    range_days = (end_date - start_date).days + 1
-    docs_per_city = range_days * 24
-    chunks_per_city = math.ceil(range_days / args.chunk_days)
-
     print_plan(args, start_date, end_date, cities, registry, wanted)
-    print(f"Range length   : {range_days} day(s)")
-    print(f"Docs per city  : {docs_per_city} hourly documents ({range_days} days × 24 h)")
-    print(
-        f"API chunks     : {chunks_per_city} per city, "
-        f"{chunks_per_city * len(cities)} total ({args.chunk_days}-day chunks)"
-    )
-    print(f"Planned writes : {docs_per_city * len(cities)} hourly documents (estimate)")
+    if _is_recent_only(args):
+        docs_per_city = args.recent * 24
+        batch_calls = max(1, math.ceil(len(cities) / RECENT_BATCH_SIZE))
+        print(f"Range length   : {args.recent} day(s) (recent forecast API only)")
+        print(f"Docs per city  : {docs_per_city} hourly documents ({args.recent} days × 24 h)")
+        print(
+            f"API calls      : {batch_calls} batched forecast call(s) "
+            f"(up to {RECENT_BATCH_SIZE} stations/call; 0 ERA5 archive calls)"
+        )
+        print(f"Planned writes : {docs_per_city * len(cities)} hourly documents (estimate)")
+    else:
+        range_days = (end_date - start_date).days + 1
+        docs_per_city = range_days * 24
+        chunks_per_city = math.ceil(range_days / args.chunk_days)
+        print(f"Range length   : {range_days} day(s)")
+        print(f"Docs per city  : {docs_per_city} hourly documents ({range_days} days × 24 h)")
+        print(
+            f"API chunks     : {chunks_per_city} per city, "
+            f"{chunks_per_city * len(cities)} total ({args.chunk_days}-day chunks)"
+        )
+        print(f"Planned writes : {docs_per_city * len(cities)} hourly documents (estimate)")
     print()
     print("[DRY RUN] range validated — no Open-Meteo request, no MongoDB write.")
 
@@ -631,7 +896,7 @@ def dry_run(args, start_date: date, end_date: date) -> None:
 def main():
     args = parse_args()
 
-    if not args.mongo_url:
+    if not args.mongo_url and not args.dry_run:
         print("[ERROR] MONGO_URI is not set. Pass --mongo-url or export the env var.")
         sys.exit(1)
 
@@ -642,8 +907,9 @@ def main():
         dry_run(args, start_date, end_date)
         sys.exit(0)
 
+    db_name = os.getenv("MONGO_DB") or DEFAULT_DB
     client = MongoClient(args.mongo_url)
-    db = client["weather_db"]
+    db = client[db_name]
     collection = db["raw_weather"]
 
     # Match the deployed station registry when it exists; fall back to the seed
@@ -679,117 +945,130 @@ def main():
     # ordering (which the accounting and the abort semantics rely on) is kept,
     # memory stays bounded to one round of payloads, and one stalled request
     # no longer blocks the other thirteen.
-    chunks_per_city = math.ceil((end_date - start_date).days + 1) / args.chunk_days
-    rounds = max(1, math.ceil(chunks_per_city))
+    with requests.Session() as session:
+        if not _is_recent_only(args):
+            chunks_per_city = math.ceil((end_date - start_date).days + 1) / args.chunk_days
+            rounds = max(1, math.ceil(chunks_per_city))
 
-    for index in range(rounds):
-        tasks = []
-        for city, (lat, lon) in cities.items():
-            chunk_start = start_date + timedelta(days=index * args.chunk_days)
-            if chunk_start > end_date:
-                continue
-            chunk_end = min(chunk_start + timedelta(days=args.chunk_days - 1), end_date)
-            tasks.append((city, lat, lon, chunk_start, chunk_end))
+            for index in range(rounds):
+                tasks = []
+                for city, (lat, lon) in cities.items():
+                    chunk_start = start_date + timedelta(days=index * args.chunk_days)
+                    if chunk_start > end_date:
+                        continue
+                    chunk_end = min(chunk_start + timedelta(days=args.chunk_days - 1), end_date)
+                    tasks.append((city, lat, lon, chunk_start, chunk_end))
 
-        if not tasks:
-            continue
+                if not tasks:
+                    continue
 
-        print(f"── Historical chunk {index + 1}/{rounds}: {len(tasks)} station(s)")
-        payloads = _fetch_all(tasks, fetch_historical_chunk)
+                print(f"── Historical chunk {index + 1}/{rounds}: {len(tasks)} station(s)")
+                payloads = fetch_historical_batch(tasks, session=session)
 
-        for (city, _lat, _lon, chunk_start, chunk_end), payload in zip(tasks, payloads):
-            print(f"   {city} {chunk_start} → {chunk_end} … ", end="", flush=True)
+                for (city, _lat, _lon, chunk_start, chunk_end), payload in zip(tasks, payloads):
+                    print(f"   {city} {chunk_start} → {chunk_end} … ", end="", flush=True)
 
-            if payload is None:
-                print("FAILED — skipping chunk")
-                api_failures += 1
-                consecutive_failures += 1
-                continue
-            consecutive_failures = 0
+                    if payload is None:
+                        print("FAILED — skipping chunk")
+                        api_failures += 1
+                        consecutive_failures += 1
+                        continue
+                    consecutive_failures = 0
 
-            docs = build_documents(city, payload)
-            print(f"{len(docs)} hourly records … ", end="", flush=True)
+                    docs = build_documents(city, payload, source=HISTORICAL_SOURCE)
+                    print(f"{len(docs)} hourly records … ", end="", flush=True)
 
-            if not docs:
-                # A 200 with no hourly rows is a missing chunk, not a success:
-                # nothing about this range was written.
-                print("EMPTY — no hourly rows in the response")
-                api_failures += 1
-                continue
+                    if not docs:
+                        # A 200 with no hourly rows is a missing chunk, not a success:
+                        # nothing about this range was written.
+                        print("EMPTY — no hourly rows in the response")
+                        api_failures += 1
+                        continue
 
-            try:
-                city_inserted, city_skipped = upsert_documents(collection, docs)
-            except RuntimeError as exc:
-                print(f"\n   [ERROR] write failed for {city} {chunk_start} → {chunk_end}: {exc}")
-                print(f"::error title=Backfill write failure::{city}: {exc}")
-                write_failures += 1
-                aborted = True
-                break
+                    try:
+                        city_inserted, city_skipped = upsert_documents(collection, docs)
+                    except RuntimeError as exc:
+                        print(
+                            f"\n   [ERROR] write failed for {city} {chunk_start} → {chunk_end}: "
+                            f"{exc}"
+                        )
+                        print(f"::error title=Backfill write failure::{city}: {exc}")
+                        write_failures += 1
+                        aborted = True
+                        break
 
-            print(f"inserted={city_inserted}, skipped(already existed)={city_skipped}")
-            total_inserted += city_inserted
-            total_skipped += city_skipped
-            if city_inserted + city_skipped != len(docs):
-                write_failures += 1
-                print(
-                    f"   [ERROR] accounting mismatch for {city} {chunk_start} → "
-                    f"{chunk_end}: inserted({city_inserted}) + skipped({city_skipped}) "
-                    f"!= fetched({len(docs)})"
-                )
+                    print(f"inserted={city_inserted}, skipped(already existed)={city_skipped}")
+                    total_inserted += city_inserted
+                    total_skipped += city_skipped
+                    if city_inserted + city_skipped != len(docs):
+                        write_failures += 1
+                        print(
+                            f"   [ERROR] accounting mismatch for {city} {chunk_start} → "
+                            f"{chunk_end}: inserted({city_inserted}) + skipped({city_skipped}) "
+                            f"!= fetched({len(docs)})"
+                        )
 
-        if aborted:
-            break
-        if consecutive_failures >= MAX_CONSECUTIVE_FETCH_FAILURES:
-            print(
-                f"::warning title=Backfill provider unreachable::"
-                f"{consecutive_failures} consecutive fetch failures; stopping the run."
-            )
-            break
-        time.sleep(REQUEST_DELAY_SECONDS)
+                if aborted:
+                    break
+                if consecutive_failures >= MAX_CONSECUTIVE_FETCH_FAILURES:
+                    print(
+                        f"::warning title=Backfill provider unreachable::"
+                        f"{consecutive_failures} consecutive fetch failures; stopping the run."
+                    )
+                    break
+                time.sleep(REQUEST_DELAY_SECONDS)
 
-    # The archive lags real time by a few days; fill the window the UI charts.
-    if args.recent > 0 and not aborted and consecutive_failures < MAX_CONSECUTIVE_FETCH_FAILURES:
-        now = datetime.now(tz=timezone.utc)
-        print(f"\n── Recent fill (last {args.recent} days, forecast API)")
-        recent_tasks = [(city, lat, lon, args.recent) for city, (lat, lon) in cities.items()]
-        recent_payloads = _fetch_all(recent_tasks, fetch_recent_chunk)
+        # The archive lags real time by a few days; fill the window the UI charts.
+        if (
+            args.recent > 0
+            and not aborted
+            and consecutive_failures < MAX_CONSECUTIVE_FETCH_FAILURES
+        ):
+            now = datetime.now(tz=timezone.utc)
+            print(f"\n── Recent fill (last {args.recent} days, forecast API)")
+            recent_tasks = [(city, lat, lon, args.recent) for city, (lat, lon) in cities.items()]
+            recent_payloads = fetch_recent_batch(recent_tasks, session=session)
 
-        for (city, _lat, _lon, _days), payload in zip(recent_tasks, recent_payloads):
-            print(f"   {city} … ", end="", flush=True)
-            if payload is None:
-                print("FAILED — skipping")
-                api_failures += 1
-                consecutive_failures += 1
-                continue
-            consecutive_failures = 0
+            for (city, _lat, _lon, _days), payload in zip(recent_tasks, recent_payloads):
+                print(f"   {city} … ", end="", flush=True)
+                if payload is None:
+                    print("FAILED — skipping")
+                    api_failures += 1
+                    consecutive_failures += 1
+                    continue
+                consecutive_failures = 0
 
-            # The response also carries tomorrow's forecast; keep only what
-            # has already happened.
-            docs = [doc for doc in build_documents(city, payload) if doc["timestamp"] <= now]
-            if not docs:
-                print("EMPTY — no past hourly rows in the response")
-                api_failures += 1
-                continue
+                # The response also carries tomorrow's forecast; keep only what
+                # has already happened. Tag distinctly from ERA5 archive rows.
+                docs = [
+                    doc
+                    for doc in build_documents(city, payload, source=RECENT_SOURCE)
+                    if doc["timestamp"] <= now
+                ]
+                if not docs:
+                    print("EMPTY — no past hourly rows in the response")
+                    api_failures += 1
+                    continue
 
-            try:
-                city_inserted, city_skipped = upsert_documents(collection, docs)
-            except RuntimeError as exc:
-                print(f"\n   [ERROR] write failed for {city} (recent fill): {exc}")
-                print(f"::error title=Backfill write failure::{city} (recent fill): {exc}")
-                write_failures += 1
-                aborted = True
-                break
+                try:
+                    city_inserted, city_skipped = upsert_documents(collection, docs)
+                except RuntimeError as exc:
+                    print(f"\n   [ERROR] write failed for {city} (recent fill): {exc}")
+                    print(f"::error title=Backfill write failure::{city} (recent fill): {exc}")
+                    write_failures += 1
+                    aborted = True
+                    break
 
-            print(f"inserted={city_inserted}, skipped={city_skipped}")
-            total_inserted += city_inserted
-            total_skipped += city_skipped
-            if city_inserted + city_skipped != len(docs):
-                write_failures += 1
-                print(
-                    f"   [ERROR] accounting mismatch for {city} (recent fill): "
-                    f"inserted({city_inserted}) + skipped({city_skipped}) "
-                    f"!= fetched({len(docs)})"
-                )
+                print(f"inserted={city_inserted}, skipped={city_skipped}")
+                total_inserted += city_inserted
+                total_skipped += city_skipped
+                if city_inserted + city_skipped != len(docs):
+                    write_failures += 1
+                    print(
+                        f"   [ERROR] accounting mismatch for {city} (recent fill): "
+                        f"inserted({city_inserted}) + skipped({city_skipped}) "
+                        f"!= fetched({len(docs)})"
+                    )
 
     client.close()
 

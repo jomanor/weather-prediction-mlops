@@ -212,3 +212,236 @@ class TestIngestionPipelineIntegration:
         with patch.object(ingest_weather, "MongoClient", return_value=client):
             with patch.dict(os.environ, {"MONGO_URI": "mongodb://localhost:27017"}):
                 assert ingest_weather.ingest() == 1
+
+
+class TestEndToEndOfflinePipeline:
+    """Offline smoke test spanning features -> train -> promote -> inference -> verify -> drift."""
+
+    def test_full_mlops_loop_passes_without_cross_stage_schema_drift(self, monkeypatch):
+        from datetime import datetime, timedelta, timezone
+
+        import numpy as np
+
+        from pipeline import drift, features, inference, settings, train, verify
+
+        # In-memory GridFS stand-in so mongomock does not need real GridFS chunks.
+        class _MemGridOut:
+            def __init__(self, data: bytes):
+                self._data = data
+
+            def read(self) -> bytes:
+                return self._data
+
+        class _MemGridFS:
+            def __init__(self):
+                self.files: dict = {}
+
+            def put(self, handle, *, _id, filename):
+                self.files[_id] = handle.read()
+
+            def get(self, file_id):
+                return _MemGridOut(self.files[file_id])
+
+            def exists(self, file_id):
+                return file_id in self.files
+
+            def delete(self, file_id):
+                self.files.pop(file_id, None)
+
+        client = mongomock.MongoClient()
+        db = client[settings.DB_NAME]
+        fs = _MemGridFS()
+        rng = np.random.default_rng(123)
+
+        # 1. Seed raw_weather: 2 cities x 168 hourly observations (7 days for 24h purge + CQR)
+        #    plus an interleaved :15 live observation on the newest hour.
+        start = datetime(2026, 5, 1, 0, 0, tzinfo=timezone.utc)
+        raw_docs = []
+        for city, (lat, lon, elev) in (
+            ("Madrid", (40.4168, -3.7038, 667.0)),
+            ("Valencia", (39.4699, -0.3763, 15.0)),
+        ):
+            db[settings.CITIES_COLLECTION].insert_one(
+                {"name": city, "latitude": lat, "longitude": lon}
+            )
+            for h in range(168):
+                ts = start + timedelta(hours=h)
+                temp = 16.0 + 4.0 * np.sin(2.0 * np.pi * h / 24.0) + 0.03 * h + rng.normal(0, 0.4)
+                rain_mm = 1.8 if (h % 9 == 0) else 0.0
+                raw_docs.append(
+                    {
+                        "_id": f"{city}_{int(ts.timestamp())}",
+                        "city": city,
+                        "timestamp": ts,
+                        "source": "live",
+                        "payload": {
+                            "latitude": lat,
+                            "longitude": lon,
+                            "utc_offset_seconds": 3600,
+                            "elevation": elev,
+                            "current": {
+                                "temperature_2m": float(temp),
+                                "apparent_temperature": float(temp - 0.5),
+                                "relative_humidity_2m": float(55.0 + 10.0 * (rain_mm > 0)),
+                                "surface_pressure": float(1013.0 - 0.05 * elev + rng.normal(0, 1)),
+                                "pressure_msl": float(1015.0 + rng.normal(0, 1)),
+                                "dew_point_2m": float(temp - (2.0 if rain_mm > 0 else 8.0)),
+                                "wind_speed_10m": 6.0,
+                                "wind_direction_10m": 250.0,
+                                "wind_gusts_10m": 9.0,
+                                "wind_speed_80m": 9.5,
+                                "wind_direction_80m": 255.0,
+                                "cloud_cover": 80.0 if rain_mm > 0 else 15.0,
+                                "precipitation": rain_mm,
+                                "rain": rain_mm,
+                                "snowfall": 0.0,
+                                "visibility": 20000.0,
+                                "shortwave_radiation": 250.0,
+                                "cape": 50.0 if rain_mm > 0 else 0.0,
+                                "weather_code": 61.0 if rain_mm > 0 else 1.0,
+                            },
+                        },
+                    }
+                )
+        db[settings.RAW_COLLECTION].insert_many(raw_docs)
+
+        # 2. Run real compact base feature stage (exact Phase 2D production path).
+        from bson import BSON
+
+        frame = features.extract_weather_data(db[settings.RAW_COLLECTION])
+        frame = features.add_local_hour(frame)
+
+        clean = (
+            frame.dropna(subset=["city", "timestamp", *features.OBSERVATION_INPUT_COLUMNS])
+            .drop_duplicates(subset=["city", "timestamp"], keep="first")
+            .pipe(features.add_feature_id)
+        )
+        compact_docs = features.feature_documents(clean, compact=True)
+        # Verify 9x BSON compaction on persisted weather_features documents.
+        assert max(len(BSON.encode(doc)) for doc in compact_docs) <= 520
+        assert all(
+            "target_temp_1h" not in doc and "temperature_lag_1h" not in doc for doc in compact_docs
+        )
+        db[settings.FEATURES_COLLECTION].insert_many(compact_docs)
+
+        # 3. Train 1h temp (residual + CQR + optional Ridge blend) & rain (Platt calibrated).
+        monkeypatch.setattr(train, "GridFS", lambda _db: fs)
+        loaded_df = train.load_features(db)
+        assert {"solar_elev", "vpd", "theta_e", "upwind_temp_diff", "target_temp_1h"}.issubset(
+            loaded_df.columns
+        )
+        horizon_df = loaded_df.dropna(subset=["target_temp_1h", "target_will_rain_1h"])
+        train_df, val_df, test_df, split_meta = train.temporal_split(horizon_df)
+        assert split_meta["purge_hours"] == 24
+
+        temp_res = train.train_temperature_prediction_model(
+            horizon_df, train_df, val_df, test_df, 1
+        )
+        rain_res = train.train_rain_prediction_model(horizon_df, train_df, val_df, test_df, 1)
+
+        # Verify P0-1 end-to-end: by_hour_of_day has populated non-zero slices across hours!
+        populated_hours = [s for s in temp_res[7]["by_hour_of_day"] if s["n"] > 0]
+        assert len(populated_hours) >= 12
+        assert temp_res.target_mode == "residual"
+        assert temp_res.calibration["method"] == "cqr"
+        assert len(rain_res.calibration["reliability_bins"]) == 10
+
+        train.save_model(
+            temp_res[0],
+            train.model_name("temp", 1, temp_res[1]),
+            model_type=temp_res[1],
+            target="temperature",
+            horizon=1,
+            features=temp_res[6],
+            metrics=temp_res[3],
+            important_features=temp_res[2],
+            params=temp_res[4],
+            split=split_meta,
+            interval=temp_res[5],
+            calibration=temp_res.calibration,
+            diagnostics=temp_res[7],
+            target_mode=temp_res.target_mode,
+            quantile_models=temp_res.quantile_models,
+            reference_distribution=temp_res.reference_distribution,
+            client=client,
+        )
+        train.save_model(
+            rain_res[0],
+            train.model_name("rain", 1, rain_res[1]),
+            model_type=rain_res[1],
+            target="rain",
+            horizon=1,
+            features=rain_res[6],
+            metrics=rain_res[3],
+            important_features=rain_res[2],
+            params=rain_res[4],
+            split=split_meta,
+            calibration=rain_res.calibration,
+            diagnostics=rain_res[7],
+            target_mode=rain_res.target_mode,
+            reference_distribution=rain_res.reference_distribution,
+            client=client,
+        )
+
+        # Promote both models to production.
+        db[settings.REGISTRY_COLLECTION].update_many({}, {"$set": {"stage": "production"}})
+
+        # 4. Run real inference loading artifacts from GridFS with SHA-256 verification!
+        temp_payload, temp_meta = inference.load_latest_model(db, fs, "temp_prediction_1h")
+        rain_payload, rain_meta = inference.load_latest_model(db, fs, "rain_prediction_1h")
+        assert temp_payload is not None and rain_payload is not None
+
+        # Score the second-to-last hour via the real 48h bulk tail loader + RAM materialization
+        # so verify.py has a matured live target observation 1h later and zero features are missing!
+        score_ts = start + timedelta(hours=166)
+        needed_cols = set(temp_payload["features"]) | set(rain_payload["features"])
+        score_df = inference.load_latest_features(db, needed_cols, now=score_ts)
+        assert needed_cols.issubset(score_df.columns)
+
+        pred_out = inference.run_inference(
+            temp_payload, rain_payload, score_df, temp_meta, rain_meta, horizon=1
+        )
+        assert list(pred_out.columns) == inference.output_schema_columns()
+        assert len(pred_out) == 2
+        assert (pred_out["temp_lower"] <= pred_out["predicted_temperature"]).all()
+        assert (pred_out["predicted_temperature"] <= pred_out["temp_upper"]).all()
+        assert pred_out["predicted_rain"].between(0.0, 1.0).all()
+
+        for row in pred_out.to_dict("records"):
+            doc = {k: inference._mongo_value(v) for k, v in row.items()}
+            db[settings.PREDICTIONS_COLLECTION].replace_one({"_id": doc["_id"]}, doc, upsert=True)
+
+        # 5. Run verify scoring both temperature and rain against the real live target hour.
+        now_verify = start + timedelta(hours=168)
+        monkeypatch.setattr(
+            verify,
+            "_upsert_batch",
+            lambda col, batch, now: (
+                sum(
+                    (
+                        0
+                        if col.update_one(
+                            {"_id": d["_id"]}, verify._error_update(d, now), upsert=True
+                        ).upserted_id
+                        is None
+                        else 1
+                    )
+                    for d in batch
+                ),
+                0,
+            ),
+        )
+        v_res = verify.verify_predictions(db, now=now_verify)
+        assert v_res["stats"]["scored"] == 2
+        assert v_res["stats"]["rain_scored"] == 2
+        assert v_res["metrics"]["horizons"][1]["7d"]["rain_n"] == 2
+        # Compact prediction_errors schema (~360 B with scored_at).
+        for err_doc in db[settings.PREDICTION_ERRORS_COLLECTION].find({}):
+            assert len(BSON.encode(err_doc)) <= 380
+
+        # 6. Run online drift check persisting into drift_reports.
+        d_report = drift.run_drift_check(
+            db, serving_window_days=2, reference_window_days=7, now=now_verify
+        )
+        assert db[settings.DRIFT_REPORTS_COLLECTION].count_documents({}) == 1
+        assert set(d_report["features"]) == set(drift.CORE_DRIFT_FEATURES)

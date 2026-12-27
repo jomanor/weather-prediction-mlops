@@ -1,18 +1,21 @@
 """Back up the Mongo collections that matter, and restore them into a scratch DB.
 
 PLAT-04. The production database is a 512 MB Atlas free tier whose bulk is
-``weather_features`` (262 MiB, rebuildable from ``raw_weather``). The three
-collections whose loss is unrecoverable — ``model_registry`` (which model is
-served and the GridFS ids behind it), ``weather_predictions`` and
-``prediction_errors`` — are small. This script dumps only those three, records
-``weather_features`` as metadata (document count and indexes) without touching
-its documents, and writes a manifest with the per-collection document count and
-sha256 so a truncated or edited dump cannot be restored silently.
+``weather_features`` (262 MiB, rebuildable from ``raw_weather``). The
+collections whose loss is unrecoverable -- ``cities``, ``model_registry`` (which
+model is served and the GridFS ids behind it), ``model_shadow``, GridFS
+``fs.files`` and ``fs.chunks`` (the model artifact binaries themselves),
+``weather_predictions`` and ``prediction_errors`` -- are small. This script
+dumps those collections, records ``weather_features`` as metadata (document
+count and indexes) without touching its documents, and writes a manifest with
+the per-collection document count and sha256 so a truncated or edited dump
+cannot be restored silently.
 
-The dump is Extended JSON (one document per line), so ``ObjectId``, ``datetime``
-and every other BSON type round-trip exactly. Backing up only reads from Mongo;
-restoring writes to a **separate** database and refuses to run when
-``--target-db`` names the source database.
+The dump is Extended JSON (one document per line), so ``ObjectId``, ``datetime``,
+``Binary`` GridFS chunks and every other BSON type round-trip exactly. Backing
+up only reads from Mongo; restoring writes to a **separate** database and
+refuses to run when ``--target-db`` names the source database or a MongoDB
+system database.
 
 Usage::
 
@@ -42,8 +45,17 @@ from bson import json_util
 from pymongo import MongoClient
 
 DEFAULT_DB = "weather_db"
-#: Small collections whose loss cannot be rebuilt from anything else.
-DATA_COLLECTIONS = ("model_registry", "weather_predictions", "prediction_errors")
+#: Collections whose loss cannot be rebuilt (including GridFS model binaries
+#: so restored ``model_registry`` entries keep intact ``gridfs_file_id`` targets).
+DATA_COLLECTIONS = (
+    "cities",
+    "model_registry",
+    "model_shadow",
+    "fs.files",
+    "fs.chunks",
+    "weather_predictions",
+    "prediction_errors",
+)
 #: Derived, 262 MiB in production: metadata only, never the documents.
 METADATA_ONLY = ("weather_features",)
 SUPPORTED_COLLECTIONS = DATA_COLLECTIONS + METADATA_ONLY
@@ -51,6 +63,10 @@ MANIFEST = "manifest.json"
 FORMAT = "weather-prediction-mlops/mongo-jsonl-v1"
 #: Never a restore target, even with --yes.
 SYSTEM_DATABASES = frozenset({"admin", "config", "local"})
+#: Restore batch limits: cap both doc count and serialized byte volume so
+#: 255 KiB GridFS ``fs.chunks`` documents never exceed MongoDB's 48 MiB limit.
+RESTORE_BATCH_DOCS = 1000
+RESTORE_BATCH_MAX_BYTES = 8 * 1024 * 1024
 
 
 class BackupError(RuntimeError):
@@ -127,7 +143,7 @@ def backup(mongo_uri: str, out_dir: str | Path, collections) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     db_name = source_db_name(mongo_uri)
 
-    client = MongoClient(mongo_uri)
+    client = MongoClient(mongo_uri, tz_aware=True)
     try:
         db = client[db_name]
         entries: dict[str, dict] = {}
@@ -239,21 +255,36 @@ def _refuse_unsafe_target(manifest: dict, mongo_uri: str, target_db: str) -> Non
         )
 
 
+def _ensure_gridfs_indexes(target_db, restored_collections: set[str]) -> None:
+    """Create standard GridFS indexes when GridFS collections were restored."""
+    if "fs.chunks" in restored_collections:
+        target_db["fs.chunks"].create_index([("files_id", 1), ("n", 1)], unique=True)
+    if "fs.files" in restored_collections:
+        target_db["fs.files"].create_index([("filename", 1), ("uploadDate", 1)])
+
+
 def _load_collection(target_db, name: str, path: Path) -> int:
     if name in target_db.list_collection_names():
         target_db.drop_collection(name)
     collection = target_db[name]
     inserted = 0
     batch: list[dict] = []
+    batch_bytes = 0
     with path.open(encoding="utf-8") as handle:
         for line in handle:
             if not line.strip():
                 continue
-            batch.append(json_util.loads(line))
-            if len(batch) >= 1000:
+            line_bytes = len(line.encode("utf-8"))
+            if batch and (
+                len(batch) >= RESTORE_BATCH_DOCS
+                or batch_bytes + line_bytes > RESTORE_BATCH_MAX_BYTES
+            ):
                 collection.insert_many(batch, ordered=True)
                 inserted += len(batch)
                 batch = []
+                batch_bytes = 0
+            batch.append(json_util.loads(line))
+            batch_bytes += line_bytes
     if batch:
         collection.insert_many(batch, ordered=True)
         inserted += len(batch)
@@ -277,7 +308,7 @@ def restore_backup(dump_dir: str | Path, mongo_uri: str, target_db: str) -> dict
     _verify_entries(Path(dump_dir), manifest)
 
     loaded: dict[str, int] = {}
-    client = MongoClient(mongo_uri)
+    client = MongoClient(mongo_uri, tz_aware=True)
     try:
         db = client[target_db]
         for name, entry in manifest["collections"].items():
@@ -285,6 +316,7 @@ def restore_backup(dump_dir: str | Path, mongo_uri: str, target_db: str) -> dict
                 continue
             loaded[name] = _load_collection(db, name, Path(dump_dir) / entry["file"])
             print(f"{name}: restored {loaded[name]} doc(s) into {target_db}")
+        _ensure_gridfs_indexes(db, set(loaded))
     finally:
         client.close()
     return loaded
@@ -311,7 +343,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--collections",
         default=",".join(SUPPORTED_COLLECTIONS),
-        help="comma separated collections to dump (default: all four)",
+        help="comma separated collections to dump (default: all supported collections)",
     )
     parser.add_argument(
         "--target-db",

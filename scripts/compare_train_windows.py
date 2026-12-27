@@ -27,6 +27,7 @@ import argparse
 import os
 import sys
 import time
+from datetime import timedelta
 
 import numpy as np
 import pandas as pd
@@ -89,7 +90,7 @@ def window_frame(df: pd.DataFrame, window_days: int) -> pd.DataFrame:
     if not window_days:
         return df
     stamps = _timestamps(df)
-    cutoff = stamps.max() - pd.Timedelta(days=window_days)
+    cutoff = stamps.max() - timedelta(days=window_days)
     return df[stamps > cutoff]
 
 

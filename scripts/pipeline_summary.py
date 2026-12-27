@@ -303,17 +303,29 @@ def prediction_coverage_lines(stats: dict[int, dict], available: int) -> list[st
 
 
 def latest_registry_models(db) -> list[dict]:
-    """Newest registry document per ``(model_type, horizon_hours)`` with drift data."""
-    cursor = db["model_registry"].find(
-        {"diagnostics.drift_psi": {"$exists": True}},
-        sort=[("timestamp", -1)],
-        limit=DRIFT_MODEL_LIMIT,
-    )
-    latest: dict[tuple, dict] = {}
-    for doc in cursor:
-        key = (doc.get("model_type"), doc.get("horizon_hours"))
-        latest.setdefault(key, doc)
-    return list(latest.values())
+    """Newest active registry document per ``(target, horizon_hours)`` with drift data.
+
+    Prefers ``stage="production"`` so old superseded or unpromoted algorithms do
+    not trigger false skill warnings. Falls back to non-superseded docs only on
+    a fresh database that has no promoted production models yet.
+    """
+
+    def _collect(query: dict) -> list[dict]:
+        cursor = db["model_registry"].find(
+            query,
+            sort=[("timestamp", -1)],
+            limit=DRIFT_MODEL_LIMIT,
+        )
+        latest: dict[tuple, dict] = {}
+        for doc in cursor:
+            key = (doc.get("target") or doc.get("model_type"), doc.get("horizon_hours"))
+            latest.setdefault(key, doc)
+        return list(latest.values())
+
+    production = _collect({"stage": "production", "diagnostics.drift_psi": {"$exists": True}})
+    if production:
+        return production
+    return _collect({"stage": {"$ne": "superseded"}, "diagnostics.drift_psi": {"$exists": True}})
 
 
 #: Metric that ranks a slot's candidates: the honest test-split number the
@@ -381,14 +393,64 @@ def promotion_candidates(db) -> list[str]:
     return lines
 
 
-def summary_and_warning(db) -> tuple[list[str], str | None]:
+def _latest_feature_timestamp(db) -> datetime | None:
+    """Newest ``weather_features.timestamp`` via per-city indexed lookups.
+
+    ``weather_features`` only carries city-prefixed ``{city: 1, timestamp: -1}``
+    (Hard Rule 2), so a global ``find_one({}, sort=[("timestamp", -1)])`` would
+    trigger a blocking sort over ~262 MiB on Atlas M0.
+    """
+    features = db["weather_features"]
+    newest: datetime | None = None
+    for city in features.distinct("city"):
+        if not city:
+            continue
+        doc = features.find_one(
+            {"city": city},
+            sort=[("timestamp", -1)],
+            projection={"timestamp": 1},
+        )
+        stamp = _as_utc((doc or {}).get("timestamp"))
+        if stamp is not None and (newest is None or stamp > newest):
+            newest = stamp
+    return newest
+
+
+def _newest_prediction_timestamp(
+    db, prediction_stats: dict[int, dict] | None = None
+) -> datetime | None:
+    """Newest ``weather_predictions.source_timestamp`` without an unindexed global sort."""
+    if prediction_stats:
+        stamps = [entry["newest"] for entry in prediction_stats.values() if entry.get("newest")]
+        if stamps:
+            return max(stamps)
+
+    predictions = db["weather_predictions"]
+    newest: datetime | None = None
+    for city in predictions.distinct("city"):
+        if not city:
+            continue
+        doc = predictions.find_one(
+            {"city": city},
+            sort=[("source_timestamp", -1)],
+            projection={"source_timestamp": 1},
+        )
+        stamp = _as_utc((doc or {}).get("source_timestamp"))
+        if stamp is not None and (newest is None or stamp > newest):
+            newest = stamp
+    return newest
+
+
+def summary_and_warning(
+    db, *, prediction_stats: dict[int, dict] | None = None
+) -> tuple[list[str], str | None]:
     """All summary lines, plus the skill-degradation ``::warning`` body."""
     features = db["weather_features"]
     count = features.count_documents({})
-    latest = features.find_one({}, sort=[("timestamp", -1)], projection={"timestamp": 1}) or {}
+    latest_feature_ts = _latest_feature_timestamp(db)
     lines = [
-        f"- `weather_features`: {count} rows, latest {_iso(latest.get('timestamp'))} "
-        f"(age {_age(latest.get('timestamp'))})"
+        f"- `weather_features`: {count} rows, latest {_iso(latest_feature_ts)} "
+        f"(age {_age(latest_feature_ts)})"
     ]
 
     model = db["model_registry"].find_one({}, sort=[("timestamp", -1)])
@@ -403,15 +465,10 @@ def summary_and_warning(db) -> tuple[list[str], str | None]:
     else:
         lines.append("- `model_registry`: no documents")
 
-    newest = (
-        db["weather_predictions"].find_one(
-            {}, sort=[("source_timestamp", -1)], projection={"source_timestamp": 1}
-        )
-        or {}
-    )
+    newest_pred_ts = _newest_prediction_timestamp(db, prediction_stats)
     lines.append(
         f"- `weather_predictions`: newest source_timestamp "
-        f"{_iso(newest.get('source_timestamp'))} (age {_age(newest.get('source_timestamp'))})"
+        f"{_iso(newest_pred_ts)} (age {_age(newest_pred_ts)})"
     )
 
     drift_lines, warning = drift_report(latest_registry_models(db))
@@ -427,8 +484,8 @@ def summary_and_warnings(db) -> tuple[list[str], list[tuple[str, str]]]:
     prediction line, and its ``::warning`` (below 90 % city coverage) joins the
     skill-degradation one. Neither ever fails the run.
     """
-    lines, skill_warning = summary_and_warning(db)
     stats = prediction_horizon_stats(db)
+    lines, skill_warning = summary_and_warning(db, prediction_stats=stats)
     available = available_cities(db)
     lines.extend(prediction_coverage_lines(stats, available))
 
@@ -456,7 +513,7 @@ def main() -> int:
             return 0
         client = MongoClient(uri, serverSelectionTimeoutMS=5_000)
         try:
-            lines, warnings = summary_and_warnings(client[DB_NAME])
+            lines, warnings = summary_and_warnings(client[os.getenv("MONGO_DB") or DB_NAME])
         finally:
             client.close()
     except Exception as exc:  # noqa: BLE001 - a summary must never fail the pipeline

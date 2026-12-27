@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Uptime monitor for the public API (repo-local, no external account).
 #
-# Probes ``/api/health/ready`` (Mongo readiness) and ``/api/models`` (a real
-# data read) with curl, then keeps exactly ONE GitHub issue in sync, matched by
+# Probes ``/api/v1/health`` (liveness), ``/api/v1/health/ready`` (Mongo
+# readiness), and ``/api/v1/models?slim=1`` (a real compact data read) with
+# compressed curl, then keeps exactly ONE GitHub issue in sync, matched by
 # title. On failure it opens the issue (or updates its body when it already
 # exists); on recovery it comments and closes it.
 #
@@ -72,7 +73,7 @@ probe() {
 
     while :; do
         curl_rc=0
-        http=$(curl -sS --max-time "$TIMEOUT" -o "$WORKDIR/body" -w '%{http_code}' \
+        http=$(curl -sS --compressed --max-time "$TIMEOUT" -o "$WORKDIR/body" -w '%{http_code}' \
             "$BASE_URL$path" 2>"$WORKDIR/err") || curl_rc=$?
         http=${http:-000}
         err=$(tr '\n' ' ' <"$WORKDIR/err" | cut -c1-200)
@@ -245,8 +246,9 @@ main() {
     fi
 
     local healthy=1
-    probe ready /api/health/ready '"status":"ok"' || healthy=0
-    probe models /api/models '"count":' || healthy=0
+    probe health /api/v1/health '"status":"ok"' || healthy=0
+    probe ready /api/v1/health/ready '"status":"ok"' || healthy=0
+    probe models '/api/v1/models?slim=1' '"count":' || healthy=0
 
     local number
     number=$(open_issue_number)

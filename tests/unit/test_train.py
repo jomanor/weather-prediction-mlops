@@ -22,7 +22,7 @@ import logging
 import re
 import sys
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -233,6 +233,34 @@ class TestTemporalSplit:
         assert sum(len(part) for part in first[:3]) == len(frame)
         assert [len(part) for part in first[:3]] == [len(part) for part in second[:3]]
 
+    def test_enforces_24h_purge_gap_across_boundaries(self):
+        # 10 days = 240 hourly timestamps across 2 cities.
+        base = datetime(2026, 1, 1)
+        rows = [
+            {
+                "city": city,
+                "timestamp": base + timedelta(hours=h),
+                "temperature": 15.0 + 0.05 * h,
+                "target_temp_24h": 15.0 + 0.05 * (h + 24),
+            }
+            for city in ("Madrid", "Valencia")
+            for h in range(240)
+        ]
+        frame = pd.DataFrame(rows)
+
+        train_df, val_df, test_df, split = train.temporal_split(frame)
+
+        assert split["kind"] == "temporal"
+        assert split["purge_hours"] == 24
+        train_max = pd.Timestamp(train_df["timestamp"].max())
+        val_min = pd.Timestamp(val_df["timestamp"].min())
+        val_max = pd.Timestamp(val_df["timestamp"].max())
+        test_min = pd.Timestamp(test_df["timestamp"].min())
+        # Every target T(t + 24h) in train_df falls strictly before val_start,
+        # and every target T(t + 24h) in val_df falls strictly before test_start.
+        assert train_max + timedelta(hours=24) < val_min
+        assert val_max + timedelta(hours=24) < test_min
+
 
 # ---------------------------------------------------------------------------
 # Honest-metric baselines
@@ -318,15 +346,15 @@ class TestIntervalOffsets:
 
 class TestReducedGrid:
     def test_long_horizon_uses_first_value_of_each_param(self):
-        # horizon < long_horizon_from (12) -> full grid.
+        # horizon < long_horizon_from (12) -> full grid (streamlined 1-combo RF).
         assert train._grid_config("gradient_boosted_trees", 1)["max_depth"] == [5, 7]
-        assert train._grid_config("random_forest", 6)["n_estimators"] == [40, 80]
+        assert train._grid_config("random_forest", 6)["n_estimators"] == [50]
         assert train._grid_config("linear", 6)["alpha"] == [0.01, 0.1]
 
         # horizon >= long_horizon_from -> one value per parameter.
         assert train._grid_config("gradient_boosted_trees", 12)["max_depth"] == [5]
         assert train._grid_config("gradient_boosted_trees", 24)["max_iter"] == [200]
-        assert train._grid_config("random_forest", 12)["n_estimators"] == [40]
+        assert train._grid_config("random_forest", 12)["n_estimators"] == [50]
         assert train._grid_config("gradient_boosted_trees", 24)["learning_rate"] == [0.1]
 
 
@@ -574,6 +602,45 @@ class TestBuildDiagnostics:
         with pytest.raises(ValueError, match="unknown diagnostics kind"):
             train.build_diagnostics(frame, frame, "target_temp_1h", "bogus")
 
+    def test_float64_hour_column_populates_all_24_hour_slices(self):
+        """Regression test for P0-1: float64 hours (0.0..23.0) must match '0'..'23'."""
+        rows = []
+        for h in range(24):
+            rows.append(
+                {
+                    "city": "Madrid",
+                    "hour": float(h),  # matches legacy Mongo float64 round-trip
+                    "precipitation": 0.0,
+                    "target_temp_1h": 20.0 + h * 0.2,
+                    "prediction": 21.0 + h * 0.2,
+                    "target_will_rain_1h": float(h % 2),
+                    "probability": 0.8 if h % 2 else 0.2,
+                    "temperature": float(h),
+                    "humidity": 50.0,
+                    "pressure": 1013.0,
+                    "pressure_msl": 1015.0,
+                    "wind_speed": 5.0,
+                    "specific_humidity": 0.01,
+                }
+            )
+        # Include a NaN hour row to ensure NaN is skipped cleanly without crashing.
+        rows.append({**rows[0], "hour": float("nan")})
+        frame = pd.DataFrame(rows)
+        assert frame["hour"].dtype == np.float64
+
+        temp_diag = train.build_diagnostics(frame, frame, "target_temp_1h", "temperature")
+        assert len(temp_diag["by_hour_of_day"]) == 24
+        for slot in temp_diag["by_hour_of_day"]:
+            assert slot["n"] == 1
+            assert slot["mae"] == pytest.approx(1.0)
+            assert slot["rmse"] == pytest.approx(1.0)
+            assert slot["bias"] == pytest.approx(1.0)
+
+        rain_diag = train.build_diagnostics(frame, frame, "target_will_rain_1h", "rain")
+        for slot in rain_diag["by_hour_of_day"]:
+            assert slot["n"] == 1
+            assert slot["brier"] == pytest.approx(0.04)
+
 
 # ---------------------------------------------------------------------------
 # Trainers end to end: candidate search -> refit -> honest test metrics
@@ -650,7 +717,14 @@ class TestTrainersEndToEnd:
         # The held-out split is the future of the frame; predictions must be finite.
         assert np.isfinite(model.predict(test_df[features])).all()
         assert params
-        assert set(interval) == {"level", "lower_offset", "upper_offset"}
+        assert {
+            "level",
+            "lower_offset",
+            "upper_offset",
+            "method",
+            "test_coverage",
+            "mean_width",
+        }.issubset(interval)
         assert interval["level"] == 0.8
         assert set(diagnostics) == {
             "by_city",
@@ -663,15 +737,24 @@ class TestTrainersEndToEnd:
         frame, train_df, val_df, test_df = split
         model, name, _important, metrics, params, interval, features, diagnostics = rain_trained
 
-        assert name in {"HistGradientBoostingClassifier", "RandomForestClassifier"}
+        assert name in {
+            "HistGradientBoostingClassifier",
+            "RandomForestClassifier",
+            "LogisticRegression",
+        }
         assert metrics["n_test"] == len(test_df)
         assert 0.0 <= metrics["auc_roc"] <= 1.0
         assert 0.0 <= metrics["auc_pr"] <= 1.0
         assert 0.0 <= metrics["brier"] <= 1.0
+        assert metrics["log_loss"] >= 0.0
+        assert 0.0 <= metrics["ece"] <= 1.0
         assert metrics["prevalence"] == pytest.approx(test_df["target_will_rain_1h"].mean())
         assert interval is None
         assert params
-        probability = model.predict_proba(test_df[features])[:, 1]
+        assert rain_trained.calibration is not None
+        assert len(rain_trained.calibration["reliability_bins"]) == 10
+        assert rain_trained.calibration["method"] in {"sigmoid", "isotonic", "uncalibrated"}
+        probability = train._positive_proba(model, test_df[features])
         assert np.all((probability >= 0.0) & (probability <= 1.0))
         assert set(diagnostics) == {
             "by_city",
@@ -679,6 +762,103 @@ class TestTrainersEndToEnd:
             "by_rain_bucket",
             "drift_psi",
         }
+
+    def test_feature_presence_filter_runs_on_train_df_only(self, split):
+        frame, train_df, val_df, test_df = split
+        t_df = train_df.copy()
+        v_df = val_df.copy()
+        te_df = test_df.copy()
+        # Feature 0% present in train_df, 100% present in val/test (>50% in combined df).
+        t_df["future_only_sensor"] = np.nan
+        v_df["future_only_sensor"] = 1.0
+        te_df["future_only_sensor"] = 1.0
+        full = pd.concat([t_df, v_df, te_df], ignore_index=True)
+
+        res = train.train_temperature_prediction_model(full, t_df, v_df, te_df, 1)
+        assert "future_only_sensor" not in res[6]
+
+    def test_temperature_cqr_calibration_is_honestly_out_of_sample(self):
+        rng = np.random.default_rng(42)
+        base = datetime(2026, 1, 1)
+        rows = []
+        # 200 hours x 2 cities -> enough for 24h purge + CQR quantile models.
+        for h in range(200):
+            for idx, city in enumerate(("Madrid", "Valencia")):
+                temp = 12.0 + 0.08 * h + 3.0 * np.sin(2 * np.pi * h / 24.0) + idx
+                noise = rng.normal(0.0, 0.5)
+                rows.append(
+                    {
+                        "city": city,
+                        "timestamp": base + timedelta(hours=h),
+                        "temperature": temp,
+                        "humidity": 55.0 + rng.normal(0.0, 5.0),
+                        "pressure": 1013.0,
+                        "pressure_msl": 1015.0,
+                        "wind_speed": 4.0 + abs(rng.normal(0.0, 1.0)),
+                        "precipitation": 0.0,
+                        "rain": 0.0,
+                        "hour": float(h % 24),
+                        "target_temp_1h": temp + 0.5 + noise,
+                        "target_will_rain_1h": 0.0,
+                    }
+                )
+        frame = pd.DataFrame(rows)
+        train_df, val_df, test_df, split_meta = train.temporal_split(frame)
+        assert split_meta["purge_hours"] == 24
+
+        # Inject extreme +10C shift into test targets ONLY: if intervals were fitted
+        # on test_df (in-sample), coverage would still read ~0.8; honest out-of-sample
+        # calibration fitted on val_df must report near-0 coverage on the shifted test_df!
+        shifted_test = test_df.copy()
+        shifted_test["target_temp_1h"] = shifted_test["target_temp_1h"] + 15.0
+
+        result = train.train_temperature_prediction_model(frame, train_df, val_df, shifted_test, 1)
+        assert result.target_mode == "residual"
+        assert result.calibration["method"] == "cqr"
+        assert result.quantile_models is not None
+        assert result.calibration["val_coverage"] >= 0.75
+        assert result.calibration["test_coverage"] < 0.25
+        assert result[3]["coverage"] == pytest.approx(result.calibration["test_coverage"])
+        assert result.calibration["mean_width"] > 0.0
+
+    def test_rain_single_class_dry_summer_test_split_does_not_crash(self, split):
+        frame, train_df, val_df, test_df = split
+        dry_test = test_df.copy()
+        dry_test["target_will_rain_1h"] = 0.0
+
+        result = train.train_rain_prediction_model(frame, train_df, val_df, dry_test, 1)
+        metrics = result[3]
+
+        assert metrics["auc_roc"] is None
+        assert metrics["auc_pr"] is None
+        assert np.isfinite(metrics["brier"])
+        assert np.isfinite(metrics["log_loss"])
+        assert metrics["prevalence"] == pytest.approx(0.0)
+        assert metrics["skill_score"] is None
+        assert len(result.calibration["reliability_bins"]) == 10
+
+    def test_rain_hgb_permutation_importance_uses_roc_auc_not_accuracy(self, monkeypatch):
+        rng = np.random.default_rng(11)
+        X = pd.DataFrame(rng.normal(size=(40, 3)), columns=["f0", "f1", "f2"])
+        y = (X["f0"].to_numpy() > 0.0).astype(float)
+        model = train._make_plain_pipeline(
+            train.HistGradientBoostingClassifier(max_iter=20, random_state=0)
+        ).fit(X, y)
+
+        seen_scoring: list = []
+        import sklearn.inspection as sk_insp
+
+        real_pi = sk_insp.permutation_importance
+
+        def capture_pi(*args, **kwargs):
+            seen_scoring.append(kwargs.get("scoring"))
+            return real_pi(*args, **kwargs)
+
+        monkeypatch.setattr(sk_insp, "permutation_importance", capture_pi)
+        important = train._feature_importance(model, ["f0", "f1", "f2"], X, y, kind="rain")
+
+        assert seen_scoring == ["roc_auc"]
+        assert important[0][0] == "f0"
 
 
 class TestRainSkillDefinition:
@@ -777,8 +957,11 @@ class TestSaveModel:
             params={"max_depth": 5},
             split={"kind": "temporal"},
             interval={"level": 0.8, "lower_offset": -2.0, "upper_offset": 2.5},
+            calibration={"method": "cqr", "level": 0.8, "test_coverage": 0.81, "mean_width": 3.4},
             data_snapshot={"rows": 100, "features": ["temperature", "humidity"]},
             diagnostics={"drift_psi": {"temperature": 0.08}},
+            target_mode="residual",
+            training_duration_seconds=2.5,
         )
 
         assert inserted["model_name"] == "temp_prediction_1h_GradientBoostingRegressor"
@@ -791,7 +974,7 @@ class TestSaveModel:
         assert inserted["version"] == "20261212_020000"
         assert inserted["commit"] == "abc123"
         assert isinstance(inserted["timestamp"], datetime)
-        assert inserted["timestamp"].tzinfo is None
+        assert inserted["timestamp"].tzinfo == timezone.utc
         assert isinstance(inserted["_id"], ObjectId)
         assert inserted["metrics"]["skill_score"] == 0.5
         assert inserted["metrics"]["n_test"] == 10
@@ -799,8 +982,21 @@ class TestSaveModel:
         assert inserted["params"] == {"max_depth": 5}
         assert inserted["split"] == {"kind": "temporal"}
         assert inserted["interval"] == {"level": 0.8, "lower_offset": -2.0, "upper_offset": 2.5}
+        assert inserted["calibration"]["method"] == "cqr"
         assert inserted["data_snapshot"] == {"rows": 100, "features": ["temperature", "humidity"]}
         assert inserted["diagnostics"] == {"drift_psi": {"temperature": 0.08}}
+
+        # Lineage integrity metadata: SHA-256 matches uploaded bytes, schema hash present.
+        lineage = inserted["lineage"]
+        assert lineage["git_sha"] == "abc123"
+        assert lineage["target_mode"] == "residual"
+        assert lineage["training_duration_seconds"] == pytest.approx(2.5)
+        assert lineage["feature_schema_hash"] == artifacts.feature_schema_hash(
+            ["temperature", "humidity"]
+        )
+        assert lineage["artifact_sha256"] == artifacts.compute_sha256(fs.puts[0]["data"])
+        assert lineage["artifact_bytes"] == len(fs.puts[0]["data"])
+        assert "sklearn" in lineage["runtime"]
 
         # One artifact, uploaded under the registry's id and the model's name.
         assert len(fs.puts) == 1
@@ -809,11 +1005,15 @@ class TestSaveModel:
             inserted["model_name"], inserted["version"]
         )
 
-        payload = artifacts.load_payload(fs.puts[0]["data"])
+        payload = artifacts.load_payload(
+            fs.puts[0]["data"], expected_sha256=lineage["artifact_sha256"]
+        )
         assert payload["format"] == ARTIFACT_FORMAT
         assert payload["kind"] == "temperature"
         assert payload["horizon"] == 1
         assert payload["features"] == ["temperature", "humidity"]
+        assert payload["target_mode"] == "residual"
+        assert payload["baseline_feature"] == "temperature"
         recovered = payload["pipeline"]
         assert isinstance(recovered, GradientBoostingRegressor)
         assert recovered.predict(np.array([[5.0]]))[0] == pytest.approx(5.0, abs=1.0)
@@ -1064,3 +1264,283 @@ class TestMainPerHorizonIsolation:
         assert loads["n"] == 2
         assert sleeps == [5.0]
         assert len(saved) == 2
+
+    def test_main_passes_rain_feature_cols_to_rain_save_model(self, monkeypatch):
+        frame = _horizon_isolation_frame()
+        monkeypatch.setattr(train, "FEATURES_CONFIG", {"target_horizons": [1]})
+        monkeypatch.setattr(train, "load_features", lambda db: frame)
+        saved_features: dict[str, list[str]] = {}
+
+        monkeypatch.setattr(
+            train,
+            "train_temperature_prediction_model",
+            lambda *a: (
+                MagicMock(),
+                "ElasticNet",
+                [],
+                {"rmse": 1.0},
+                {},
+                None,
+                ["temperature"],
+                {},
+            ),
+        )
+        monkeypatch.setattr(
+            train,
+            "train_rain_prediction_model",
+            lambda *a: (
+                MagicMock(),
+                "RandomForestClassifier",
+                [],
+                {"brier": 0.1},
+                {},
+                None,
+                ["temperature", "rain_only_feature"],
+                {},
+            ),
+        )
+        monkeypatch.setattr(
+            train,
+            "save_model",
+            lambda _m, _n, **kw: saved_features.setdefault(kw["target"], kw["features"]),
+        )
+        monkeypatch.setattr(train, "_log_to_mlflow", lambda **kw: None)
+        monkeypatch.setattr(train, "temporal_split", lambda df: (df, df, df, {"kind": "temporal"}))
+
+        train.main(client=MagicMock())
+
+        assert saved_features["temperature"] == ["temperature"]
+        assert saved_features["rain"] == ["temperature", "rain_only_feature"]
+
+
+# ---------------------------------------------------------------------------
+# Phase 2D: Native float32 HGB, Ridge MOS blend, capped importance, compaction
+# ---------------------------------------------------------------------------
+
+
+class TestPhase2DModelingUpgrades:
+    def test_native_hgb_pipeline_skips_redundant_imputer_and_scaler(self):
+        hgb_pipe = train._make_plain_pipeline(HistGradientBoostingRegressor(random_state=0))
+        assert list(hgb_pipe.named_steps) == ["model"]
+
+        rf_pipe = train._make_plain_pipeline(train.RandomForestRegressor(random_state=0))
+        assert list(rf_pipe.named_steps) == ["imputer", "scaler", "model"]
+
+        # Native HGB handles NaN features directly on float32 matrices.
+        frame = pd.DataFrame({"a": [1.0, np.nan, 3.0, 4.0], "b": [10.0, 20.0, np.nan, 40.0]})
+        matrix = train._numeric_matrix(frame, ["a", "b"])
+        assert matrix["a"].dtype == np.float32
+        assert matrix["b"].dtype == np.float32
+        hgb_pipe.fit(matrix, np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32))
+        assert np.isfinite(hgb_pipe.predict(matrix)).all()
+
+    def test_convex_ridge_blend_prevents_tree_boundary_clipping_and_serializes(self):
+        from sklearn.linear_model import Ridge
+
+        from pipeline.blending import ResidualBlendRegressor, solve_convex_blend_weight
+
+        # Pure optimal blend between noisy tree and linear predictions lies in [0.5, 1.0].
+        y_val = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+        p_hgb = np.array([1.4, 2.4, 3.4, 4.4, 5.4])
+        p_lin = np.array([0.6, 1.6, 2.6, 3.6, 4.6])
+        w_star = solve_convex_blend_weight(p_hgb, p_lin, y_val, min_weight=0.5)
+        assert w_star == pytest.approx(0.5)
+
+        # Extrapolation beyond train max: pure HGB clips flat, Ridge blend extrapolates!
+        X_tr = pd.DataFrame({"t": np.linspace(0.0, 30.0, 120, dtype=np.float32)})
+        y_tr = 2.0 * X_tr["t"].to_numpy()
+        hgb = train._make_plain_pipeline(
+            HistGradientBoostingRegressor(max_iter=50, max_depth=4, random_state=42)
+        ).fit(X_tr, y_tr)
+        ridge = train._make_plain_pipeline(Ridge(alpha=1.0)).fit(X_tr, y_tr)
+        blended = ResidualBlendRegressor(primary=hgb, linear=ridge, weight=0.75)
+
+        extreme_x = pd.DataFrame({"t": np.array([45.0], dtype=np.float32)})
+        hgb_extreme = float(hgb.predict(extreme_x)[0])
+        blend_extreme = float(blended.predict(extreme_x)[0])
+        assert blend_extreme > hgb_extreme + 5.0  # escapes tree leaf-boundary plateau
+
+        # Round-trip through compressed joblib payload cleanly.
+        raw = artifacts.dump_payload(
+            {
+                "format": ARTIFACT_FORMAT,
+                "kind": "temperature",
+                "horizon": 1,
+                "features": ["t"],
+                "pipeline": blended,
+            }
+        )
+        restored = artifacts.load_payload(raw)["pipeline"]
+        assert float(restored.predict(extreme_x)[0]) == pytest.approx(blend_extreme)
+
+    def test_permutation_importance_caps_max_samples_at_3000(self, monkeypatch):
+        rng = np.random.default_rng(7)
+        X = pd.DataFrame(rng.normal(size=(5000, 3)).astype(np.float32), columns=["f0", "f1", "f2"])
+        y = (X["f0"].to_numpy() * 2.0).astype(np.float32)
+        model = train._make_plain_pipeline(
+            HistGradientBoostingRegressor(max_iter=15, random_state=0)
+        ).fit(X.iloc[:200], y[:200])
+
+        seen_max_samples: list = []
+        import sklearn.inspection as sk_insp
+
+        real_pi = sk_insp.permutation_importance
+
+        def capture_pi(*args, **kwargs):
+            seen_max_samples.append(kwargs.get("max_samples"))
+            return real_pi(*args, **kwargs)
+
+        monkeypatch.setattr(sk_insp, "permutation_importance", capture_pi)
+        train._feature_importance(model, ["f0", "f1", "f2"], X, y, kind="temperature")
+
+        assert len(seen_max_samples) == 1
+        assert isinstance(seen_max_samples[0], int)
+        assert seen_max_samples[0] <= 3000
+
+    def test_load_features_materializes_compact_base_documents(self):
+        base = datetime(2026, 6, 1)
+        docs = []
+        for city, lat, lon in (("Madrid", 40.42, -3.70), ("Valencia", 39.47, -0.38)):
+            for h in range(30):
+                docs.append(
+                    {
+                        "city": city,
+                        "timestamp": base + timedelta(hours=h),
+                        "hour": h % 24,
+                        "temperature": 18.0 + 0.5 * h,
+                        "humidity": 55,
+                        "pressure": 1012.0,
+                        "pressure_msl": 1015.0,
+                        "wind_speed": 5.0,
+                        "wind_direction": 270,
+                        "rain": 0,
+                        "precipitation": 0,
+                        "cloud_cover": 20,
+                        "latitude": lat,
+                        "longitude": lon,
+                    }
+                )
+        db = {"weather_features": _FakeCollection(docs)}
+        out = train.load_features(db)
+
+        assert len(out) == 60
+        assert "solar_elev" in out.columns
+        assert "vpd" in out.columns
+        assert "theta_e" in out.columns
+        assert "temperature_lag_1h" in out.columns
+        assert "upwind_temp_diff" in out.columns
+        assert "target_temp_1h" in out.columns
+        assert "target_will_rain_1h" in out.columns
+        assert out["temperature"].dtype == np.float32
+
+    def test_load_features_materializes_mixed_legacy_wide_and_compact_documents(self):
+        """Regression (P0-1): mixed wide+compact docs populate compact targets & features."""
+        base = datetime(2026, 6, 1)
+        docs = []
+        for city, lat, lon in (("Madrid", 40.42, -3.70), ("Valencia", 39.47, -0.38)):
+            # 120h of legacy wide docs carrying pre-existing derived & target columns
+            # (including solar_elev + temperature_lag_1h + upwind_temp_diff).
+            for h in range(120):
+                temp = 15.0 + 0.1 * h
+                rain = 1.0 if h % 6 == 0 else 0.0
+                doc = {
+                    "city": city,
+                    "timestamp": base + timedelta(hours=h),
+                    "hour": h % 24,
+                    "temperature": temp,
+                    "humidity": 55,
+                    "pressure": 1012.0,
+                    "pressure_msl": 1015.0,
+                    "wind_speed": 5.0,
+                    "wind_direction": 270,
+                    "rain": rain,
+                    "precipitation": rain,
+                    "cloud_cover": 20,
+                    "latitude": lat,
+                    "longitude": lon,
+                    "hour_sin": 0.5,
+                    "vpd": 1.1,
+                    "solar_elev": 25.0,
+                    "temperature_lag_1h": temp - 0.1 if h > 0 else None,
+                    "upwind_temp_diff": 0.2,
+                }
+                for horizon in train.FEATURES_CONFIG["target_horizons"]:
+                    # Last `horizon` legacy docs had null targets before compact rollout;
+                    # earlier legacy docs carry distinct sentinel values to verify preservation.
+                    if h + horizon < 120:
+                        doc[f"target_temp_{horizon}h"] = 100.0 + float(h) + float(horizon)
+                        doc[f"target_will_rain_{horizon}h"] = 1.0
+                    else:
+                        doc[f"target_temp_{horizon}h"] = None
+                        doc[f"target_will_rain_{horizon}h"] = None
+                docs.append(doc)
+
+            # 80h of new compact 26-field base docs (zero derived or target columns).
+            for h in range(120, 200):
+                temp = 15.0 + 0.1 * h
+                rain = 2.0 if h % 5 == 0 else 0.0
+                docs.append(
+                    {
+                        "city": city,
+                        "timestamp": base + timedelta(hours=h),
+                        "hour": h % 24,
+                        "temperature": temp,
+                        "humidity": 58,
+                        "pressure": 1013.0,
+                        "pressure_msl": 1016.0,
+                        "wind_speed": 6.0,
+                        "wind_direction": 260,
+                        "rain": rain,
+                        "precipitation": rain,
+                        "cloud_cover": 30,
+                        "latitude": lat,
+                        "longitude": lon,
+                    }
+                )
+
+        db = {"weather_features": _FakeCollection(docs)}
+        out = train.load_features(db)
+
+        assert len(out) == 400
+        compact_cutoff = pd.Timestamp(base + timedelta(hours=120))
+        compact_rows = out[out["timestamp"] >= compact_cutoff]
+        assert len(compact_rows) == 160
+
+        # Derived SOTA, lag & spatial features populated on compact rows (no all-NaN drop).
+        assert compact_rows["solar_elev"].notna().all()
+        assert compact_rows["temperature_lag_1h"].notna().all()
+        assert compact_rows["vpd"].notna().all()
+        assert compact_rows["pressure_anom"].notna().all()
+        # Westerly wind (260 deg) puts Madrid upwind of Valencia -> 100% populated on Valencia.
+        valencia_compact = compact_rows[compact_rows["city"] == "Valencia"]
+        assert valencia_compact["upwind_temp_diff"].notna().all()
+
+        # Non-tail compact rows have populated temp + rain targets (last 1h per city is NaN).
+        non_tail_1h = compact_rows[
+            compact_rows["timestamp"] < pd.Timestamp(base + timedelta(hours=199))
+        ]
+        assert len(non_tail_1h) == 158
+        assert non_tail_1h["target_temp_1h"].notna().all()
+        assert non_tail_1h["target_will_rain_1h"].notna().all()
+
+        non_tail_24h = compact_rows[
+            compact_rows["timestamp"] < pd.Timestamp(base + timedelta(hours=176))
+        ]
+        assert len(non_tail_24h) == 112
+        assert non_tail_24h["target_temp_24h"].notna().all()
+        assert non_tail_24h["target_will_rain_24h"].notna().all()
+
+        # Pre-existing legacy targets are preserved verbatim on legacy non-boundary rows.
+        madrid_h10 = out[
+            (out["city"] == "Madrid")
+            & (out["timestamp"] == pd.Timestamp(base + timedelta(hours=10)))
+        ]
+        assert float(madrid_h10["target_temp_1h"].iloc[0]) == pytest.approx(111.0)
+        assert float(madrid_h10["target_will_rain_1h"].iloc[0]) == pytest.approx(1.0)
+
+        # Boundary legacy row (h=119) gets its previously-null 1h target filled from compact h=120!
+        madrid_h119 = out[
+            (out["city"] == "Madrid")
+            & (out["timestamp"] == pd.Timestamp(base + timedelta(hours=119)))
+        ]
+        assert float(madrid_h119["target_temp_1h"].iloc[0]) == pytest.approx(27.0, abs=1e-4)

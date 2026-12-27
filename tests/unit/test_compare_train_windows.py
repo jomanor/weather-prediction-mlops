@@ -47,7 +47,7 @@ def test_test_start_is_the_last_20_percent_of_distinct_full_timestamps():
     test_start = compare.fixed_test_start(df)
 
     # 400 distinct hours -> boundary at index 320, not at 80 % of the 800 rows.
-    assert test_start == pd.Timestamp("2026-01-01T00:00:00Z") + pd.Timedelta(hours=320)
+    assert test_start == pd.Timestamp("2026-01-01T00:00:00Z") + timedelta(hours=320)
 
 
 def test_shorter_window_keeps_the_same_test_rows():
@@ -67,7 +67,7 @@ def test_shorter_window_keeps_the_same_test_rows():
     assert _stamps(long_test).min() >= test_start
     expected_hours = range(320, 400)
     assert sorted(set(_stamps(short_test))) == [
-        pd.Timestamp("2026-01-01T00:00:00Z") + pd.Timedelta(hours=hour) for hour in expected_hours
+        pd.Timestamp("2026-01-01T00:00:00Z") + timedelta(hours=hour) for hour in expected_hours
     ]
     assert len(short_test) == len(long_test)
 
@@ -86,7 +86,7 @@ def test_window_frame_is_anchored_to_the_newest_observation():
 
     windowed = compare.window_frame(df, 10)
 
-    assert _stamps(windowed).min() == pd.Timestamp("2026-01-01T00:00:00Z") + pd.Timedelta(hours=160)
+    assert _stamps(windowed).min() == pd.Timestamp("2026-01-01T00:00:00Z") + timedelta(hours=160)
     assert _stamps(windowed).max() == _stamps(df).max()
 
 
@@ -97,3 +97,32 @@ def test_split_rejects_a_window_that_stops_before_the_test_slice():
 
     with pytest.raises(ValueError, match="test slice"):
         compare.split_around_test(tiny, test_start)
+
+
+def test_compare_windows_and_markdown_table_with_mocked_trainers(monkeypatch):
+    df = _frame(hours=400)
+    df["target_temp_1h"] = df["temperature"] + 0.5
+    df["target_will_rain_1h"] = 0
+
+    monkeypatch.setitem(compare.FEATURES_CONFIG, "target_horizons", [1])
+    monkeypatch.setattr(
+        compare.train,
+        "train_temperature_prediction_model",
+        lambda *_a, **_k: (None, None, None, {"rmse": 1.12, "mae": 0.85, "skill_score": 0.34}),
+    )
+    monkeypatch.setattr(
+        compare.train,
+        "train_rain_prediction_model",
+        lambda *_a, **_k: (None, None, None, {"auc_roc": 0.81, "auc_pr": 0.52, "brier": 0.03}),
+    )
+
+    results = compare.compare_windows(df, [10, 8])
+
+    assert len(results) == 2
+    assert results[0]["window"] == "10"
+    assert results[1]["window"] == "8"
+    assert results[0]["test_rows"] == results[1]["test_rows"]
+    table = compare.markdown_table(results)
+    assert "| Window (d) | Horizon (h) |" in table
+    assert "1.1200" in table
+    assert "0.0300" in table

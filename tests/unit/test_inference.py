@@ -264,77 +264,317 @@ class TestLatestPerCity:
         assert out["city"].is_unique
 
     def test_load_latest_features_projects_and_pins_utc(self):
-        db = FakeDb(
-            {
-                "weather_features": FakeRegistryCollection(
-                    [
-                        {
-                            "_id": "a",
-                            "city": "Madrid",
-                            "timestamp": datetime(2026, 6, 29, 6),
-                            "temperature": 18.0,
-                            "unused_feature": 1.0,
-                        },
-                        {
-                            "_id": "b",
-                            "city": "Madrid",
-                            "timestamp": datetime(2026, 6, 29, 12),
-                            "temperature": 20.0,
-                            "unused_feature": 2.0,
-                        },
-                    ]
-                )
-            }
+        import mongomock
+
+        db = mongomock.MongoClient().weather_db
+        db.weather_features.insert_many(
+            [
+                {
+                    "_id": "a",
+                    "city": "Madrid",
+                    "timestamp": datetime(2026, 6, 29, 6),
+                    "temperature": 18.0,
+                    "unused_feature": 1.0,
+                },
+                {
+                    "_id": "b",
+                    "city": "Madrid",
+                    "timestamp": datetime(2026, 6, 29, 12),
+                    "temperature": 20.0,
+                    "unused_feature": 2.0,
+                },
+            ]
         )
 
-        out = inference.load_latest_features(db, {"temperature"})
+        out = inference.load_latest_features(db, {"temperature"}, now=datetime(2026, 6, 29, 13))
 
         assert len(out) == 1
         assert float(out["temperature"].iloc[0]) == 20.0
+        assert "unused_feature" not in out.columns
         assert out["timestamp"].dt.tz is not None
         assert out["timestamp"].dt.tz.utcoffset(None).total_seconds() == 0
 
     def test_empty_features_returns_an_empty_frame(self):
         assert inference.load_latest_features(FakeDb()).empty
 
-    def test_reads_one_indexed_query_per_city_instead_of_scanning_the_table(self):
-        """The table is ~65k rows; the `{city:1,timestamp:-1}` index answers this."""
-        db = FakeDb(
-            {
-                "cities": FakeRegistryCollection([{"name": "Madrid"}, {"name": "Palma"}]),
-                "weather_features": FakeRegistryCollection(
-                    [
-                        {
-                            "city": "Madrid",
-                            "timestamp": datetime(2026, 6, 29, 6),
-                            "temperature": 18.0,
-                        },
-                        {
-                            "city": "Madrid",
-                            "timestamp": datetime(2026, 6, 29, 12),
-                            "temperature": 20.0,
-                        },
-                        {
-                            "city": "Palma",
-                            "timestamp": datetime(2026, 6, 29, 11),
-                            "temperature": 26.0,
-                        },
-                    ]
-                ),
-            }
+    def test_fetches_48h_tail_in_one_bulk_query_and_materializes_compact_features(self):
+        """One bulk 48h query replaces N per-city round trips and materializes ML cols in RAM."""
+        import mongomock
+
+        now = datetime(2026, 6, 29, 12, 0)
+        db = mongomock.MongoClient().weather_db
+        db.cities.insert_many([{"name": "Madrid"}, {"name": "Palma"}])
+
+        docs = []
+        for city, lat, lon in (("Madrid", 40.42, -3.70), ("Palma", 39.57, 2.65)):
+            # One stale doc 7 days old (MUST be excluded by the 48h bulk query!).
+            docs.append(
+                {
+                    "_id": f"{city}_stale",
+                    "city": city,
+                    "timestamp": now - timedelta(days=7),
+                    "hour": 12,
+                    "temperature": -99.0,
+                    "humidity": 50,
+                    "pressure": 1013.0,
+                    "pressure_msl": 1015.0,
+                    "wind_speed": 5.0,
+                    "wind_direction": 270,
+                    "rain": 0,
+                    "precipitation": 0,
+                    "cloud_cover": 20,
+                    "latitude": lat,
+                    "longitude": lon,
+                }
+            )
+            # 12 hourly compact base docs inside the trailing 48h window.
+            for h in range(12):
+                ts = now - timedelta(hours=11 - h)
+                docs.append(
+                    {
+                        "_id": f"{city}_{h}",
+                        "city": city,
+                        "timestamp": ts,
+                        "hour": ts.hour,
+                        "temperature": 20.0 + h + (5.0 if city == "Palma" else 0.0),
+                        "humidity": 55,
+                        "pressure": 1012.0,
+                        "pressure_msl": 1015.0,
+                        "wind_speed": 6.0,
+                        "wind_direction": 270,
+                        "rain": 0,
+                        "precipitation": 0,
+                        "cloud_cover": 15,
+                        "latitude": lat,
+                        "longitude": lon,
+                    }
+                )
+        db.weather_features.insert_many(docs)
+
+        find_queries: list[dict] = []
+        real_find = db.weather_features.find
+
+        def spy_find(query, *args, **kwargs):
+            find_queries.append(query)
+            return real_find(query, *args, **kwargs)
+
+        db.weather_features.find = spy_find
+
+        out = inference.load_latest_features(
+            db,
+            {"temperature", "temperature_lag_1h", "solar_elev", "vpd", "pressure_anom"},
+            now=now,
         )
-        collection = db["weather_features"]
 
-        def _scan(*args, **kwargs):  # pragma: no cover - must not be reached
-            raise AssertionError("load_latest_features scanned the whole feature table")
-
-        collection.find = _scan
-
-        out = inference.load_latest_features(db, {"temperature"})
+        # Exactly ONE bulk query scoped to the registered cities and trailing 48h window.
+        assert len(find_queries) == 1
+        assert set(find_queries[0]["city"]["$in"]) == {"Madrid", "Palma"}
+        assert find_queries[0]["timestamp"]["$gte"] == now - timedelta(hours=48)
 
         assert sorted(out["city"]) == ["Madrid", "Palma"]
-        assert out.set_index("city").loc["Madrid", "temperature"] == 20.0
-        assert out.set_index("city").loc["Palma", "temperature"] == 26.0
+        by_city = out.set_index("city")
+        assert by_city.loc["Madrid", "temperature"] == pytest.approx(31.0)
+        assert by_city.loc["Madrid", "temperature_lag_1h"] == pytest.approx(30.0)
+        assert by_city.loc["Palma", "temperature"] == pytest.approx(36.0)
+        assert np.isfinite(by_city["solar_elev"]).all()
+        assert np.isfinite(by_city["vpd"]).all()
+        assert np.isfinite(by_city["pressure_anom"]).all()
+
+    def test_stale_database_anchors_48h_tail_on_newest_row(self):
+        import mongomock
+
+        old_ts = datetime(2025, 1, 10, 12, 0)
+        db = mongomock.MongoClient().weather_db
+        db.weather_features.insert_many(
+            [
+                {
+                    "_id": "m1",
+                    "city": "Madrid",
+                    "timestamp": old_ts - timedelta(hours=1),
+                    "temperature": 10.0,
+                },
+                {"_id": "m2", "city": "Madrid", "timestamp": old_ts, "temperature": 12.0},
+            ]
+        )
+
+        # Calling with live wall-clock (>1y later) falls back cleanly to anchored 48h tail.
+        out = inference.load_latest_features(db, {"temperature"})
+        assert len(out) == 1
+        assert float(out["temperature"].iloc[0]) == pytest.approx(12.0)
+
+    def test_mixed_legacy_wide_and_compact_48h_tail_materializes_derived_features(self):
+        """Regression (P0-2): wide docs in 48h tail must not mask NaN compact features."""
+        import mongomock
+
+        now = datetime(2026, 6, 29, 12, 0)
+        db = mongomock.MongoClient().weather_db
+        db.cities.insert_many([{"name": "Madrid"}, {"name": "Palma"}])
+
+        docs = []
+        for city, lat, lon in (("Madrid", 40.42, -3.70), ("Palma", 39.57, 2.65)):
+            # 20h of legacy wide docs carrying derived columns inside the 48h tail.
+            for h in range(20):
+                ts = now - timedelta(hours=24 - h)
+                temp = 18.0 + 0.5 * h
+                docs.append(
+                    {
+                        "_id": f"{city}_wide_{h}",
+                        "city": city,
+                        "timestamp": ts,
+                        "hour": ts.hour,
+                        "temperature": temp,
+                        "humidity": 55,
+                        "pressure": 1012.0,
+                        "pressure_msl": 1015.0,
+                        "wind_speed": 6.0,
+                        "wind_direction": 270,
+                        "rain": 0,
+                        "precipitation": 0,
+                        "cloud_cover": 20,
+                        "latitude": lat,
+                        "longitude": lon,
+                        "temperature_lag_1h": temp - 0.5,
+                        "temperature_mean_6h": temp - 1.0,
+                        "specific_humidity": 0.008,
+                        "hour_sin": 0.5,
+                    }
+                )
+            # 5h of newer compact 26-field base docs (zero derived columns).
+            for h in range(20, 25):
+                ts = now - timedelta(hours=24 - h)
+                temp = 18.0 + 0.5 * h
+                docs.append(
+                    {
+                        "_id": f"{city}_compact_{h}",
+                        "city": city,
+                        "timestamp": ts,
+                        "hour": ts.hour,
+                        "temperature": temp,
+                        "humidity": 60,
+                        "pressure": 1013.0,
+                        "pressure_msl": 1016.0,
+                        "wind_speed": 5.5,
+                        "wind_direction": 250,
+                        "rain": 0,
+                        "precipitation": 0,
+                        "cloud_cover": 25,
+                        "latitude": lat,
+                        "longitude": lon,
+                    }
+                )
+        db.weather_features.insert_many(docs)
+
+        requested = {
+            "temperature",
+            "temperature_lag_1h",
+            "temperature_mean_6h",
+            "specific_humidity",
+            "hour_sin",
+        }
+        out = inference.load_latest_features(db, requested, now=now)
+
+        assert sorted(out["city"]) == ["Madrid", "Palma"]
+        for col in requested:
+            assert np.isfinite(out[col].to_numpy(dtype="float64")).all(), f"{col} had NaN!"
+        by_city = out.set_index("city")
+        # Latest compact hour is h=24 -> temp = 30.0, lag 1h (h=23) = 29.5.
+        assert by_city.loc["Madrid", "temperature"] == pytest.approx(30.0)
+        assert by_city.loc["Madrid", "temperature_lag_1h"] == pytest.approx(29.5)
+
+    def test_silent_station_past_48h_tail_triggers_coverage_warnings(self, caplog, capsys):
+        """Regression (P1-4): stations silent >48h must trip both tail and coverage warnings."""
+        import mongomock
+
+        now = datetime(2026, 6, 29, 12, 0)
+        db = mongomock.MongoClient().weather_db
+        registry = ["Madrid", "Barcelona", "Valencia", "Sevilla"]
+        db.cities.insert_many([{"name": name} for name in registry])
+
+        docs = []
+        # 3 live stations inside the 48h window + 1 station silent for 72h.
+        for city in ("Madrid", "Barcelona", "Valencia"):
+            docs.append(
+                {
+                    "_id": f"{city}_live",
+                    "city": city,
+                    "timestamp": now - timedelta(hours=1),
+                    "temperature": 22.0,
+                }
+            )
+        docs.append(
+            {
+                "_id": "Sevilla_silent",
+                "city": "Sevilla",
+                "timestamp": now - timedelta(hours=72),
+                "temperature": 28.0,
+            }
+        )
+        db.weather_features.insert_many(docs)
+
+        with caplog.at_level(logging.WARNING, logger=inference.logger.name):
+            df_latest = inference.load_latest_features(db, {"temperature"}, now=now)
+
+        err_tail = capsys.readouterr().err
+        assert df_latest["city"].nunique() == 3
+        assert df_latest.attrs["expected_cities"] == 4
+        assert "::warning title=Feature tail coverage::" in err_tail
+        assert "Sevilla" in err_tail
+
+        scored = _pred_df(
+            [
+                {
+                    "city": city,
+                    "timestamp": UTC_TS,
+                    "temperature": 22.0,
+                    "predicted_temperature": 22.5,
+                    "predicted_rain": 0.1,
+                }
+                for city in ("Madrid", "Barcelona", "Valencia")
+            ]
+        )
+        output = inference.build_output_df(scored, {}, {}, horizon=1)
+        warning = inference.report_prediction_coverage(output, df_latest)
+        err_cov = capsys.readouterr().err
+
+        assert warning is not None
+        assert "scored 3/4 cities" in warning
+        assert "::warning title=Prediction coverage::scored 3/4 cities" in err_cov
+
+    def test_model_cache_reuses_loaded_payload_across_calls_on_same_gridfs(self):
+        from pipeline import artifacts
+
+        raw = artifacts.dump_payload(_payload(2.0))
+        good_sha = artifacts.compute_sha256(raw)
+        calls = {"n": 0}
+
+        class CountingFS:
+            def get(self, file_id):
+                calls["n"] += 1
+
+                class _Out:
+                    def read(self):
+                        return raw
+
+                return _Out()
+
+        fs = CountingFS()
+        entry = {
+            "model_name": "temp_prediction_1h_Cached",
+            "version": "v1",
+            "gridfs_file_id": "cache-f1",
+            "lineage": {"artifact_sha256": good_sha},
+        }
+        inference.clear_model_cache()
+        first = inference.load_model_entry(fs, entry)
+        second = inference.load_model_entry(fs, entry)
+
+        assert first is second
+        assert calls["n"] == 1
+
+        inference.clear_model_cache()
+        third = inference.load_model_entry(fs, entry)
+        assert calls["n"] == 2
+        assert third["format"] == "joblib-v1"
 
 
 # ---------------------------------------------------------------------------
@@ -573,6 +813,134 @@ class TestRunInference:
             "Madrid": 21.0,
             "Valencia": 26.0,
         }
+
+    def test_residual_temperature_model_reconstructs_absolute_temperature(self):
+        # Residual model predicts delta_T = +2.5 regardless of T(t).
+        class ConstDelta:
+            def predict(self, X):
+                return np.full(len(X), 2.5, dtype=float)
+
+        residual_payload = {
+            "format": "joblib-v1",
+            "kind": "temperature",
+            "horizon": 1,
+            "features": ["temperature"],
+            "pipeline": ConstDelta(),
+            "target_mode": "residual",
+            "baseline_feature": "temperature",
+        }
+
+        # Legacy model (no target_mode) predicts absolute 18.0 directly.
+        class ConstAbs:
+            def predict(self, X):
+                return np.full(len(X), 18.0, dtype=float)
+
+        legacy_payload = {
+            "format": "joblib-v1",
+            "kind": "temperature",
+            "horizon": 1,
+            "features": ["temperature"],
+            "pipeline": ConstAbs(),
+        }
+
+        out_res = inference.run_inference(residual_payload, None, _features(), {}, {}, horizon=1)
+        out_leg = inference.run_inference(legacy_payload, None, _features(), {}, {}, horizon=1)
+
+        assert out_res.set_index("city")["predicted_temperature"].to_dict() == {
+            "Madrid": 22.5,  # 20.0 + 2.5
+            "Valencia": 27.5,  # 25.0 + 2.5
+        }
+        assert out_leg.set_index("city")["predicted_temperature"].to_dict() == {
+            "Madrid": 18.0,
+            "Valencia": 18.0,
+        }
+
+    def test_cqr_quantile_models_produce_heteroscedastic_per_city_intervals(self):
+        class PointDelta:
+            def predict(self, X):
+                return np.full(len(X), 1.0, dtype=float)
+
+        class LoDelta:
+            def predict(self, X):
+                # Wider downward uncertainty for hotter city (Valencia).
+                return np.where(X["temperature"].to_numpy() > 22.0, -3.0, -1.0)
+
+        class HiDelta:
+            def predict(self, X):
+                return np.where(X["temperature"].to_numpy() > 22.0, 4.0, 2.0)
+
+        payload = {
+            "format": "joblib-v1",
+            "kind": "temperature",
+            "horizon": 1,
+            "features": ["temperature"],
+            "pipeline": PointDelta(),
+            "target_mode": "residual",
+            "baseline_feature": "temperature",
+            "quantile_models": {
+                "q_lo": LoDelta(),
+                "q_hi": HiDelta(),
+                "q_cal": 0.5,
+                "level": 0.8,
+            },
+        }
+        out = inference.run_inference(payload, None, _features(), {}, {}, horizon=1).set_index(
+            "city"
+        )
+
+        # Madrid: pred=21.0, lo=20-1-0.5=18.5, hi=20+2+0.5=22.5 (width 4.0)
+        assert out.loc["Madrid", "temp_lower"] == pytest.approx(18.5)
+        assert out.loc["Madrid", "temp_upper"] == pytest.approx(22.5)
+        # Valencia: pred=26.0, lo=25-3-0.5=21.5, hi=25+4+0.5=29.5 (width 8.0)
+        assert out.loc["Valencia", "temp_lower"] == pytest.approx(21.5)
+        assert out.loc["Valencia", "temp_upper"] == pytest.approx(29.5)
+        assert (out["temp_lower"] <= out["predicted_temperature"]).all()
+        assert (out["predicted_temperature"] <= out["temp_upper"]).all()
+        assert (out["interval_level"] == 0.8).all()
+
+    def test_single_class_rain_classifier_does_not_crash_inference(self):
+        class DrySummerClassifier:
+            classes_ = np.array([0.0])
+
+            def predict_proba(self, X):
+                return np.ones((len(X), 1), dtype=float)
+
+        rain = dict(_payload(0.0, kind="rain"), pipeline=DrySummerClassifier())
+        out = inference.run_inference(None, rain, _features(), {}, {}, horizon=1)
+
+        assert (out["predicted_rain"] == 0.0).all()
+
+    def test_load_model_entry_verifies_lineage_sha256(self):
+        from pipeline import artifacts
+
+        raw = artifacts.dump_payload(_payload(1.0))
+        good_sha = artifacts.compute_sha256(raw)
+
+        class FakeGridOut:
+            def __init__(self, data):
+                self._data = data
+
+            def read(self):
+                return self._data
+
+        class FakeFS:
+            def __init__(self, data):
+                self._data = data
+
+            def get(self, file_id):
+                return FakeGridOut(self._data)
+
+        entry = {
+            "model_name": "temp_prediction_1h_Test",
+            "version": "v1",
+            "gridfs_file_id": "f1",
+            "lineage": {"artifact_sha256": good_sha},
+        }
+        loaded = inference.load_model_entry(FakeFS(raw), entry)
+        assert loaded["format"] == "joblib-v1"
+
+        with pytest.raises(ValueError, match="SHA-256 mismatch"):
+            inference.load_model_entry(FakeFS(raw + b"corrupt"), entry)
 
 
 # ---------------------------------------------------------------------------

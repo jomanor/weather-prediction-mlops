@@ -22,8 +22,22 @@ sys.path.insert(0, str(REPO_ROOT))
 import promote_model as pm  # noqa: E402
 
 from pipeline import model_selection as ms  # noqa: E402
+from pipeline.settings import ARTIFACT_FORMAT  # noqa: E402
 
 NOW = datetime(2026, 10, 1, 9, 30, tzinfo=timezone.utc)
+
+
+def _entry(model_name: str, **kwargs) -> dict:
+    """Wrap ``make_entry`` with a valid joblib-v1 format and passing default metrics."""
+    kwargs.setdefault("artifact_format", ARTIFACT_FORMAT)
+    target = kwargs.get("target", "temperature")
+    default_metrics = (
+        {"brier": 0.04, "auc_pr": 0.55, "skill_score": 0.25, "n_test": 500}
+        if target == "rain"
+        else {"rmse": 1.2, "skill_score": 0.35, "n_test": 500}
+    )
+    kwargs.setdefault("metrics", default_metrics)
+    return make_entry(model_name, **kwargs)
 
 
 def _db(*docs) -> FakeDb:
@@ -91,15 +105,15 @@ def test_resolve_actor_unknown_when_nothing_available(monkeypatch):
 
 def test_promote_newest_staging_supersedes_slot_peer():
     db = _db(
-        make_entry(
+        _entry(
             "temp_prediction_1h_Old", doc_id="01", stage="production", timestamp=dt(1), version="v1"
         ),
-        make_entry("temp_prediction_1h_New", doc_id="02", stage="staging", timestamp=dt(3)),
-        make_entry("temp_prediction_1h_Older", doc_id="03", stage="staging", timestamp=dt(2)),
+        _entry("temp_prediction_1h_New", doc_id="02", stage="staging", timestamp=dt(3)),
+        _entry("temp_prediction_1h_Older", doc_id="03", stage="staging", timestamp=dt(2)),
         # Different slot: must stay untouched.
-        make_entry("temp_prediction_3h_GBT", doc_id="04", stage="production", horizon=3),
-        make_entry("rain_prediction_1h_GBT", doc_id="05", stage="production", target="rain"),
-        make_entry("temp_prediction_1h_Done", doc_id="06", stage="superseded", timestamp=dt(9)),
+        _entry("temp_prediction_3h_GBT", doc_id="04", stage="production", horizon=3),
+        _entry("rain_prediction_1h_GBT", doc_id="05", stage="production", target="rain"),
+        _entry("temp_prediction_1h_Done", doc_id="06", stage="superseded", timestamp=dt(9)),
     )
 
     result = pm.promote(db, prefix="temp_prediction_1h_", actor="alice", now=NOW)
@@ -125,8 +139,8 @@ def test_promote_newest_staging_supersedes_slot_peer():
 
 def test_promote_is_idempotent_when_reapplied_to_the_same_doc():
     db = _db(
-        make_entry("temp_prediction_1h_Old", doc_id="01", stage="production", timestamp=dt(1)),
-        make_entry("temp_prediction_1h_New", doc_id="02", stage="staging", timestamp=dt(3)),
+        _entry("temp_prediction_1h_Old", doc_id="01", stage="production", timestamp=dt(1)),
+        _entry("temp_prediction_1h_New", doc_id="02", stage="staging", timestamp=dt(3)),
     )
 
     pm.promote(db, prefix="temp_prediction_1h_", actor="alice", now=NOW)
@@ -145,9 +159,9 @@ def test_promote_is_idempotent_when_reapplied_to_the_same_doc():
 
 def test_promote_by_id_targets_one_doc_and_ignores_staging_order():
     db = _db(
-        make_entry("temp_prediction_1h_Prod", doc_id="01", stage="production", timestamp=dt(1)),
-        make_entry("temp_prediction_1h_Newer", doc_id="02", stage="staging", timestamp=dt(5)),
-        make_entry("temp_prediction_1h_Chosen", doc_id="03", stage="staging", timestamp=dt(2)),
+        _entry("temp_prediction_1h_Prod", doc_id="01", stage="production", timestamp=dt(1)),
+        _entry("temp_prediction_1h_Newer", doc_id="02", stage="staging", timestamp=dt(5)),
+        _entry("temp_prediction_1h_Chosen", doc_id="03", stage="staging", timestamp=dt(2)),
     )
 
     pm.promote(db, prefix=None, doc_id="03", actor="alice", now=NOW)
@@ -160,7 +174,7 @@ def test_promote_by_id_targets_one_doc_and_ignores_staging_order():
 
 
 def test_promote_does_not_touch_other_collections():
-    db = _db(make_entry("temp_prediction_1h_New", doc_id="02", stage="staging"))
+    db = _db(_entry("temp_prediction_1h_New", doc_id="02", stage="staging"))
     db["weather_predictions"]  # accessor exists but must stay empty
     pm.promote(db, prefix="temp_prediction_1h_", actor="alice", now=NOW)
     assert db["weather_predictions"].docs == []
@@ -168,8 +182,8 @@ def test_promote_does_not_touch_other_collections():
 
 def test_promote_dry_run_writes_nothing():
     db = _db(
-        make_entry("temp_prediction_1h_Old", doc_id="01", stage="production", timestamp=dt(1)),
-        make_entry("temp_prediction_1h_New", doc_id="02", stage="staging", timestamp=dt(3)),
+        _entry("temp_prediction_1h_Old", doc_id="01", stage="production", timestamp=dt(1)),
+        _entry("temp_prediction_1h_New", doc_id="02", stage="staging", timestamp=dt(3)),
     )
 
     result = pm.promote(db, prefix="temp_prediction_1h_", actor="alice", now=NOW, dry_run=True)
@@ -184,9 +198,9 @@ def test_prefix_rerun_with_older_staging_left_is_a_noop():
     # QA repro: promote v3, then v1/v2 remain staging; a retried command used to
     # promote v2 and supersede v3. Now the incumbent wins on timestamp.
     db = _db(
-        make_entry("temp_prediction_1h_V1", doc_id="01", stage="staging", timestamp=dt(1)),
-        make_entry("temp_prediction_1h_V2", doc_id="02", stage="staging", timestamp=dt(2)),
-        make_entry("temp_prediction_1h_V3", doc_id="03", stage="production", timestamp=dt(3)),
+        _entry("temp_prediction_1h_V1", doc_id="01", stage="staging", timestamp=dt(1)),
+        _entry("temp_prediction_1h_V2", doc_id="02", stage="staging", timestamp=dt(2)),
+        _entry("temp_prediction_1h_V3", doc_id="03", stage="production", timestamp=dt(3)),
     )
 
     result = pm.promote(db, prefix="temp_prediction_1h_", actor="alice", now=NOW)
@@ -198,7 +212,7 @@ def test_prefix_rerun_with_older_staging_left_is_a_noop():
 
 
 def test_prefix_with_only_production_is_a_clean_noop():
-    db = _db(make_entry("temp_prediction_1h_V3", doc_id="03", stage="production", timestamp=dt(3)))
+    db = _db(_entry("temp_prediction_1h_V3", doc_id="03", stage="production", timestamp=dt(3)))
     result = pm.promote(db, prefix="temp_prediction_1h_", actor="alice", now=NOW)
     assert result["changed"] is False
     assert result["target"]["_id"] == "03"
@@ -207,8 +221,8 @@ def test_prefix_with_only_production_is_a_clean_noop():
 
 def test_prefix_promotes_a_newer_staging_candidate():
     db = _db(
-        make_entry("temp_prediction_1h_V3", doc_id="03", stage="production", timestamp=dt(3)),
-        make_entry("temp_prediction_1h_V4", doc_id="04", stage="staging", timestamp=dt(4)),
+        _entry("temp_prediction_1h_V3", doc_id="03", stage="production", timestamp=dt(3)),
+        _entry("temp_prediction_1h_V4", doc_id="04", stage="staging", timestamp=dt(4)),
     )
     result = pm.promote(db, prefix="temp_prediction_1h_", actor="alice", now=NOW)
     assert result["changed"] is True
@@ -219,8 +233,8 @@ def test_supersede_is_written_before_the_promotion():
     # A crash between the two writes must leave zero production (staging
     # fallback), never two production documents.
     db = _db(
-        make_entry("temp_prediction_1h_Old", doc_id="01", stage="production", timestamp=dt(1)),
-        make_entry("temp_prediction_1h_New", doc_id="02", stage="staging", timestamp=dt(3)),
+        _entry("temp_prediction_1h_Old", doc_id="01", stage="production", timestamp=dt(1)),
+        _entry("temp_prediction_1h_New", doc_id="02", stage="staging", timestamp=dt(3)),
     )
     pm.promote(db, prefix="temp_prediction_1h_", actor="alice", now=NOW)
 
@@ -238,7 +252,7 @@ def test_promote_refuses_a_missing_gridfs_artifact():
         def exists(self, file_id):
             return file_id in self.ids
 
-    db = _db(make_entry("temp_prediction_1h_New", doc_id="02", stage="staging", timestamp=dt(3)))
+    db = _db(_entry("temp_prediction_1h_New", doc_id="02", stage="staging", timestamp=dt(3)))
     with pytest.raises(pm.PromotionError, match="does not exist"):
         pm.promote(db, prefix="temp_prediction_1h_", actor="alice", now=NOW, fs=_FakeFS())
     assert _stages(db) == {"02": "staging"}
@@ -250,14 +264,14 @@ def test_promote_refuses_a_missing_gridfs_artifact():
 
 
 def test_horizon_less_target_only_supersedes_horizon_less_peers():
-    target = make_entry("temp_prediction_Legacy", doc_id="03", stage="staging")
+    target = _entry("temp_prediction_Legacy", doc_id="03", stage="staging")
     target.pop("horizon_hours")
-    peer = make_entry("temp_prediction_LegacyOld", doc_id="02", stage="production")
+    peer = _entry("temp_prediction_LegacyOld", doc_id="02", stage="production")
     peer.pop("horizon_hours")
     db = _db(
         target,
         peer,
-        make_entry("temp_prediction_1h_Prod", doc_id="01", stage="production", horizon=1),
+        _entry("temp_prediction_1h_Prod", doc_id="01", stage="production", horizon=1),
     )
 
     pm.promote(db, prefix=None, doc_id="03", actor="alice", now=NOW)
@@ -266,22 +280,20 @@ def test_horizon_less_target_only_supersedes_horizon_less_peers():
 
 
 def test_promote_without_match_raises():
-    db = _db(make_entry("rain_prediction_1h_GBT", doc_id="01", stage="staging", target="rain"))
+    db = _db(_entry("rain_prediction_1h_GBT", doc_id="01", stage="staging", target="rain"))
     with pytest.raises(pm.PromotionError, match="No staging model matches"):
         pm.promote(db, prefix="temp_prediction_1h_")
 
 
 def test_promote_refuses_target_without_gridfs_file_id():
-    db = _db(
-        make_entry("temp_prediction_1h_New", doc_id="02", stage="staging", gridfs_file_id=None)
-    )
+    db = _db(_entry("temp_prediction_1h_New", doc_id="02", stage="staging", gridfs_file_id=None))
     with pytest.raises(pm.PromotionError, match="gridfs_file_id"):
         pm.promote(db, prefix="temp_prediction_1h_", actor="alice", now=NOW)
     assert _stages(db) == {"02": "staging"}
 
 
 def test_promote_unknown_id_raises():
-    db = _db(make_entry("temp_prediction_1h_New", doc_id="02", stage="staging"))
+    db = _db(_entry("temp_prediction_1h_New", doc_id="02", stage="staging"))
     with pytest.raises(pm.PromotionError, match="No model_registry document"):
         pm.promote(db, doc_id="ff")
 
@@ -293,14 +305,14 @@ def test_promote_unknown_id_raises():
 
 def test_rollback_restores_most_recent_superseded_and_supersedes_current():
     db = _db(
-        make_entry(
+        _entry(
             "temp_prediction_1h_Oldest",
             doc_id="01",
             stage="superseded",
             timestamp=dt(1),
             superseded_at=dt(2),
         ),
-        make_entry(
+        _entry(
             "temp_prediction_1h_Prev",
             doc_id="02",
             stage="superseded",
@@ -308,8 +320,8 @@ def test_rollback_restores_most_recent_superseded_and_supersedes_current():
             superseded_at=dt(8),
             superseded_by="alice",
         ),
-        make_entry("temp_prediction_1h_Current", doc_id="03", stage="production", timestamp=dt(9)),
-        make_entry("temp_prediction_3h_GBT", doc_id="04", stage="production", horizon=3),
+        _entry("temp_prediction_1h_Current", doc_id="03", stage="production", timestamp=dt(9)),
+        _entry("temp_prediction_3h_GBT", doc_id="04", stage="production", horizon=3),
     )
 
     result = pm.rollback(db, prefix="temp_prediction_1h_", actor="bob", now=NOW)
@@ -331,21 +343,21 @@ def test_rollback_restores_most_recent_superseded_and_supersedes_current():
 
 
 def test_rollback_without_candidate_raises():
-    db = _db(make_entry("temp_prediction_1h_Current", doc_id="03", stage="production"))
+    db = _db(_entry("temp_prediction_1h_Current", doc_id="03", stage="production"))
     with pytest.raises(pm.PromotionError, match="No superseded model matches"):
         pm.rollback(db, prefix="temp_prediction_1h_")
 
 
 def test_rollback_refuses_unloadable_candidate():
     db = _db(
-        make_entry(
+        _entry(
             "temp_prediction_1h_Gone",
             doc_id="02",
             stage="superseded",
             superseded_at=dt(8),
             gridfs_file_id=None,
         ),
-        make_entry("temp_prediction_1h_Current", doc_id="03", stage="production"),
+        _entry("temp_prediction_1h_Current", doc_id="03", stage="production"),
     )
     with pytest.raises(pm.PromotionError, match="gridfs_file_id"):
         pm.rollback(db, prefix="temp_prediction_1h_")
@@ -354,14 +366,14 @@ def test_rollback_refuses_unloadable_candidate():
 
 def test_rollback_does_not_oscillate_on_a_rerun():
     db = _db(
-        make_entry(
+        _entry(
             "temp_prediction_1h_Prev",
             doc_id="02",
             stage="superseded",
             superseded_at=dt(8),
             timestamp=dt(3),
         ),
-        make_entry("temp_prediction_1h_Current", doc_id="03", stage="production", timestamp=dt(9)),
+        _entry("temp_prediction_1h_Current", doc_id="03", stage="production", timestamp=dt(9)),
     )
     pm.rollback(db, prefix="temp_prediction_1h_", actor="bob", now=NOW)
     state = _stages(db)
@@ -376,21 +388,21 @@ def test_rollback_does_not_oscillate_on_a_rerun():
 
 def test_repeated_rollbacks_walk_back_through_promote_history():
     db = _db(
-        make_entry(
+        _entry(
             "temp_prediction_1h_Older",
             doc_id="01",
             stage="superseded",
             superseded_at=dt(2),
             timestamp=dt(1),
         ),
-        make_entry(
+        _entry(
             "temp_prediction_1h_Prev",
             doc_id="02",
             stage="superseded",
             superseded_at=dt(8),
             timestamp=dt(3),
         ),
-        make_entry("temp_prediction_1h_Current", doc_id="03", stage="production", timestamp=dt(9)),
+        _entry("temp_prediction_1h_Current", doc_id="03", stage="production", timestamp=dt(9)),
     )
     pm.rollback(db, prefix="temp_prediction_1h_", now=NOW)
     assert _stages(db)["02"] == "production"
@@ -401,8 +413,8 @@ def test_repeated_rollbacks_walk_back_through_promote_history():
 
 def test_rollback_dry_run_writes_nothing():
     db = _db(
-        make_entry("temp_prediction_1h_Prev", doc_id="02", stage="superseded", superseded_at=dt(8)),
-        make_entry("temp_prediction_1h_Current", doc_id="03", stage="production"),
+        _entry("temp_prediction_1h_Prev", doc_id="02", stage="superseded", superseded_at=dt(8)),
+        _entry("temp_prediction_1h_Current", doc_id="03", stage="production"),
     )
     result = pm.rollback(db, prefix="temp_prediction_1h_", now=NOW, dry_run=True)
     assert _stages(db) == {"02": "superseded", "03": "production"}
@@ -465,7 +477,7 @@ class _FakeClient:
 
 
 def test_cli_promote_prints_table_and_exits_zero(monkeypatch, capsys):
-    db = _db(make_entry("temp_prediction_1h_New", doc_id="02", stage="staging", timestamp=dt(3)))
+    db = _db(_entry("temp_prediction_1h_New", doc_id="02", stage="staging", timestamp=dt(3)))
     code = _run_cli(monkeypatch, db, ["--model-name", "temp_prediction_", "--horizon", "1"])
 
     assert code == 0
@@ -479,7 +491,7 @@ def test_cli_promote_prints_table_and_exits_zero(monkeypatch, capsys):
 
 def test_cli_rollback_exits_zero(monkeypatch):
     db = _db(
-        make_entry("temp_prediction_1h_Prev", doc_id="02", stage="superseded", superseded_at=dt(8))
+        _entry("temp_prediction_1h_Prev", doc_id="02", stage="superseded", superseded_at=dt(8))
     )
     code = _run_cli(monkeypatch, db, ["--model-name", "temp_prediction_1h_", "--rollback"])
     assert code == 0
@@ -488,8 +500,8 @@ def test_cli_rollback_exits_zero(monkeypatch):
 
 def test_cli_prefix_rerun_exits_zero_with_explicit_message(monkeypatch, capsys):
     db = _db(
-        make_entry("temp_prediction_1h_V2", doc_id="02", stage="staging", timestamp=dt(2)),
-        make_entry("temp_prediction_1h_V3", doc_id="03", stage="production", timestamp=dt(3)),
+        _entry("temp_prediction_1h_V2", doc_id="02", stage="staging", timestamp=dt(2)),
+        _entry("temp_prediction_1h_V3", doc_id="03", stage="production", timestamp=dt(3)),
     )
     code = _run_cli(monkeypatch, db, ["--model-name", "temp_prediction_1h_"])
     assert code == 0
@@ -499,7 +511,7 @@ def test_cli_prefix_rerun_exits_zero_with_explicit_message(monkeypatch, capsys):
 
 
 def test_cli_only_production_exits_zero(monkeypatch, capsys):
-    db = _db(make_entry("temp_prediction_1h_V3", doc_id="03", stage="production", timestamp=dt(3)))
+    db = _db(_entry("temp_prediction_1h_V3", doc_id="03", stage="production", timestamp=dt(3)))
     code = _run_cli(monkeypatch, db, ["--model-name", "temp_prediction_1h_"])
     assert code == 0
     assert "already production, nothing to do" in capsys.readouterr().out
@@ -556,19 +568,19 @@ def test_promote_by_full_name_supersedes_a_different_algorithm_in_the_slot():
     # Selecting one exact model must still leave exactly one production doc for
     # temp_prediction_1h_*, so a RandomForest promote supersedes a GBT.
     db = _db(
-        make_entry(
+        _entry(
             "temp_prediction_1h_GradientBoostedTrees",
             doc_id="01",
             stage="production",
             timestamp=dt(1),
         ),
-        make_entry(
+        _entry(
             "temp_prediction_1h_RandomForest",
             doc_id="02",
             stage="staging",
             timestamp=dt(3),
         ),
-        make_entry(
+        _entry(
             "rain_prediction_1h_GradientBoostedTrees",
             doc_id="03",
             stage="production",
@@ -594,14 +606,14 @@ def test_slot_prefix_derives_the_family_and_falls_back():
 
 def test_rollback_by_id_restores_only_its_own_slot():
     db = _db(
-        make_entry(
+        _entry(
             "temp_prediction_1h_Prev",
             doc_id="02",
             stage="superseded",
             superseded_at=dt(8),
         ),
-        make_entry("temp_prediction_1h_Current", doc_id="03", stage="production", timestamp=dt(9)),
-        make_entry(
+        _entry("temp_prediction_1h_Current", doc_id="03", stage="production", timestamp=dt(9)),
+        _entry(
             "temp_prediction_3h_GBT", doc_id="04", stage="production", horizon=3, timestamp=dt(9)
         ),
     )
@@ -613,3 +625,180 @@ def test_rollback_by_id_restores_only_its_own_slot():
         "03": "superseded",
         "04": "production",  # other horizon untouched
     }
+
+
+# ---------------------------------------------------------------------------
+# Artifact format compatibility & Champion-Challenger promotion gates
+# ---------------------------------------------------------------------------
+
+
+def test_promote_and_rollback_refuse_incompatible_or_missing_artifact_format():
+    legacy = make_entry("temp_prediction_1h_Spark", doc_id="01", stage="staging", timestamp=dt(3))
+    wrong_fmt = _entry(
+        "temp_prediction_1h_Zip",
+        doc_id="02",
+        stage="superseded",
+        superseded_at=dt(4),
+        artifact_format="spark-zip-v0",
+    )
+    db = _db(legacy, wrong_fmt)
+
+    with pytest.raises(pm.PromotionError, match="artifact_format"):
+        pm.promote(db, doc_id="01", actor="alice", now=NOW)
+    # Even --force cannot bypass an unloadable artifact_format.
+    with pytest.raises(pm.PromotionError, match="artifact_format"):
+        pm.promote(db, doc_id="01", actor="alice", now=NOW, force=True, reason="try anyway")
+    with pytest.raises(pm.PromotionError, match="artifact_format"):
+        pm.rollback(db, doc_id="02", actor="alice", now=NOW)
+
+
+def test_promote_refuses_negative_skill_small_sample_bad_calibration_and_regression():
+    incumbent = _entry(
+        "temp_prediction_1h_Old",
+        doc_id="01",
+        stage="production",
+        timestamp=dt(1),
+        metrics={"rmse": 1.0, "skill_score": 0.4, "n_test": 500},
+    )
+    bad = _entry(
+        "temp_prediction_1h_Bad",
+        doc_id="02",
+        stage="staging",
+        timestamp=dt(3),
+        metrics={"rmse": 1.25, "skill_score": -0.05, "n_test": 80},
+        calibration={"level": 0.8, "coverage": 0.52},
+    )
+    db = _db(incumbent, bad)
+
+    with pytest.raises(pm.PromotionError) as raised:
+        pm.promote(db, prefix="temp_prediction_1h_", actor="alice", now=NOW)
+
+    msg = str(raised.value)
+    assert "min_test_samples" in msg
+    assert "positive_skill" in msg
+    assert "interval_calibration" in msg
+    assert "beats_incumbent" in msg
+    assert _stages(db) == {"01": "production", "02": "staging"}
+
+
+def test_promote_force_requires_reason_and_persists_gate_audit_trail():
+    candidate = _entry(
+        "temp_prediction_24h_Challenger",
+        doc_id="02",
+        stage="staging",
+        horizon=24,
+        timestamp=dt(3),
+        metrics={"rmse": 2.4, "skill_score": -0.02, "n_test": 500},
+    )
+    db = _db(candidate)
+
+    with pytest.raises(pm.PromotionError, match="--reason"):
+        pm.promote(db, doc_id="02", actor="alice", now=NOW, force=True)
+
+    result = pm.promote(
+        db,
+        doc_id="02",
+        actor="alice",
+        now=NOW,
+        force=True,
+        reason="temporary summer regime override",
+    )
+
+    assert result["changed"] is True
+    promoted = _registry(db).find_one({"_id": "02"})
+    assert promoted["stage"] == "production"
+    assert promoted["promotion_forced"] is True
+    assert promoted["promotion_reason"] == "temporary summer regime override"
+    assert any(
+        g["name"] == "positive_skill" and not g["passed"] for g in promoted["promotion_gates"]
+    )
+
+
+def test_shadow_disagreement_is_advisory_and_attached_to_gates():
+    incumbent = _entry("temp_prediction_1h_Old", doc_id="01", stage="production", timestamp=dt(1))
+    candidate = _entry("temp_prediction_1h_New", doc_id="02", stage="staging", timestamp=dt(3))
+    db = _db(incumbent, candidate)
+    db[pm.SHADOW_COLLECTION] = FakeRegistryCollection(
+        [{"_id": "01_02", "n_samples": 14, "temp_abs_delta_mean": 0.18}]
+    )
+
+    result = pm.promote(db, prefix="temp_prediction_1h_", actor="alice", now=NOW)
+
+    shadow_gate = [g for g in result["gates"] if g["name"] == "shadow_disagreement"]
+    assert len(shadow_gate) == 1
+    assert shadow_gate[0]["advisory"] is True
+    assert shadow_gate[0]["passed"] is True
+    assert "temp_abs_delta_mean=0.180" in shadow_gate[0]["detail"]
+
+
+def test_promote_all_dry_run_and_apply_across_slots(monkeypatch, capsys):
+    db = _db(
+        # temperature 1h: PASS (challenger beats incumbent)
+        _entry(
+            "temp_prediction_1h_Old",
+            doc_id="01",
+            stage="production",
+            horizon=1,
+            timestamp=dt(1),
+            metrics={"rmse": 1.3, "skill_score": 0.3, "n_test": 500},
+        ),
+        _entry(
+            "temp_prediction_1h_New",
+            doc_id="02",
+            stage="staging",
+            horizon=1,
+            timestamp=dt(3),
+            metrics={"rmse": 1.1, "skill_score": 0.42, "n_test": 500},
+        ),
+        # temperature 3h: HOLD (challenger regresses vs incumbent)
+        _entry(
+            "temp_prediction_3h_Old",
+            doc_id="03",
+            stage="production",
+            horizon=3,
+            timestamp=dt(1),
+            metrics={"rmse": 1.5, "skill_score": 0.3, "n_test": 500},
+        ),
+        _entry(
+            "temp_prediction_3h_Worse",
+            doc_id="04",
+            stage="staging",
+            horizon=3,
+            timestamp=dt(3),
+            metrics={"rmse": 1.9, "skill_score": 0.1, "n_test": 500},
+        ),
+        # rain 1h: NOOP (production already newest)
+        _entry(
+            "rain_prediction_1h_Prod",
+            doc_id="05",
+            stage="production",
+            target="rain",
+            horizon=1,
+            timestamp=dt(5),
+        ),
+    )
+
+    dry_code = _run_cli(monkeypatch, db, ["--all", "--dry-run"])
+    assert dry_code == 0
+    dry_out = capsys.readouterr().out
+    assert "PASS" in dry_out
+    assert "HOLD" in dry_out
+    assert "NOOP" in dry_out
+    assert _stages(db)["02"] == "staging"
+
+    # Real --all promotes PASS slots, leaves HOLD slots untouched, exits 1 to alert held slot.
+    apply_code = _run_cli(monkeypatch, db, ["--all"])
+    assert apply_code == 1
+    assert _stages(db) == {
+        "01": "superseded",
+        "02": "production",
+        "03": "production",
+        "04": "staging",
+        "05": "production",
+    }
+
+
+def test_stale_spark_training_reference_is_replaced():
+    source = (REPO_ROOT / "scripts" / "promote_model.py").read_text(encoding="utf-8")
+    assert "spark/spark-jobs/ml_training.py" not in source
+    assert "python -m pipeline.train" in source

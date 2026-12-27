@@ -19,6 +19,7 @@ import sys
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 
+import bson
 import pytest
 from pymongo.errors import BulkWriteError, ServerSelectionTimeoutError
 
@@ -27,6 +28,7 @@ from tests.conftest import REPO_ROOT
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import backfill_historical_data as bh  # noqa: E402
+import spain_cities as sc  # noqa: E402
 
 UTC = timezone.utc
 #: Fixed instants so no assertion depends on the wall clock or the host TZ.
@@ -824,16 +826,13 @@ class TestChunkDaysValidation:
 
 
 class TestDryRunOffline:
-    def test_fallback_cities_are_the_shared_seed_tuple(self):
-        """The offline fallback is the API's seed list, not a second registry.
-
-        It used to be a private dict in this script, so an offline dry run
-        planned a different station set than the app ingests.
-        """
-        assert len(bh.FALLBACK_CITIES) == 14
+    def test_fallback_cities_are_the_shared_54_city_spain_catalog(self):
+        """The offline fallback uses the authoritative 54-city Spanish catalog."""
+        assert len(bh.FALLBACK_CITIES) == 54
         assert bh.FALLBACK_CITIES["Malaga"] == (36.7213, -4.4214)  # unaccented on purpose
         assert "Pasadena" not in bh.FALLBACK_CITIES  # removed 2026-11-11
         assert set(bh.FALLBACK_CITIES) == {name for name, _, _, _ in bh.DEFAULT_CITIES}
+        assert set(bh.FALLBACK_CITIES) == {city.name for city in sc.SPAIN_CITIES}
 
     def test_unreachable_mongo_falls_back_to_the_seed_stations(self, monkeypatch, capsys):
         collection = FakeCollection()
@@ -908,6 +907,9 @@ class TestFetchHistoricalChunk:
         assert result["city"] == "Madrid"
         assert result["hourly"]["time"] == [BASE_TS]
         assert get.call_args.args[0] == bh.OPEN_METEO_HISTORICAL_URL
+        params = get.call_args.kwargs["params"]
+        assert "pressure_level" not in params
+        assert "hourly_pressure_level" not in params
 
     def test_non_200_returns_none_and_warns(self, capsys):
         with patch.object(bh.requests, "get", return_value=_Response(500, text="boom")):
@@ -1073,3 +1075,264 @@ class TestProviderCircuitBreaker:
         # Only the first round was fetched; the two remaining rounds were skipped.
         assert fetched == ["Madrid", "Pasadena"]
         assert collection.calls == []
+
+
+class TestBackfillHygieneAndProvenance:
+    """Drop archive pressure-level/hourly_meta bloat, no hardcoded password, distinct sources."""
+
+    def test_no_hardcoded_password_or_pressure_level_constants(self):
+        source = (REPO_ROOT / "scripts" / "backfill_historical_data.py").read_text(encoding="utf-8")
+        assert "hardcoded-test-password" not in source
+        assert not hasattr(bh, "PRESSURE_LEVELS")
+        assert not hasattr(bh, "PRESSURE_LEVEL_VARIABLES")
+
+    def test_build_documents_omits_hourly_meta_preserves_elevation_and_tags_source(self):
+        payload = _payload(rows=2, elevation=667.0, generationtime_ms=1.23, hourly_units={"a": "b"})
+
+        hist_docs = bh.build_documents("Madrid", payload)
+        recent_docs = bh.build_documents("Madrid", payload, source=bh.RECENT_SOURCE)
+
+        assert all("hourly_meta" not in doc["payload"] for doc in hist_docs)
+        assert all(doc["payload"]["elevation"] == 667.0 for doc in hist_docs)
+        assert all(doc["source"] == bh.HISTORICAL_SOURCE for doc in hist_docs)
+        assert all(doc["source"] == bh.RECENT_SOURCE for doc in recent_docs)
+        assert bh.RECENT_SOURCE != bh.HISTORICAL_SOURCE
+
+    def test_main_tags_archive_and_recent_documents_distinctly(self, monkeypatch):
+        collection = FakeCollection()
+        _patch_main(
+            monkeypatch,
+            collection,
+            lambda *a, **k: _payload(rows=1),
+            recent_fetch=lambda *a, **k: _recent_payload(past_rows=1, future_rows=0),
+            argv=RECENT_ARGV,
+        )
+
+        with pytest.raises(SystemExit) as raised:
+            bh.main()
+
+        assert raised.value.code == 0
+        archive_doc = collection.calls[0][0][0]._doc["$setOnInsert"]
+        recent_doc = collection.calls[1][0][0]._doc["$setOnInsert"]
+        assert archive_doc["source"] == bh.HISTORICAL_SOURCE
+        assert recent_doc["source"] == bh.RECENT_SOURCE
+        assert "hourly_meta" not in archive_doc["payload"]
+        assert "hourly_meta" not in recent_doc["payload"]
+
+    def test_main_fails_fast_when_mongo_uri_missing_unless_dry_run(self, monkeypatch, capsys):
+        monkeypatch.delenv("MONGO_URI", raising=False)
+        monkeypatch.delenv("MONGO_URL", raising=False)
+        monkeypatch.setattr(sys, "argv", ["prog", "--start", "2026-01-01", "--end", "2026-01-02"])
+
+        with pytest.raises(SystemExit) as raised:
+            bh.main()
+        assert raised.value.code == 1
+        assert "MONGO_URI is not set" in capsys.readouterr().out
+
+        monkeypatch.setattr(
+            sys, "argv", ["prog", "--start", "2026-01-01", "--end", "2026-01-02", "--dry-run"]
+        )
+        with pytest.raises(SystemExit) as dry_raised:
+            bh.main()
+        assert dry_raised.value.code == 0
+        assert "[DRY RUN]" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# Fast batched --recent-only mode, multi-coordinate batching & lean BSON
+# ---------------------------------------------------------------------------
+
+
+class TestBatchedAndRecentOnlyBackfill:
+    def test_parse_args_recent_only_accepts_day_count_or_flag(self, monkeypatch):
+        monkeypatch.setattr(sys, "argv", ["prog", "--recent-only", "2", "--best-effort"])
+        args_with_value = bh.parse_args()
+        assert args_with_value.recent_only == 2
+        assert args_with_value.recent == 2
+
+        monkeypatch.setattr(sys, "argv", ["prog", "--recent", "3", "--recent-only"])
+        args_with_recent = bh.parse_args()
+        assert args_with_recent.recent_only == 0
+        assert args_with_recent.recent == 3
+
+        monkeypatch.setattr(sys, "argv", ["prog", "--recent-only"])
+        args_default = bh.parse_args()
+        assert args_default.recent_only == 0
+        assert args_default.recent == bh.DEFAULT_RECENT_ONLY_DAYS
+
+    def test_recent_only_rejects_window_over_max_recent_days(self):
+        args = argparse.Namespace(recent_only=100, recent=100, start="2026-01-01", end="2026-01-02")
+        with pytest.raises(SystemExit) as raised:
+            bh.resolve_range(args)
+        assert raised.value.code == 1
+
+    def test_recent_only_skips_era5_archive_and_runs_forecast_topup(self, monkeypatch, capsys):
+        collection = FakeCollection()
+
+        def _no_archive(*args, **kwargs):
+            raise AssertionError("--recent-only must never call the ERA5 archive API")
+
+        argv = ["prog", "--recent-only", "2", "--mongo-url", "mongodb://fake"]
+        _patch_main(
+            monkeypatch,
+            collection,
+            _no_archive,
+            recent_fetch=lambda *a, **k: _recent_payload(past_rows=2, future_rows=1),
+            argv=argv,
+            cities=TWO_CITIES,
+        )
+
+        with pytest.raises(SystemExit) as raised:
+            bh.main()
+
+        assert raised.value.code == 0
+        assert len(collection.calls) == 2  # 2 cities recent fill, 0 archive chunks
+        for ops, _ordered in collection.calls:
+            for op in ops:
+                assert op._doc["$setOnInsert"]["source"] == bh.RECENT_SOURCE
+        out = capsys.readouterr().out
+        assert "recent-only (skipping ERA5 archive)" in out
+        assert "Total inserted : 4" in out
+
+    def test_recent_only_dry_run_reports_batched_forecast_calls(self, monkeypatch, capsys):
+        monkeypatch.delenv("MONGO_URI", raising=False)
+        monkeypatch.delenv("MONGO_URL", raising=False)
+        monkeypatch.setattr(sys, "argv", ["prog", "--recent-only", "2", "--dry-run"])
+
+        with pytest.raises(SystemExit) as raised:
+            bh.main()
+
+        assert raised.value.code == 0
+        out = capsys.readouterr().out
+        assert "recent-only (skipping ERA5 archive)" in out
+        assert "Cities         : 54" in out
+        assert "1 batched forecast call(s)" in out
+        assert "0 ERA5 archive calls" in out
+
+    def test_fetch_recent_batch_uses_one_http_call_for_54_cities(self):
+        tasks = [(c.name, c.latitude, c.longitude, 2) for c in sc.SPAIN_CITIES]
+        batch_json = [
+            {
+                "latitude": c.latitude,
+                "longitude": c.longitude,
+                "timezone": "Europe/Madrid",
+                "utc_offset_seconds": 3600,
+                "hourly": {"time": [PAST_TS], "temperature_2m": [15.0]},
+            }
+            for c in sc.SPAIN_CITIES
+        ]
+        calls: list[tuple[str, dict]] = []
+
+        class _BatchSession:
+            def get(self, url, params=None, timeout=None):
+                calls.append((url, dict(params or {})))
+                return _Response(200, batch_json)
+
+        results = bh.fetch_recent_batch(tasks, session=_BatchSession())
+
+        assert len(calls) == 1
+        url, params = calls[0]
+        assert url == bh.OPEN_METEO_FORECAST_URL
+        assert params["past_days"] == 2
+        assert params["forecast_days"] == 1
+        assert len(params["latitude"].split(",")) == 54
+        assert len(results) == 54
+        assert [r["city"] for r in results] == [c.name for c in sc.SPAIN_CITIES]
+
+    def test_fetch_recent_batch_falls_back_per_city_when_batch_fails(self, capsys):
+        tasks = [
+            ("Madrid", 40.4168, -3.7038, 2),
+            ("Bilbao", 43.2630, -2.9350, 2),
+        ]
+        calls: list[dict] = []
+
+        class _FallbackSession:
+            def get(self, url, params=None, timeout=None):
+                p = dict(params or {})
+                calls.append(p)
+                if "," in str(p.get("latitude", "")):
+                    return _Response(503, text="batch overloaded")
+                return _Response(
+                    200,
+                    {
+                        "latitude": p["latitude"],
+                        "longitude": p["longitude"],
+                        "hourly": {"time": [PAST_TS], "temperature_2m": [12.0]},
+                    },
+                )
+
+        results = bh.fetch_recent_batch(tasks, session=_FallbackSession())
+
+        assert len(calls) == 3  # 1 failed batch + 2 per-city fallbacks
+        assert [r["city"] for r in results] == ["Madrid", "Bilbao"]
+        assert "Falling back to per-city recent requests" in capsys.readouterr().out
+
+    def test_fetch_historical_batch_groups_cities_and_falls_back_cleanly(self):
+        tasks = [
+            ("Madrid", 40.4168, -3.7038, date(2026, 1, 1), date(2026, 1, 2)),
+            ("Bilbao", 43.2630, -2.9350, date(2026, 1, 1), date(2026, 1, 2)),
+        ]
+        calls: list[dict] = []
+
+        class _ArchiveSession:
+            def get(self, url, params=None, timeout=None):
+                calls.append(dict(params or {}))
+                return _Response(
+                    200,
+                    [
+                        {"latitude": 40.4168, "hourly": {"time": [BASE_TS]}},
+                        {"latitude": 43.2630, "hourly": {"time": [BASE_TS]}},
+                    ],
+                )
+
+        results = bh.fetch_historical_batch(tasks, session=_ArchiveSession())
+
+        assert len(calls) == 1
+        assert calls[0]["start_date"] == "2026-01-01"
+        assert calls[0]["end_date"] == "2026-01-02"
+        assert [r["city"] for r in results] == ["Madrid", "Bilbao"]
+
+    def test_build_documents_produces_lean_632_byte_raw_weather_bson(self):
+        full_hourly = {
+            "time": [BASE_TS],
+            "temperature_2m": [22.5],
+            "relative_humidity_2m": [65.0],
+            "dew_point_2m": [15.6],
+            "precipitation": [0.0],
+            "rain": [0.0],
+            "snowfall": [0.0],
+            "weather_code": [1.0],
+            "pressure_msl": [1015.2],
+            "surface_pressure": [1014.1],
+            "cloud_cover": [20.0],
+            "visibility": [24000.0],
+            "wind_speed_10m": [4.2],
+            "wind_direction_10m": [225.0],
+            "wind_gusts_10m": [7.8],
+            "shortwave_radiation": [620.0],
+            "cape": [10.0],
+            "wind_speed_80m": [6.1],
+            "wind_direction_80m": [230.0],
+            "apparent_temperature": [21.8],
+        }
+        payload = {
+            "city": "Madrid",
+            "latitude": 40.4168,
+            "longitude": -3.7038,
+            "elevation": 667.0,
+            "timezone": "Europe/Madrid",
+            "utc_offset_seconds": 3600,
+            "hourly": full_hourly,
+        }
+
+        docs = bh.build_documents("Madrid", payload, source=bh.RECENT_SOURCE)
+
+        assert len(docs) == 1
+        doc = docs[0]
+        assert "city" not in doc["payload"]
+        assert "timezone" not in doc["payload"]
+        assert "time" not in doc["payload"]["current"]
+        assert type(doc["payload"]["elevation"]) is int
+        assert type(doc["payload"]["current"]["relative_humidity_2m"]) is int
+        # 633 B for Madrid with all 19 hourly vars + open_meteo_recent provenance tag.
+        assert len(bson.BSON.encode(doc)) <= 640

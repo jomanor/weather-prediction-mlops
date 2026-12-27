@@ -39,13 +39,18 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import threading
+import time
+import weakref
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
+import numpy as np
 import pandas as pd
 from gridfs import GridFS
 from pymongo import MongoClient, ReplaceOne
 
+from pipeline import features as feature_pipeline
 from pipeline.artifacts import get_payload
 from pipeline.model_selection import STAGE_PRODUCTION, select_entry, shadow_entry
 from pipeline.mongo_retry import run_with_mongo_retries
@@ -55,6 +60,7 @@ from pipeline.settings import (
     DB_NAME,
     FEATURES_COLLECTION,
     FEATURES_CONFIG,
+    INFERENCE_WINDOW_HOURS,
     PREDICTIONS_COLLECTION,
     mongo_uri,
 )
@@ -120,15 +126,55 @@ COVERAGE_WARN_RATIO = PREDICTION_COVERAGE_WARN_RATIO
 STALE_SOURCE_HOURS = PREDICTION_OK_AGE_HOURS
 
 
+#: Thread-safe per-GridFS-instance in-memory model cache so loaded artifacts are
+#: reused across cities, horizons, and shadow comparisons without repeated
+#: GridFS downloads. Weak-keyed on ``fs`` so distinct test fakes never collide.
+_MODEL_CACHE_LOCK = threading.Lock()
+_MODEL_CACHE: weakref.WeakKeyDictionary[object, dict[tuple[str, str | None], dict]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def clear_model_cache() -> None:
+    """Clear the in-memory GridFS artifact cache."""
+    with _MODEL_CACHE_LOCK:
+        _MODEL_CACHE.clear()
+
+
 def load_model_entry(fs, entry) -> dict:
-    """Load the joblib payload of one registry *entry* from GridFS (canonical).
+    """Load the joblib payload of one registry *entry* from GridFS (with RAM cache).
 
     GridFS is the canonical artifact store (M6) and the only one that carries a
     deterministic ``_id`` for a registry document, so a document with a
-    ``gridfs_file_id`` is *always* served from GridFS. Used for the production
-    model and for shadow A/B challengers alike.
+    ``gridfs_file_id`` is *always* served from GridFS. When the registry entry
+    records ``lineage.artifact_sha256`` (or top-level ``artifact_sha256``), the
+    digest is verified before deserialisation.
     """
-    payload = get_payload(fs, entry["gridfs_file_id"])
+    lineage = entry.get("lineage") if isinstance(entry.get("lineage"), dict) else {}
+    expected_sha256 = lineage.get("artifact_sha256") or entry.get("artifact_sha256")
+    file_id = entry["gridfs_file_id"]
+    cache_key = (str(file_id), str(expected_sha256).lower() if expected_sha256 else None)
+
+    try:
+        with _MODEL_CACHE_LOCK:
+            bucket = _MODEL_CACHE.get(fs)
+            if bucket is not None and cache_key in bucket:
+                return bucket[cache_key]
+    except TypeError:
+        bucket = None
+
+    if expected_sha256:
+        payload = get_payload(fs, file_id, expected_sha256=expected_sha256)
+    else:
+        payload = get_payload(fs, file_id)
+
+    try:
+        with _MODEL_CACHE_LOCK:
+            bucket = _MODEL_CACHE.setdefault(fs, {})
+            bucket[cache_key] = payload
+    except TypeError:
+        pass
+
     logger.info("Loaded model '%s' (version %s).", entry.get("model_name"), entry.get("version"))
     return payload
 
@@ -211,35 +257,87 @@ def latest_per_city(df: pd.DataFrame) -> pd.DataFrame:
     return merged.drop_duplicates(subset=["city", "timestamp"], keep="last").reset_index(drop=True)
 
 
-def load_latest_features(db, columns=None) -> pd.DataFrame:
-    """Newest ``weather_features`` row per city, one index-backed read per city.
+def _naive_utc(value: datetime) -> datetime:
+    """Normalise *value* to naive UTC for consistent MongoDB/mongomock queries."""
+    if value.tzinfo is not None:
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
 
-    *columns* is the projection: identity columns plus every feature any
-    selected artifact needs. The table has ~65k retained rows; reading it whole
-    (even projected) was most of the inference step. The
-    ``{city:1,timestamp:-1}`` index answers ``find_one({city}, sort=-timestamp)``
-    directly, so this is one small read per station instead of a full scan.
+
+def _bulk_tail_query(
+    features_col,
+    cities: list[str],
+    cutoff: datetime,
+    projection: dict,
+    *,
+    upper: datetime | None = None,
+) -> list[dict]:
+    """Fetch the trailing feature window for *cities* in ONE index-backed query."""
+    ts_filter: dict = {"$gte": cutoff}
+    if upper is not None:
+        ts_filter["$lte"] = upper
+    query = {"city": {"$in": cities}, "timestamp": ts_filter}
+    return list(features_col.find(query, projection=projection))
+
+
+def load_latest_features(
+    db,
+    columns=None,
+    *,
+    now: datetime | None = None,
+    window_hours: int = INFERENCE_WINDOW_HOURS,
+) -> pd.DataFrame:
+    """Fetch the trailing 48 h feature tail in 1 bulk query and materialize ML features.
+
+    Instead of issuing N per-city round trips or scanning the 180-day history,
+    pulls ``{city: {$in: cities}, timestamp: {$gte: anchor - 48h}}`` (~1.2 MiB
+    for 54 stations) via the ``{city: 1, timestamp: -1}`` index, materializes
+    all lags, rolling stats, solar forcing, synoptic anomalies, and upwind
+    advection features in RAM (~40-150 ms), and returns the newest row per city.
+    When the live 48 h tail is empty (e.g. a stale database or historical test
+    fixture), anchors the 48 h bulk query on the newest stored observation.
     """
+    started = time.perf_counter()
+    requested = set(columns or ())
     wanted = set(IDENTITY_COLUMNS)
-    wanted.update(columns or ())
+    wanted.update(col for col in feature_pipeline.PERSISTED_FEATURE_COLUMNS if col != "_id")
+    wanted.update(requested)
     projection = {column: 1 for column in sorted(wanted)}
+    projection["_id"] = 0
 
-    features = db[FEATURES_COLLECTION]
+    features_col = db[FEATURES_COLLECTION]
     cities = [
         document.get("name")
         for document in db[CITIES_COLLECTION].find({}, projection={"name": 1})
         if document.get("name")
     ]
     if not cities:
-        cities = sorted(features.distinct("city"))
+        cities = sorted(city for city in features_col.distinct("city") if city)
+    if not cities:
+        logger.warning("No feature rows found in %s.", FEATURES_COLLECTION)
+        return pd.DataFrame()
 
-    docs = []
-    for city in cities:
-        document = features.find_one(
-            {"city": city}, projection=projection, sort=[("timestamp", -1)]
-        )
-        if document is not None:
-            docs.append(document)
+    anchor = _naive_utc(now or datetime.now(timezone.utc))
+    cutoff = anchor - timedelta(hours=max(1, int(window_hours)))
+    upper = anchor if now is not None else None
+    docs = _bulk_tail_query(features_col, cities, cutoff, projection, upper=upper)
+
+    if not docs:
+        # Stale DB (>48h outage) or historical fixture: probe newest timestamp
+        # via indexed per-city find_one and pull a bounded 48h tail around it.
+        newest_ts: datetime | None = None
+        for city in cities:
+            probe = features_col.find_one(
+                {"city": city}, projection={"timestamp": 1}, sort=[("timestamp", -1)]
+            )
+            ts = (probe or {}).get("timestamp")
+            if isinstance(ts, datetime):
+                ts_naive = _naive_utc(ts)
+                if newest_ts is None or ts_naive > newest_ts:
+                    newest_ts = ts_naive
+        if newest_ts is not None:
+            fallback_cutoff = newest_ts - timedelta(hours=max(1, int(window_hours)))
+            docs = _bulk_tail_query(features_col, cities, fallback_cutoff, projection)
 
     if not docs:
         logger.warning("No feature rows found in %s.", FEATURES_COLLECTION)
@@ -249,12 +347,61 @@ def load_latest_features(db, columns=None) -> pd.DataFrame:
     if "_id" in frame.columns:
         frame = frame.drop(columns=["_id"])
     if "timestamp" in frame.columns:
-        # Mongo returns naive datetimes holding UTC wall-clock values; pin the
-        # zone here so every epoch downstream is genuinely UTC.
         frame["timestamp"] = pd.to_datetime(frame["timestamp"], utc=True)
 
-    df_latest = latest_per_city(frame)
-    logger.info("Loaded latest features for %d cities.", df_latest["city"].nunique())
+    # Materialize derived, solar, synoptic & upwind features on the 48h window
+    # whenever any requested artifact feature is absent from compact base docs
+    # OR is null on the newest row per city (mixed legacy-wide + compact tail).
+    has_base_telemetry = {"humidity", "wind_speed"}.issubset(frame.columns) and (
+        "pressure" in frame.columns or "pressure_msl" in frame.columns
+    )
+    missing_requested = [col for col in requested if col not in frame.columns]
+    preview_latest: pd.DataFrame | None = None
+    latest_has_null_requested = False
+    if not missing_requested and requested and has_base_telemetry:
+        preview_latest = latest_per_city(frame)
+        latest_has_null_requested = any(preview_latest[col].isna().any() for col in requested)
+
+    if missing_requested or latest_has_null_requested or not requested:
+        mat_started = time.perf_counter()
+        frame = feature_pipeline.materialize_ml_features(
+            frame,
+            include_targets=False,
+            include_spatial=True,
+            dtype="float32",
+        )
+        logger.info(
+            "Materialized %d inference window rows (%d cols) in %.1f ms.",
+            len(frame),
+            frame.shape[1],
+            (time.perf_counter() - mat_started) * 1000.0,
+        )
+        df_latest = latest_per_city(frame)
+    else:
+        df_latest = preview_latest if preview_latest is not None else latest_per_city(frame)
+
+    expected_cities = len(set(cities))
+    present_cities = int(df_latest["city"].nunique())
+    df_latest.attrs["expected_cities"] = expected_cities
+    if present_cities < expected_cities:
+        missing_cities = sorted(set(cities) - set(df_latest["city"].unique()))
+        preview = ", ".join(missing_cities[:5])
+        if len(missing_cities) > 5:
+            preview = f"{preview} (+{len(missing_cities) - 5} more)"
+        tail_warning = (
+            f"{len(missing_cities)}/{expected_cities} registered cities silent "
+            f"in last {window_hours}h ({preview})"
+        )
+        logger.warning("Feature tail coverage is short: %s.", tail_warning)
+        print(f"::warning title=Feature tail coverage::{tail_warning}", file=sys.stderr)
+
+    logger.info(
+        "Loaded latest features for %d/%d cities from %d tail rows in %.1f ms.",
+        present_cities,
+        expected_cities,
+        len(docs),
+        (time.perf_counter() - started) * 1000.0,
+    )
     return df_latest
 
 
@@ -340,7 +487,18 @@ def build_output_df(
     level = interval.get("level")
 
     predicted = pred_df["predicted_temperature"]
-    if lower is not None and upper is not None and level is not None:
+    has_per_row_bounds = (
+        "temp_lower" in pred_df.columns
+        and "temp_upper" in pred_df.columns
+        and "interval_level" in pred_df.columns
+        and pred_df["temp_lower"].notna().any()
+        and pred_df["temp_upper"].notna().any()
+    )
+    if has_per_row_bounds:
+        temp_lower = pd.to_numeric(pred_df["temp_lower"], errors="coerce")
+        temp_upper = pd.to_numeric(pred_df["temp_upper"], errors="coerce")
+        interval_level = pd.to_numeric(pred_df["interval_level"], errors="coerce").to_numpy()
+    elif lower is not None and upper is not None and level is not None:
         temp_lower = predicted + float(lower)
         temp_upper = predicted + float(upper)
         interval_level = float(level)
@@ -377,23 +535,33 @@ def build_output_df(
     return result[output_schema_columns()]
 
 
-def _predict(payload: dict, frame: pd.DataFrame) -> pd.Series:
-    """Score *frame* with one artifact payload; NaN inputs are the pipeline's job.
+def _positive_proba(model, X) -> np.ndarray:
+    """P(rain) from ``predict_proba``, tolerating single-class dry-summer fits."""
+    proba = np.asarray(model.predict_proba(X), dtype=float)
+    if proba.ndim == 1:
+        return proba
+    if proba.shape[1] == 1:
+        classes = getattr(model, "classes_", None)
+        pos = float(classes[0]) if classes is not None and len(classes) else 0.0
+        return np.full(len(X), pos, dtype=float)
+    classes = getattr(model, "classes_", None)
+    if classes is not None:
+        for idx, cls in enumerate(classes):
+            if float(cls) == 1.0:
+                return proba[:, idx]
+    return proba[:, 1]
 
-    A feature the artifact was trained with but which the projection did not
-    return is filled with NaN (and logged): the imputer decides, the row is not
-    dropped here.
-    """
+
+def _feature_matrix(payload: dict, frame: pd.DataFrame) -> pd.DataFrame:
+    """Build the float32 feature matrix matching the artifact's feature order."""
     features = list(payload.get("features") or [])
     missing = [column for column in features if column not in frame.columns]
-    # Built in one go: assigning column-by-column fragments the block manager
-    # and pandas warns for every fit on a ~60-column matrix.
     matrix = pd.DataFrame(
         {
             column: (
-                pd.to_numeric(frame[column], errors="coerce")
+                pd.to_numeric(frame[column], errors="coerce").to_numpy(dtype=np.float32)
                 if column in frame.columns
-                else float("nan")
+                else np.full(len(frame), np.nan, dtype=np.float32)
             )
             for column in features
         },
@@ -401,19 +569,124 @@ def _predict(payload: dict, frame: pd.DataFrame) -> pd.Series:
     )
     if missing:
         logger.warning(
-            "Artifact needs feature column(s) absent from %s: %s; feeding NaN to the imputer.",
+            "Artifact needs feature column(s) absent from %s: %s; passing NaN to model.",
             FEATURES_COLLECTION,
             ", ".join(missing),
         )
+    return matrix
+
+
+def _imputer_statistics(pipeline):
+    """Extract imputer ``statistics_`` from a Pipeline or ResidualBlendRegressor, if any."""
+    named_steps = getattr(pipeline, "named_steps", None)
+    if isinstance(named_steps, dict):
+        imputer = named_steps.get("imputer")
+        stats = getattr(imputer, "statistics_", None)
+        if stats is not None:
+            return stats
+    linear = getattr(pipeline, "linear", None)
+    if linear is not None:
+        return _imputer_statistics(linear)
+    return None
+
+
+def _baseline_values(
+    frame: pd.DataFrame,
+    baseline_col: str,
+    pipeline,
+    features: list[str],
+    *,
+    baseline_median: float | None = None,
+) -> np.ndarray:
+    """Extract numeric baseline values for residual reconstruction, imputing NaNs if needed."""
+    if baseline_col in frame.columns:
+        baseline = pd.to_numeric(frame[baseline_col], errors="coerce").to_numpy(dtype=float)
+    else:
+        baseline = np.full(len(frame), np.nan, dtype=float)
+
+    if np.isnan(baseline).any():
+        statistics = _imputer_statistics(pipeline)
+        if statistics is not None and baseline_col in features:
+            idx = features.index(baseline_col)
+            if idx < len(statistics) and np.isfinite(statistics[idx]):
+                baseline = np.where(np.isnan(baseline), float(statistics[idx]), baseline)
+        if (
+            np.isnan(baseline).any()
+            and baseline_median is not None
+            and np.isfinite(baseline_median)
+        ):
+            baseline = np.where(np.isnan(baseline), float(baseline_median), baseline)
+    return baseline
+
+
+def _predict(payload: dict, frame: pd.DataFrame) -> pd.Series:
+    """Score *frame* with one artifact payload; NaN inputs are the pipeline's job.
+
+    Supports both legacy absolute temperature models (no ``target_mode`` or
+    ``target_mode == "absolute"``) and residual temperature models
+    (``target_mode == "residual"``, reconstructing ``T_hat = T(t) + delta_T``),
+    including single-estimator pipelines and ``ResidualBlendRegressor`` payloads.
+    """
+    features = list(payload.get("features") or [])
+    matrix = _feature_matrix(payload, frame)
     pipeline = payload["pipeline"]
     if payload.get("kind") == "rain" and hasattr(pipeline, "predict_proba"):
-        # ``predicted_rain`` is served and plotted as a probability (two
-        # decimals in the UI; brier/auc in the registry are probabilities too).
-        # A classifier's ``predict`` would write a bare 0/1 label instead.
-        predictions = pipeline.predict_proba(matrix)[:, 1]
+        predictions = _positive_proba(pipeline, matrix)
     else:
-        predictions = pipeline.predict(matrix)
+        predictions = np.asarray(pipeline.predict(matrix), dtype=float)
+        if payload.get("target_mode") == "residual":
+            baseline_col = payload.get("baseline_feature") or "temperature"
+            baseline = _baseline_values(
+                frame,
+                baseline_col,
+                pipeline,
+                features,
+                baseline_median=payload.get("baseline_median"),
+            )
+            predictions = baseline + predictions
     return pd.Series(predictions, index=frame.index, dtype=float)
+
+
+def _predict_intervals(
+    payload: dict, frame: pd.DataFrame, predicted: pd.Series
+) -> tuple[pd.Series, pd.Series, float] | None:
+    """Compute per-row heteroscedastic CQR intervals when bundled in *payload*."""
+    qm = payload.get("quantile_models")
+    if not isinstance(qm, dict):
+        return None
+    q_lo = qm.get("q_lo")
+    q_hi = qm.get("q_hi")
+    q_cal = qm.get("q_cal")
+    level = qm.get("level")
+    if q_lo is None or q_hi is None or q_cal is None or level is None:
+        return None
+
+    features = list(payload.get("features") or [])
+    matrix = _feature_matrix(payload, frame)
+    lo_raw = np.asarray(q_lo.predict(matrix), dtype=float)
+    hi_raw = np.asarray(q_hi.predict(matrix), dtype=float)
+    if payload.get("target_mode") == "residual":
+        baseline_col = payload.get("baseline_feature") or "temperature"
+        baseline = _baseline_values(
+            frame,
+            baseline_col,
+            payload["pipeline"],
+            features,
+            baseline_median=payload.get("baseline_median"),
+        )
+        lo_raw = baseline + lo_raw
+        hi_raw = baseline + hi_raw
+
+    lo_raw, hi_raw = np.minimum(lo_raw, hi_raw), np.maximum(lo_raw, hi_raw)
+    margin = float(q_cal)
+    pred_arr = predicted.to_numpy(dtype=float)
+    temp_lower = np.minimum(lo_raw - margin, pred_arr)
+    temp_upper = np.maximum(hi_raw + margin, pred_arr)
+    return (
+        pd.Series(temp_lower, index=frame.index, dtype=float),
+        pd.Series(temp_upper, index=frame.index, dtype=float),
+        float(level),
+    )
 
 
 def run_inference(
@@ -429,9 +702,13 @@ def run_inference(
     horizon's rows into a single upsert write."""
 
     pred_df = df_features.reindex(columns=list(IDENTITY_COLUMNS)).copy()
+    cqr_bounds = None
 
     if temp_model is not None:
         pred_df["predicted_temperature"] = _predict(temp_model, df_features)
+        cqr_bounds = _predict_intervals(temp_model, df_features, pred_df["predicted_temperature"])
+        if cqr_bounds is not None:
+            pred_df["temp_lower"], pred_df["temp_upper"], pred_df["interval_level"] = cqr_bounds
     else:
         pred_df["predicted_temperature"] = float("nan")
 
@@ -440,7 +717,7 @@ def run_inference(
     else:
         pred_df["predicted_rain"] = float("nan")
 
-    if temp_model is not None and not (temp_meta or {}).get("interval"):
+    if temp_model is not None and cqr_bounds is None and not (temp_meta or {}).get("interval"):
         logger.warning(
             "Loaded temperature model has no 'interval' block; "
             "temp_lower/temp_upper/interval_level will be null."
@@ -449,17 +726,32 @@ def run_inference(
     return build_output_df(pred_df, temp_meta, rain_meta, horizon)
 
 
-def prediction_coverage(output: pd.DataFrame, df_features: pd.DataFrame) -> dict:
+def prediction_coverage(
+    output: pd.DataFrame,
+    df_features: pd.DataFrame,
+    *,
+    expected_cities: int | None = None,
+) -> dict:
     """Counts behind the coverage signal.
 
-    ``available_cities`` is the number of distinct cities in the latest feature
-    frame (the population inference could have scored); ``scored_cities`` is how
+    ``available_cities`` is the full expected city population (registry size
+    when supplied via *expected_cities* or ``df_features.attrs["expected_cities"]``,
+    falling back to distinct cities in *df_features*); ``scored_cities`` is how
     many cities actually survived the model transform into *output*.
     ``oldest_behind_hours`` is how far the oldest scored city's
     ``source_timestamp`` trails the newest one — the staleness signal on its own.
     """
     scored_cities = int(output["city"].nunique())
-    available_cities = int(df_features["city"].nunique())
+    feature_cities = int(df_features["city"].nunique())
+    if expected_cities is None:
+        attr_expected = df_features.attrs.get("expected_cities")
+        if isinstance(attr_expected, int) and attr_expected > 0:
+            expected_cities = attr_expected
+    available_cities = (
+        max(feature_cities, int(expected_cities))
+        if expected_cities is not None and expected_cities > 0
+        else feature_cities
+    )
 
     newest = output["source_timestamp"].max() if not output.empty else None
     oldest = output["source_timestamp"].min() if not output.empty else None
@@ -499,7 +791,12 @@ def coverage_warning(stats: dict) -> str | None:
     return "; ".join(reasons)
 
 
-def report_prediction_coverage(output: pd.DataFrame, df_features: pd.DataFrame) -> str | None:
+def report_prediction_coverage(
+    output: pd.DataFrame,
+    df_features: pd.DataFrame,
+    *,
+    expected_cities: int | None = None,
+) -> str | None:
     """Log coverage, print a ``::warning`` annotation when it is short, never raise.
 
     Always logs ``Scored %d/%d cities`` so a shrunken prediction set is traceable
@@ -509,7 +806,7 @@ def report_prediction_coverage(output: pd.DataFrame, df_features: pd.DataFrame) 
     write must still happen.
     """
     try:
-        stats = prediction_coverage(output, df_features)
+        stats = prediction_coverage(output, df_features, expected_cities=expected_cities)
         logger.info("Scored %d/%d cities", stats["scored_cities"], stats["available_cities"])
         warning = coverage_warning(stats)
     except Exception as exc:  # noqa: BLE001 - a diagnostic must never fail the run
@@ -804,6 +1101,8 @@ def main():
             for payload in (temp_model, rain_model):
                 if payload is not None:
                     needed_columns.update(payload.get("features") or ())
+                    if payload.get("baseline_feature"):
+                        needed_columns.add(payload["baseline_feature"])
 
             selected.append((horizon, temp_model, temp_meta, rain_model, rain_meta))
 
@@ -851,7 +1150,11 @@ def main():
 
         # Coverage signal (never fatal): a shrunken prediction set is logged and
         # annotated before the write, which still happens.
-        report_prediction_coverage(output, df_features)
+        report_prediction_coverage(
+            output,
+            df_features,
+            expected_cities=df_features.attrs.get("expected_cities"),
+        )
 
         # Retrying this write cannot duplicate rows: it is an idempotent upsert
         # keyed on _id, so a re-run replaces the same documents instead of

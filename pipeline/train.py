@@ -34,31 +34,42 @@ Run it with ``python -m pipeline.train``.
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import math
 import os
+import platform
+import resource
+import subprocess
 import tempfile
+import threading
 import time
-from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 
+import joblib
 import numpy as np
 import pandas as pd
+import sklearn
 from bson import ObjectId
 from gridfs import GridFS
 from joblib import parallel_backend
 from pymongo import MongoClient
 from sklearn.base import clone
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.ensemble import (
     HistGradientBoostingClassifier,
     HistGradientBoostingRegressor,
     RandomForestClassifier,
     RandomForestRegressor,
 )
+from sklearn.frozen import FrozenEstimator
 from sklearn.impute import SimpleImputer
-from sklearn.linear_model import ElasticNet
+from sklearn.linear_model import ElasticNet, LogisticRegression, Ridge
 from sklearn.metrics import (
     average_precision_score,
+    log_loss,
     mean_absolute_error,
     mean_squared_error,
     r2_score,
@@ -70,7 +81,8 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.utils.metaestimators import available_if
 from threadpoolctl import threadpool_limits
 
-from pipeline import artifacts
+from pipeline import artifacts, drift, features
+from pipeline.blending import ResidualBlendRegressor, solve_convex_blend_weight
 from pipeline.mongo_retry import run_with_mongo_retries
 from pipeline.settings import (
     ARTIFACT_FORMAT,
@@ -85,55 +97,170 @@ from pipeline.settings import (
 
 logger = logging.getLogger(__name__)
 
+#: Streaming batch size for ``weather_features`` MongoDB reads (avoids ~800 MiB
+#: transient Python dict-list spikes at 54 cities x 180d).
+FEATURE_LOAD_BATCH_SIZE = 10_000
+
+#: Per-thread CPU budget set by ``main()`` when running ``temp || rain`` in
+#: parallel so two concurrent branches never oversubscribe a 4-vCPU runner.
+_THREAD_STATE = threading.local()
+
+
+def _current_cpu_budget() -> int | None:
+    return getattr(_THREAD_STATE, "cpu_budget", None)
+
+
+def _peak_rss_mib() -> float:
+    """Process peak RSS in MiB (Linux ``ru_maxrss`` is reported in KiB)."""
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return rss / (1024.0 * 1024.0) if platform.system() == "Darwin" else rss / 1024.0
+
 
 # ---------------------------------------------------------------------------
 # Feature loading + ML frame preparation
 # ---------------------------------------------------------------------------
 
 
-def load_features(db) -> pd.DataFrame:
-    """Read ``weather_features`` into one DataFrame, deduplicated per hour.
+def _chunked_features_frame(collection) -> pd.DataFrame:
+    """Stream ``weather_features`` in 10k-doc batches directly into ``float32``."""
+    cursor = collection.find({}, {"_id": 0})
+    if hasattr(cursor, "batch_size"):
+        cursor = cursor.batch_size(FEATURE_LOAD_BATCH_SIZE)
 
-    A blanket ``dropna()`` here deleted every row: ``weather_features`` is a
-    union of two generations of documents, and a column that only one of them
-    wrote is null in all the others, so no row is complete across every column.
-    Keep what training cannot invent -- the observation -- and let the
-    per-horizon loop drop its own label columns, then let the imputer fill gaps
-    in individual features. Targets are deliberately NOT dropped here: with
-    several horizons, requiring every ``target_*`` column non-null would throw
-    away the newest ~24h of observations per city.
+    iterator = iter(cursor)
+    chunks: list[pd.DataFrame] = []
+    while True:
+        batch = list(itertools.islice(iterator, FEATURE_LOAD_BATCH_SIZE))
+        if not batch:
+            break
+        chunk = pd.DataFrame(batch)
+        for col in chunk.columns:
+            if pd.api.types.is_float_dtype(chunk[col]):
+                chunk[col] = chunk[col].astype(np.float32)
+        chunks.append(chunk)
+
+    if not chunks:
+        return pd.DataFrame()
+    if len(chunks) == 1:
+        return chunks[0]
+    return pd.concat(chunks, ignore_index=True)
+
+
+def _needs_feature_materialization(frame: pd.DataFrame) -> bool:
+    """True when *frame* holds compact or mixed wide+compact docs needing ML materialization."""
+    horizons = FEATURES_CONFIG["target_horizons"]
+    has_base_telemetry = {"humidity", "wind_speed"}.issubset(frame.columns) and (
+        "pressure" in frame.columns or "pressure_msl" in frame.columns
+    )
+    missing_targets = any(
+        f"target_temp_{h}h" not in frame.columns or f"target_will_rain_{h}h" not in frame.columns
+        for h in horizons
+    )
+    missing_derived = any(
+        col not in frame.columns
+        for col in ("solar_elev", "temperature_lag_1h", "hour_sin", "vpd", "upwind_temp_diff")
+    )
+    if has_base_telemetry and (missing_targets or missing_derived):
+        return True
+    if has_base_telemetry:
+        # Mixed legacy-wide + compact frames expose derived/target column names from
+        # older wide docs while newer compact docs carry NaNs on non-tail rows.
+        if frame["hour_sin"].isna().any():
+            return True
+        if {"latitude", "longitude"}.issubset(frame.columns):
+            has_coords = frame["latitude"].notna() & frame["longitude"].notna()
+            if (has_coords & frame["solar_elev"].isna()).any():
+                return True
+
+        ts = pd.to_datetime(frame["timestamp"], utc=True, format="mixed")
+        city_max_ts = ts.groupby(frame["city"]).transform("max")
+        city_min_ts = ts.groupby(frame["city"]).transform("min")
+
+        non_head = ts >= (city_min_ts + pd.Timedelta(hours=1))
+        if (non_head & frame["temperature_lag_1h"].isna()).any():
+            return True
+
+        for h in horizons:
+            non_tail = ts <= (city_max_ts - pd.Timedelta(hours=int(h)))
+            for target_col in (f"target_temp_{h}h", f"target_will_rain_{h}h"):
+                if (non_tail & frame[target_col].isna()).any():
+                    return True
+
+    return bool(missing_targets and "rain" in frame.columns)
+
+
+def load_features(db, *, materialize: bool = True) -> pd.DataFrame:
+    """Read ``weather_features`` in float32 chunks, deduplicate, and materialize ML features.
+
+    Supports both the new 26-field compact base ``weather_features`` schema and
+    legacy wide feature tables seamlessly. Pre-supplied ``target_*`` columns in
+    synthetic test fixtures are preserved without overwriting.
     """
-    docs = list(db[FEATURES_COLLECTION].find({}, {"_id": 0}))
-    frame = pd.DataFrame(docs)
+    started = time.perf_counter()
+    frame = _chunked_features_frame(db[FEATURES_COLLECTION])
     if frame.empty:
         raise ValueError(f"{FEATURES_COLLECTION} returned no documents; nothing to train on.")
     frame = frame.dropna(subset=["city", "timestamp", "temperature"])
 
-    # An overlapping scheduled run can write the same city+hour twice; that is
-    # one observation, so keep a single sample per hour rather than one per time
-    # the job happened to run.
+    # An overlapping scheduled run can write the same city+hour twice; keep one
+    # observation per (city, timestamp).
     frame = frame.drop_duplicates(subset=["city", "timestamp"], keep="first")
     if frame.empty:
         raise ValueError(
             f"{FEATURES_COLLECTION} has no complete observation rows; nothing to train."
         )
 
-    # Optional read window (``PIPELINE_TRAIN_WINDOW_DAYS``). Anchored to the
-    # newest observation in the collection, not to ``now``, so a stale table
-    # still trains on its own recent data instead of reading nothing.
+    # Optional read window (``PIPELINE_TRAIN_WINDOW_DAYS``). Keep 48 h of
+    # pre-window slack before materializing lags/rolling, then trim cleanly to
+    # the exact cutoff so the window's leading rows have full rolling history.
     window_days = TRAIN_WINDOW_DAYS
+    window_cutoff = None
     if window_days:
         ts = pd.to_datetime(frame["timestamp"], utc=True, format="mixed")
-        cutoff = ts.max() - pd.Timedelta(days=window_days)
-        frame = frame[ts > cutoff]
+        window_cutoff = ts.max() - pd.Timedelta(days=window_days)
+        slack_cutoff = window_cutoff - pd.Timedelta(hours=48)
+        frame = frame[ts > slack_cutoff]
+        if frame.empty:
+            raise ValueError(
+                f"TRAIN_WINDOW_DAYS={window_days} left no rows in {FEATURES_COLLECTION}."
+            )
+
+    if materialize and _needs_feature_materialization(frame):
+        mat_started = time.perf_counter()
+        frame = features.materialize_ml_features(
+            frame,
+            include_targets=True,
+            include_spatial=True,
+            preserve_existing_targets=True,
+            dtype="float32",
+        )
+        logger.info(
+            "Materialized %d x %d float32 ML features in %.2fs (peak RSS %.1f MiB).",
+            len(frame),
+            frame.shape[1],
+            time.perf_counter() - mat_started,
+            _peak_rss_mib(),
+        )
+
+    if window_cutoff is not None:
+        ts = pd.to_datetime(frame["timestamp"], utc=True, format="mixed")
+        frame = frame[ts > window_cutoff]
         if frame.empty:
             raise ValueError(
                 f"TRAIN_WINDOW_DAYS={window_days} left no rows in {FEATURES_COLLECTION}."
             )
         print(
             f"Training window: last {window_days} days "
-            f"({len(frame)} rows, since {cutoff.isoformat()})"
+            f"({len(frame)} rows, since {window_cutoff.isoformat()})"
         )
+
+    logger.info(
+        "Loaded %d training rows (%d cols) in %.2fs (peak RSS %.1f MiB).",
+        len(frame),
+        frame.shape[1],
+        time.perf_counter() - started,
+        _peak_rss_mib(),
+    )
     return frame
 
 
@@ -201,16 +328,73 @@ def _iso(value):
     return value.isoformat()
 
 
-def temporal_split(df: pd.DataFrame):
-    """Split *df* chronologically by ``timestamp`` at the cumulative train/val
-    ratios from ``ML_CONFIG["data_split"]``.
+#: Default purge gap (hours) enforced across train/val and val/test boundaries
+#: so 24h-horizon targets never leak future labels across temporal splits.
+DEFAULT_PURGE_HOURS = 24
 
-    The cut is made on the **timestamp value**, not the row index: the ordered
-    set of distinct timestamps is collected once and two boundary timestamps
-    ``b1``/``b2`` are chosen at the cumulative ratio positions. Rows are then
-    partitioned with ``ts < b1`` / ``b1 <= ts < b2`` / ``ts >= b2``, so a given
-    timestamp never appears in more than one frame. The recorded boundaries are
-    the actual frame extrema, so ``train_end < val_end < test_start`` holds.
+#: Minimum rows required to fit heteroscedastic CQR quantile regressors cleanly;
+#: smaller frames fall back to split-conformal residual calibration on val_df.
+MIN_CQR_TRAIN_ROWS = 30
+MIN_CQR_VAL_ROWS = 10
+
+#: Minimum validation rows and per-class samples to fit Platt/isotonic rain calibration.
+MIN_RAIN_CAL_VAL_ROWS = 6
+MIN_RAIN_CAL_CLASS_SAMPLES = 2
+ISOTONIC_MIN_POSITIVES = 500
+
+
+class TrainingResult(tuple):
+    """8-element trainer return tuple with additive calibration & lineage attributes.
+
+    Preserves full positional unpacking compatibility with ``train.main``,
+    ``scripts/compare_train_windows.py`` (``result[3]``), and existing tests,
+    while carrying P1 calibration, target_mode, CQR quantile models and
+    reference distributions cleanly to ``save_model``.
+    """
+
+    calibration: dict | None = None
+    target_mode: str = "absolute"
+    quantile_models: dict | None = None
+    reference_distribution: dict | None = None
+    training_duration_seconds: float | None = None
+    baseline_median: float | None = None
+
+    def __new__(
+        cls,
+        items,
+        *,
+        calibration: dict | None = None,
+        target_mode: str = "absolute",
+        quantile_models: dict | None = None,
+        reference_distribution: dict | None = None,
+        training_duration_seconds: float | None = None,
+        baseline_median: float | None = None,
+    ):
+        instance = super().__new__(cls, items)
+        instance.calibration = calibration
+        instance.target_mode = target_mode
+        instance.quantile_models = quantile_models
+        instance.reference_distribution = reference_distribution
+        instance.training_duration_seconds = training_duration_seconds
+        instance.baseline_median = baseline_median
+        return instance
+
+
+def temporal_split(
+    df: pd.DataFrame,
+    *,
+    purge_hours: int | None = DEFAULT_PURGE_HOURS,
+    horizon: int | None = None,
+):
+    """Split *df* chronologically by ``timestamp`` with a purge gap at boundaries.
+
+    The cut is made on distinct timestamps at the cumulative train/val ratios
+    from ``ML_CONFIG["data_split"]``. A purge gap (default 24h, covering the
+    longest forecast horizon) removes the trailing ``purge_hours`` before ``b1``
+    (val start) and before ``b2`` (test start) so forward targets ``T(t + h)``
+    never overlap into the next split. When a tiny synthetic frame is too short
+    for the requested purge gap, it steps down to ``horizon`` (if supplied) and
+    then ``0`` with a warning so unit fixtures remain splittable.
 
     Falls back to a seeded row shuffle when the frame carries fewer than 3
     distinct timestamps (there is no meaningful time ordering to cut on).
@@ -240,17 +424,49 @@ def temporal_split(df: pd.DataFrame):
     if kind != "temporal":
         return _random_fallback()
 
-    ts_sorted = np.sort(pd.unique(df["timestamp"]))
+    ts = pd.to_datetime(df["timestamp"])
+    ts_sorted = np.sort(pd.unique(ts.dropna()))
     if len(ts_sorted) < 3:
         return _random_fallback()
 
     n = len(ts_sorted)
-    b1 = ts_sorted[int(n * train_ratio)]
-    b2 = ts_sorted[int(n * (train_ratio + val_ratio))]
+    b1 = pd.Timestamp(ts_sorted[int(n * train_ratio)])
+    b2 = pd.Timestamp(ts_sorted[int(n * (train_ratio + val_ratio))])
 
-    train_df = df[df["timestamp"] < b1]
-    val_df = df[(df["timestamp"] >= b1) & (df["timestamp"] < b2)]
-    test_df = df[df["timestamp"] >= b2]
+    if purge_hours is None:
+        requested_purge = (
+            max(DEFAULT_PURGE_HOURS, int(horizon)) if horizon is not None else DEFAULT_PURGE_HOURS
+        )
+    else:
+        requested_purge = max(0, int(purge_hours))
+
+    candidates_purge = [requested_purge]
+    if horizon is not None and 0 < int(horizon) < requested_purge:
+        candidates_purge.append(int(horizon))
+    if 0 not in candidates_purge:
+        candidates_purge.append(0)
+
+    train_df = df.iloc[0:0]
+    val_df = df.iloc[0:0]
+    test_df = df[ts >= b2]
+    effective_purge = 0
+
+    for gap_hours in candidates_purge:
+        gap = timedelta(hours=gap_hours)
+        cand_train = df[ts < b1 - gap]
+        cand_val = df[(ts >= b1) & (ts < b2 - gap)]
+        if not cand_train.empty and not cand_val.empty and not test_df.empty:
+            train_df = cand_train
+            val_df = cand_val
+            effective_purge = gap_hours
+            break
+
+    if effective_purge < requested_purge:
+        logger.warning(
+            "Dataset span too short for %dh purge gap; fell back to %dh purge.",
+            requested_purge,
+            effective_purge,
+        )
 
     return (
         train_df,
@@ -259,8 +475,10 @@ def temporal_split(df: pd.DataFrame):
         {
             "kind": "temporal",
             "train_end": _iso(train_df["timestamp"].max()),
+            "val_start": _iso(val_df["timestamp"].min()),
             "val_end": _iso(val_df["timestamp"].max()),
             "test_start": _iso(b2),
+            "purge_hours": int(effective_purge),
         },
     )
 
@@ -391,17 +609,68 @@ def _interval_offsets(residuals, level=0.8):
     }
 
 
+def _conformal_quantile(scores, level: float = 0.8) -> float:
+    """Finite-sample split-conformal quantile at coverage ``level``."""
+    values = np.asarray(scores, dtype=float)
+    values = values[np.isfinite(values)]
+    if values.size == 0:
+        return 0.0
+    n = values.size
+    q_level = min(1.0, math.ceil((n + 1) * float(level)) / float(n))
+    return float(np.quantile(values, q_level, method="higher"))
+
+
+def compute_reliability_curve(y_true, y_prob, n_bins: int = 10) -> tuple[float | None, list[dict]]:
+    """Compute Expected Calibration Error (ECE) and a 10-bin reliability curve."""
+    targets = np.asarray(y_true, dtype=float)
+    probs = np.clip(np.asarray(y_prob, dtype=float), 0.0, 1.0)
+    valid = np.isfinite(targets) & np.isfinite(probs)
+    targets = targets[valid]
+    probs = probs[valid]
+    total = int(targets.size)
+
+    edges = np.linspace(0.0, 1.0, int(n_bins) + 1)
+    bins: list[dict] = []
+    ece = 0.0
+    for idx in range(int(n_bins)):
+        lo = float(edges[idx])
+        hi = float(edges[idx + 1])
+        if idx == int(n_bins) - 1:
+            mask = (probs >= lo) & (probs <= hi)
+        else:
+            mask = (probs >= lo) & (probs < hi)
+        count = int(np.sum(mask))
+        if count > 0:
+            mean_pred = float(np.mean(probs[mask]))
+            frac_pos = float(np.mean(targets[mask]))
+            ece += (count / total) * abs(mean_pred - frac_pos)
+        else:
+            mean_pred = None
+            frac_pos = None
+        bins.append(
+            {
+                "bin_lower": round(lo, 4),
+                "bin_upper": round(hi, 4),
+                "bin_mid": round((lo + hi) / 2.0, 4),
+                "mean_pred": mean_pred,
+                "frac_pos": frac_pos,
+                "n": count,
+            }
+        )
+    return (float(ece) if total > 0 else None), bins
+
+
 # ---------------------------------------------------------------------------
 # M4 diagnostics: slices + drift PSI (Contract 3)
 # ---------------------------------------------------------------------------
 
-#: Core numeric features the drift PSI covers. These are the physical inputs
-#: (the ``save_features_to_mongodb`` dropna subset plus ``specific_humidity``
-#: and ``precipitation``); derived lag/rolling/cyclical columns are excluded so
-#: the PSI stays interpretable and cheap to compute on the nightly job.
+#: Core numeric features the drift PSI covers. Includes ``pressure_msl`` (sea
+#: level pressure, removing 14-city altitude multimodality) alongside legacy
+#: physical inputs so offline diagnostics and online drift stay aligned.
 DRIFT_FEATURES = (
     "temperature",
     "humidity",
+    "pressure_msl",
     "pressure",
     "wind_speed",
     "specific_humidity",
@@ -450,53 +719,24 @@ def _psi_bin_index(value, lo, width, n_bins):
 
 
 def compute_drift_psi(train_df, test_df, features=None):
-    """Population Stability Index of *test_df* vs *train_df*, per numeric feature.
+    """Quantile-binned Population Stability Index of *test_df* vs *train_df*.
 
-    Ten equal-width bins are derived from the **train** distribution (the
-    reference); the test distribution is the compared one. Empty bins get an
-    ``eps`` guard. A feature is null when it is absent from either frame or has
-    too few non-null rows (<10). This is a train→test drift **proxy**, not a
-    true PSI (true PSI uses an expected/observed split; here we compare two
-    populations with the reference binned first), and is documented as such.
+    Uses quantile bin edges derived from ``train_df`` (and physical intensity
+    cutpoints for zero-inflated precipitation/rain) via :mod:`pipeline.drift`,
+    so altitude-multimodal or outlier-heavy features do not collapse into empty
+    bins. A feature is ``None`` when absent, constant, or below 10 finite rows.
     """
-    eps = 1e-6
-    min_rows = 10
-    n_bins = 10
-
     features = list(features if features is not None else DRIFT_FEATURES)
     result = {}
     for col in features:
         if col not in train_df.columns or col not in test_df.columns:
             result[col] = None
             continue
-        train_vals = train_df[col].dropna().to_numpy(dtype=float)
-        test_vals = test_df[col].dropna().to_numpy(dtype=float)
-        if len(train_vals) < min_rows or len(test_vals) < min_rows:
-            result[col] = None
-            continue
-
-        lo = float(train_vals.min())
-        width = (float(train_vals.max()) - lo) / n_bins
-        if width <= 0:
-            result[col] = None  # constant feature: no meaningful bins
-            continue
-
-        train_counts = np.bincount(
-            np.clip(((train_vals - lo) / width).astype(int), 0, n_bins - 1),
-            minlength=n_bins,
-        ).astype(float)
-        test_counts = np.bincount(
-            np.clip(((test_vals - lo) / width).astype(int), 0, n_bins - 1),
-            minlength=n_bins,
-        ).astype(float)
-
-        psi = 0.0
-        for i in range(n_bins):
-            train_p = max(train_counts[i] / len(train_vals), eps)
-            test_p = max(test_counts[i] / len(test_vals), eps)
-            psi += (test_p - train_p) * math.log(test_p / train_p)
-        result[col] = float(psi)
-
+        result[col] = drift.compute_quantile_psi(
+            train_df[col].to_numpy(dtype=float, na_value=np.nan),
+            test_df[col].to_numpy(dtype=float, na_value=np.nan),
+            feature_name=col,
+        )
     return result
 
 
@@ -532,11 +772,27 @@ def _slice_row(label, n, metrics):
     }
 
 
+def _normalize_slice_label(label) -> str:
+    """Normalize integer-valued float64 labels (e.g. ``0.0`` -> ``"0"``).
+
+    ``weather_features.hour`` historically round-tripped from MongoDB as
+    ``float64`` (``0.0``..``23.0``), which caused ``str(label)`` lookups
+    against ``HOUR_LABELS = ["0", ..., "23"]`` to miss all 24 hours.
+    """
+    if isinstance(label, (int, np.integer)) and not isinstance(label, bool):
+        return str(int(label))
+    if isinstance(label, (float, np.floating)):
+        val = float(label)
+        if math.isfinite(val) and val.is_integer():
+            return str(int(val))
+    return str(label)
+
+
 def _grouped_slices(test_scored, group_col, value_fn):
     """``{label: (n, metric dict)}`` for every group present in the frame."""
     index = {}
     for label, group in test_scored.groupby(group_col):
-        index[str(label)] = (int(len(group)), value_fn(group))
+        index[_normalize_slice_label(label)] = (int(len(group)), value_fn(group))
     return index
 
 
@@ -596,9 +852,24 @@ def build_diagnostics(train_df, test_scored, target_col, kind):
         raise ValueError(f"unknown diagnostics kind: {kind!r}")
 
     bucketed = _rain_bucket_column(test_scored)
+    # Normalize hour column explicitly so float64 ("0.0"), nullable Int64, int64
+    # and string-encoded integer hours all align cleanly to HOUR_LABELS ("0".."23").
+    if "hour" in bucketed.columns:
+        hour_numeric = pd.to_numeric(bucketed["hour"], errors="coerce")
+        bucketed["_hour_key"] = pd.Series(
+            [
+                None if (pd.isna(v) or not math.isfinite(float(v))) else str(int(round(float(v))))
+                for v in hour_numeric
+            ],
+            index=bucketed.index,
+            dtype=object,
+        )
+    else:
+        bucketed["_hour_key"] = pd.Series(None, index=bucketed.index, dtype=object)
+
     return {
         "by_city": slice_rows(test_scored, "city", target_col, None),
-        "by_hour_of_day": slice_rows(test_scored, "hour", target_col, HOUR_LABELS),
+        "by_hour_of_day": slice_rows(bucketed, "_hour_key", target_col, HOUR_LABELS),
         "by_rain_bucket": slice_rows(bucketed, "_rain_bucket", target_col, RAIN_BUCKET_LABELS),
         "drift_psi": compute_drift_psi(train_df, test_scored),
     }
@@ -626,20 +897,44 @@ TEMPERATURE_CANDIDATES = (
 RAIN_CANDIDATES = (
     ("HistGradientBoostingClassifier", HistGradientBoostingClassifier, "gradient_boosted_trees"),
     ("RandomForestClassifier", RandomForestClassifier, "random_forest"),
+    ("LogisticRegression", LogisticRegression, "logistic"),
 )
 
 
-def _instantiate(estimator_cls, seed: int, jobs: int):
+def _is_native_nan_estimator(estimator) -> bool:
+    """True for estimators that handle NaNs and unscaled numeric splits natively."""
+    return isinstance(estimator, (HistGradientBoostingRegressor, HistGradientBoostingClassifier))
+
+
+def _can_early_stop(estimator_cls, y) -> bool:
+    """True when *y* can support HGB's internal 10% early-stopping split safely."""
+    y_arr = np.asarray(y)
+    if y_arr.size < 30:
+        return False
+    if issubclass(estimator_cls, HistGradientBoostingClassifier):
+        _, counts = np.unique(y_arr, return_counts=True)
+        return len(counts) < 2 or int(counts.min()) >= 10
+    return True
+
+
+def _instantiate(estimator_cls, seed: int, jobs: int, *, enable_early_stopping: bool = False):
     """Estimator instance whose own ``n_jobs`` uses *jobs* threads.
 
     Random forests parallelise their trees internally, so their ``n_jobs`` is
-    pinned to the per-fit thread budget. ``HistGradientBoosting`` has no
-    ``n_jobs`` (its OpenMP pool is internal) and ``ElasticNet`` is negligible;
-    both are bounded by :class:`_ThreadPinnedPipeline` instead.
+    pinned to the per-fit thread budget. ``HistGradientBoosting`` uses native
+    NaN splits and optional ``early_stopping=True`` (``n_iter_no_change=15``)
+    bounded by :class:`_ThreadPinnedPipeline`.
     """
-    params = {"random_state": seed}
-    if "n_jobs" in estimator_cls().get_params():
+    params: dict = {"random_state": seed}
+    valid_params = estimator_cls().get_params()
+    if "n_jobs" in valid_params:
         params["n_jobs"] = jobs
+    if issubclass(estimator_cls, (HistGradientBoostingRegressor, HistGradientBoostingClassifier)):
+        if enable_early_stopping:
+            params["early_stopping"] = True
+            params["n_iter_no_change"] = 15
+        else:
+            params["early_stopping"] = False
     return estimator_cls(**params)
 
 
@@ -653,16 +948,7 @@ def _final_estimator_has(method: str):
 
 
 class _ThreadPinnedPipeline(Pipeline):
-    """Pipeline that pins its OpenMP pool around every estimator call.
-
-    ``HistGradientBoosting*`` exposes no ``n_jobs``: its parallelism is an
-    OpenMP pool sized by ``threadpoolctl`` / ``OMP_NUM_THREADS`` inside ``fit``.
-    The search runs several fits concurrently, so each fit must be bounded
-    individually or the product oversubscribes the machine. ``threadpool_limits``
-    with ``user_api="openmp"`` is per-thread, so concurrent workers cannot widen
-    or restore each other's pool (unlike the process-global BLAS limit, which
-    the search sets once around the whole search).
-    """
+    """Pipeline that pins its OpenMP pool around every estimator call."""
 
     def __init__(self, steps, *, n_threads=1):
         super().__init__(steps)
@@ -688,9 +974,9 @@ class _ThreadPinnedPipeline(Pipeline):
 
 
 def _make_pipeline(estimator, n_threads: int = 1) -> Pipeline:
-    """Imputation replaces Spark's ``handleInvalid="skip"``: a row with a gap in
-    one feature is filled with the train median instead of being silently
-    dropped, so the scored frame never shrinks behind our back."""
+    """Build a thread-pinned pipeline, skipping redundant imputer/scaler on HGB."""
+    if _is_native_nan_estimator(estimator):
+        return _ThreadPinnedPipeline([("model", estimator)], n_threads=n_threads)
     return _ThreadPinnedPipeline(
         [
             ("imputer", SimpleImputer(strategy="median")),
@@ -702,17 +988,51 @@ def _make_pipeline(estimator, n_threads: int = 1) -> Pipeline:
 
 
 def _search_parallelism(cpu_count: int | None = None) -> tuple[int, int]:
-    """``(workers, threads_per_fit)`` for the candidate search.
-
-    Fits run concurrently but every fit is bounded, so ``workers *
-    threads_per_fit <= cpu_count`` keeps the machine exactly saturated:
-    at most four fits at a time (one per core on a 4-vCPU runner), splitting
-    the cores evenly between them. On a single-core host this degrades to the
-    old sequential search.
-    """
+    """``(workers, threads_per_fit)`` for the candidate search."""
+    if cpu_count is None:
+        cpu_count = _current_cpu_budget()
     cpus = max(1, cpu_count if cpu_count is not None else (os.cpu_count() or 1))
     workers = min(4, cpus)
     return workers, max(1, cpus // workers)
+
+
+def _make_plain_pipeline(estimator) -> Pipeline:
+    """Plain serialisable sklearn Pipeline (native 1-step for HGB, 3-step otherwise)."""
+    if _is_native_nan_estimator(estimator):
+        return Pipeline([("model", estimator)])
+    return Pipeline(
+        [
+            ("imputer", SimpleImputer(strategy="median")),
+            ("scaler", StandardScaler()),
+            ("model", estimator),
+        ]
+    )
+
+
+def _numeric_matrix(frame: pd.DataFrame, feature_cols: list[str]) -> pd.DataFrame:
+    """Coerce *feature_cols* to ``float32`` (halves fit RAM & avoids HGB float64 copy)."""
+    return pd.DataFrame(
+        {
+            col: pd.to_numeric(frame[col], errors="coerce").to_numpy(dtype=np.float32)
+            for col in feature_cols
+        },
+        index=frame.index,
+    )
+
+
+def _estimator_grid(estimator_cls, section: str, horizon: int) -> dict:
+    """Map ``ML_CONFIG`` grid keys cleanly onto the installed scikit-learn API."""
+    raw = _grid_config(section, horizon)
+    # scikit-learn 1.10+ deprecated LogisticRegression(C=...) in favour of alpha=1/C.
+    if (
+        estimator_cls is LogisticRegression
+        and "C" in raw
+        and "alpha" in estimator_cls().get_params()
+    ):
+        translated = {k: v for k, v in raw.items() if k != "C"}
+        translated["alpha"] = [1.0 / float(c) for c in raw["C"]]
+        return {f"model__{key}": values for key, values in translated.items()}
+    return {f"model__{key}": values for key, values in raw.items()}
 
 
 def _select_candidate(
@@ -727,34 +1047,36 @@ def _select_candidate(
     horizon,
     higher_is_better,
 ):
-    """Grid search per candidate: one fit per combination, scored on validation.
-
-    The ranking number is the validation score, so a single ``(train, val)``
-    split is passed to ``GridSearchCV`` as its only fold: every combination is
-    fitted once on train and scored on validation (the previous version ran two
-    CV folds and then re-scored the winner on validation, doubling the fits for
-    a signal it ignored). Combinations are fitted concurrently with the joblib
-    *threading* backend, each fit pinned to its own OpenMP pool by
-    :class:`_ThreadPinnedPipeline`, so ``workers * threads_per_fit`` never
-    exceeds the core count. Returns ``(name, search)`` where ``search`` is the
-    fitted ``GridSearchCV`` of the winning candidate; its ``best_params_`` are
-    refit on train+validation by the caller, and ``search.estimator`` is the
-    unfitted pipeline template.
-    """
+    """Grid search per candidate: one fit per combination, scored on validation."""
     seed = ML_CONFIG["search"]["seed"]
     workers, threads = _search_parallelism()
+    in_parallel_branch = _current_cpu_budget() is not None
 
     X_fit = pd.concat([X_train, X_val])
     y_fit = np.concatenate([y_train, y_val])
     split = [(np.arange(len(X_train)), np.arange(len(X_train), len(X_fit)))]
+    single_class_train = len(np.unique(y_train)) < 2
+    skip_rf = horizon >= ML_CONFIG["long_horizon_from"]
 
     best = None
     best_score = -float("inf") if higher_is_better else float("inf")
     for name, estimator_cls, section in candidates:
-        pipeline = _make_pipeline(_instantiate(estimator_cls, seed, threads), n_threads=threads)
-        grid = {f"model__{key}": values for key, values in _grid_config(section, horizon).items()}
-        # ``refit=False``: the winning candidate is refit once by ``_refit_best``
-        # after the comparison, so GridSearchCV must not fit it again per family.
+        if single_class_train and estimator_cls is LogisticRegression:
+            logger.warning(
+                "Skipping %s candidate on single-class training split.",
+                name,
+            )
+            continue
+        if skip_rf and section == "random_forest" and len(candidates) > 1:
+            logger.info("Skipping %s candidate on long horizon %sh.", name, horizon)
+            continue
+
+        early_stop = _can_early_stop(estimator_cls, y_train)
+        pipeline = _make_pipeline(
+            _instantiate(estimator_cls, seed, threads, enable_early_stopping=early_stop),
+            n_threads=threads,
+        )
+        grid = _estimator_grid(estimator_cls, section, horizon)
         search = GridSearchCV(
             pipeline,
             grid,
@@ -765,10 +1087,13 @@ def _select_candidate(
             error_score="raise",
         )
         started = time.perf_counter()
-        # BLAS thread count is process-global, so it is set once here; each
-        # worker narrows its own OpenMP pool inside ``fit``/``predict``.
-        with threadpool_limits(limits=threads, user_api="blas"), parallel_backend("threading"):
-            search.fit(X_fit, y_fit)
+        if in_parallel_branch:
+            # Outer ``main()`` already pins process-global BLAS threads for concurrent branches.
+            with parallel_backend("threading"):
+                search.fit(X_fit, y_fit)
+        else:
+            with threadpool_limits(limits=threads, user_api="blas"), parallel_backend("threading"):
+                search.fit(X_fit, y_fit)
         elapsed = time.perf_counter() - started
 
         result = search.cv_results_
@@ -781,7 +1106,6 @@ def _select_candidate(
             flush=True,
         )
 
-        # ``neg_*`` scorers report the negated loss; display the loss itself.
         val_score = (
             -float(search.best_score_) if scoring.startswith("neg_") else float(search.best_score_)
         )
@@ -795,38 +1119,67 @@ def _select_candidate(
 
 
 def _refit_best(search, X_fit, y_fit):
-    """Refit the winning candidate's tuned pipeline on train+validation.
+    """Refit the winning candidate's tuned pipeline on *X_fit* / *y_fit*.
 
-    The refit is sequential, so it uses the default (whole-machine) thread
-    pool. The thread-pinned search wrapper is stripped first: the persisted
-    artifact must be a plain ``Pipeline`` so ``pipeline.inference`` can
-    ``joblib.load`` it without importing this training module.
+    Strips ``_ThreadPinnedPipeline`` so the saved artifact is a plain sklearn
+    ``Pipeline`` that ``pipeline.inference`` can load without importing
+    ``pipeline.train``, while respecting the active OpenMP thread budget during
+    refit.
     """
     template = clone(search.estimator)
     if isinstance(template, _ThreadPinnedPipeline):
         template = Pipeline([(name, clone(step)) for name, step in template.steps])
-    return template.set_params(**search.best_params_).fit(X_fit, y_fit)
+    fitted_template = template.set_params(**search.best_params_)
+    budget = _current_cpu_budget()
+    if budget is not None:
+        with threadpool_limits(limits=budget, user_api="openmp"):
+            return fitted_template.fit(X_fit, y_fit)
+    return fitted_template.fit(X_fit, y_fit)
 
 
 def _positive_proba(model, X) -> np.ndarray:
     """P(rain) from a *fit* ``predict_proba``, tolerating a single-class fit."""
-    proba = model.predict_proba(X)
+    proba = np.asarray(model.predict_proba(X), dtype=float)
+    if proba.ndim == 1:
+        return proba
     if proba.shape[1] == 1:
-        return np.full(len(X), float(model.classes_[0]))
+        classes = getattr(model, "classes_", None)
+        pos = float(classes[0]) if classes is not None and len(classes) else 0.0
+        return np.full(len(X), pos, dtype=float)
+    classes = getattr(model, "classes_", None)
+    if classes is not None:
+        for idx, cls in enumerate(classes):
+            if float(cls) == 1.0:
+                return proba[:, idx]
     return proba[:, 1]
 
 
-def _feature_importance(fitted: Pipeline, feature_cols, X, y):
+def _unwrap_pipeline(fitted) -> Pipeline | None:
+    """Extract the underlying sklearn ``Pipeline`` from a calibrated/blend/frozen wrapper."""
+    if isinstance(fitted, Pipeline):
+        return fitted
+    if isinstance(fitted, ResidualBlendRegressor):
+        return _unwrap_pipeline(fitted.primary)
+    if isinstance(fitted, CalibratedClassifierCV) and getattr(
+        fitted, "calibrated_classifiers_", None
+    ):
+        inner = fitted.calibrated_classifiers_[0].estimator
+        if isinstance(inner, FrozenEstimator):
+            inner = inner.estimator
+        if isinstance(inner, Pipeline):
+            return inner
+    return None
+
+
+def _feature_importance(fitted, feature_cols, X, y, *, kind: str = "temperature"):
     """Top-15 ``(name, value)`` pairs for the fitted model.
 
-    Forests expose ``feature_importances_``; ElasticNet exposes coefficients;
-    ``HistGradientBoosting`` exposes neither, so it gets a *sampled* permutation
-    importance (one shuffle per feature on ~30 % of the validation rows): a real
-    measured importance at a cost of a few hundred predictions, not a fabricated
-    number. When the imputer dropped an all-null column the arrays no longer line
-    up with ``feature_cols``, so the imputer's support mask carries the names.
+    Forests expose ``feature_importances_``; linear/logistic models expose
+    coefficients; ``HistGradientBoosting`` (including Ridge blends) gets
+    permutation importance capped at ``<= 3000`` samples.
     """
-    estimator = fitted.named_steps["model"]
+    base_pipeline = _unwrap_pipeline(fitted)
+    estimator = base_pipeline.named_steps["model"] if base_pipeline is not None else fitted
     if hasattr(estimator, "feature_importances_"):
         values = np.asarray(estimator.feature_importances_, dtype=float)
     elif hasattr(estimator, "coef_"):
@@ -834,15 +1187,39 @@ def _feature_importance(fitted: Pipeline, feature_cols, X, y):
     else:
         from sklearn.inspection import permutation_importance
 
-        sampled = permutation_importance(
-            fitted,
-            X,
-            y,
-            n_repeats=1,
-            random_state=ML_CONFIG["search"]["seed"],
-            max_samples=0.3,
-            n_jobs=min(4, os.cpu_count() or 1),
-        )
+        y_arr = np.asarray(y, dtype=float)
+        if kind == "rain":
+            if len(np.unique(y_arr)) < 2:
+                return [(name, 0.0) for name in list(feature_cols)[:15]]
+            scoring_candidates = ("roc_auc", "neg_log_loss")
+        else:
+            scoring_candidates = ("neg_root_mean_squared_error",)
+
+        max_cap = int(ML_CONFIG.get("permutation_importance_max_samples", 3000))
+        if len(X) < 100:
+            max_samples = len(X)
+        else:
+            max_samples = min(max_cap, max(100, int(0.3 * len(X))))
+        budget = _current_cpu_budget()
+        n_jobs = min(4, budget if budget is not None else (os.cpu_count() or 1))
+        sampled = None
+        for scoring in scoring_candidates:
+            try:
+                sampled = permutation_importance(
+                    fitted,
+                    X,
+                    y_arr,
+                    scoring=scoring,
+                    n_repeats=3,
+                    random_state=ML_CONFIG["search"]["seed"],
+                    max_samples=max_samples,
+                    n_jobs=n_jobs,
+                )
+                break
+            except ValueError:
+                continue
+        if sampled is None:
+            return [(name, 0.0) for name in list(feature_cols)[:15]]
         values = np.clip(np.asarray(sampled.importances_mean, dtype=float), 0.0, None)
         pairs = sorted(zip(feature_cols, values), key=lambda item: item[1], reverse=True)[:15]
         return [(name, float(value)) for name, value in pairs]
@@ -850,78 +1227,356 @@ def _feature_importance(fitted: Pipeline, feature_cols, X, y):
     # A column with no observed value in the fit frame is dropped by the
     # imputer (its median is NaN), so map the estimator's positions through the
     # imputer's surviving statistics rather than assuming an identity layout.
-    statistics = np.asarray(fitted.named_steps["imputer"].statistics_, dtype=float)
-    names = (
-        [col for col, kept in zip(feature_cols, ~np.isnan(statistics)) if kept]
-        if len(statistics) == len(feature_cols)
-        else list(feature_cols)
-    )
+    if base_pipeline is not None and "imputer" in base_pipeline.named_steps:
+        statistics = np.asarray(base_pipeline.named_steps["imputer"].statistics_, dtype=float)
+        names = (
+            [col for col, kept in zip(feature_cols, ~np.isnan(statistics)) if kept]
+            if len(statistics) == len(feature_cols)
+            else list(feature_cols)
+        )
+    else:
+        names = list(feature_cols)
     if len(names) != len(values):
         names = list(feature_cols[: len(values)])
     pairs = sorted(zip(names, values), key=lambda item: item[1], reverse=True)[:15]
     return [(name, float(value)) for name, value in pairs]
 
 
+def _calibrate_temperature_intervals(
+    *,
+    X_train: pd.DataFrame,
+    y_train_fit: np.ndarray,
+    X_val: pd.DataFrame,
+    y_val: np.ndarray,
+    val_base: np.ndarray,
+    val_pred: np.ndarray,
+    X_test: pd.DataFrame,
+    y_test: np.ndarray,
+    test_base: np.ndarray,
+    test_pred: np.ndarray,
+    target_mode: str,
+    level: float = 0.8,
+    seed: int = 42,
+) -> tuple[dict, dict, dict | None]:
+    """Fit out-of-sample 80% uncertainty calibration on purged ``val_df`` and
+    evaluate honestly on held-out ``test_df``.
+
+    Uses Conformalized Quantile Regression (CQR) when enough train/val rows are
+    available, falling back to split-conformal residual calibration on smaller
+    frames. ``test_df`` is NEVER used to fit or calibrate offsets.
+    """
+    alpha = 1.0 - float(level)
+    add_val_base = val_base if target_mode == "residual" else np.zeros_like(val_pred)
+    add_test_base = test_base if target_mode == "residual" else np.zeros_like(test_pred)
+
+    if len(X_train) >= MIN_CQR_TRAIN_ROWS and len(X_val) >= MIN_CQR_VAL_ROWS:
+        early_stop = _can_early_stop(HistGradientBoostingRegressor, y_train_fit)
+        budget = _current_cpu_budget()
+        total_threads = budget if budget is not None else (os.cpu_count() or 1)
+        q_threads = max(1, total_threads // 2)
+
+        def _fit_quantile(q_value: float) -> Pipeline:
+            pipe = _make_plain_pipeline(
+                HistGradientBoostingRegressor(
+                    loss="quantile",
+                    quantile=q_value,
+                    max_iter=150,
+                    max_depth=5,
+                    l2_regularization=1.0,
+                    early_stopping=early_stop,
+                    n_iter_no_change=15,
+                    random_state=seed,
+                )
+            )
+            with threadpool_limits(limits=q_threads, user_api="openmp"):
+                return pipe.fit(X_train, y_train_fit)
+
+        if total_threads >= 2:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f_lo = pool.submit(_fit_quantile, alpha / 2.0)
+                f_hi = pool.submit(_fit_quantile, 1.0 - alpha / 2.0)
+                q_lo_pipe = f_lo.result()
+                q_hi_pipe = f_hi.result()
+        else:
+            q_lo_pipe = _fit_quantile(alpha / 2.0)
+            q_hi_pipe = _fit_quantile(1.0 - alpha / 2.0)
+
+        val_lo_raw = add_val_base + q_lo_pipe.predict(X_val)
+        val_hi_raw = add_val_base + q_hi_pipe.predict(X_val)
+        val_lo_raw, val_hi_raw = (
+            np.minimum(val_lo_raw, val_hi_raw),
+            np.maximum(val_lo_raw, val_hi_raw),
+        )
+        scores = np.maximum(val_lo_raw - y_val, y_val - val_hi_raw)
+        q_cal = _conformal_quantile(scores, level=level)
+
+        val_lo = np.minimum(val_lo_raw - q_cal, val_pred)
+        val_hi = np.maximum(val_hi_raw + q_cal, val_pred)
+        val_coverage = float(np.mean((y_val >= val_lo) & (y_val <= val_hi)))
+
+        test_lo_raw = add_test_base + q_lo_pipe.predict(X_test)
+        test_hi_raw = add_test_base + q_hi_pipe.predict(X_test)
+        test_lo_raw, test_hi_raw = (
+            np.minimum(test_lo_raw, test_hi_raw),
+            np.maximum(test_lo_raw, test_hi_raw),
+        )
+        test_lo = np.minimum(test_lo_raw - q_cal, test_pred)
+        test_hi = np.maximum(test_hi_raw + q_cal, test_pred)
+        test_coverage = float(np.mean((y_test >= test_lo) & (y_test <= test_hi)))
+        mean_width = float(np.mean(test_hi - test_lo))
+
+        lower_offset = float(np.median(val_lo - val_pred))
+        upper_offset = float(np.median(val_hi - val_pred))
+        method = "cqr"
+        quantile_models = {
+            "q_lo": q_lo_pipe,
+            "q_hi": q_hi_pipe,
+            "q_cal": float(q_cal),
+            "level": float(level),
+        }
+    else:
+        val_residuals = y_val - val_pred
+        raw = _interval_offsets(val_residuals, level=level)
+        lo_raw = raw["lower_offset"]
+        hi_raw = raw["upper_offset"]
+        scores = np.maximum(lo_raw - val_residuals, val_residuals - hi_raw)
+        q_cal = _conformal_quantile(scores, level=level)
+        lower_offset = float(min(0.0, lo_raw - q_cal))
+        upper_offset = float(max(0.0, hi_raw + q_cal))
+
+        val_coverage = float(
+            np.mean((val_residuals >= lower_offset) & (val_residuals <= upper_offset))
+        )
+        test_lo = test_pred + lower_offset
+        test_hi = test_pred + upper_offset
+        test_coverage = float(np.mean((y_test >= test_lo) & (y_test <= test_hi)))
+        mean_width = float(upper_offset - lower_offset)
+        method = "split_conformal"
+        quantile_models = None
+
+    interval_meta = {
+        "level": float(level),
+        "lower_offset": float(lower_offset),
+        "upper_offset": float(upper_offset),
+        "method": method,
+        "val_coverage": val_coverage,
+        "test_coverage": test_coverage,
+        "mean_width": mean_width,
+    }
+    calibration = {
+        "method": method,
+        "level": float(level),
+        "q_cal": float(q_cal),
+        "lower_offset": float(lower_offset),
+        "upper_offset": float(upper_offset),
+        "val_coverage": val_coverage,
+        "test_coverage": test_coverage,
+        "coverage": test_coverage,
+        "mean_width": mean_width,
+        "avg_interval_width": mean_width,
+        "n_calibration": int(len(y_val)),
+        "n_eval": int(len(y_test)),
+        "target_mode": target_mode,
+    }
+    return interval_meta, calibration, quantile_models
+
+
 def _fit_and_score(candidates, df, train_df, val_df, test_df, horizon, target_col, kind):
-    """Shared body of the temperature/rain trainers (search -> refit -> test)."""
-    feature_cols = prepare_features_for_ml(df, target_col, horizon)
+    """Shared body of the temperature/rain trainers (train-only features -> search -> refit)."""
+    # Compute 50%-presence feature selection strictly on train_df (zero val/test leakage).
+    feature_cols = prepare_features_for_ml(train_df, target_col, horizon)
 
     fit_train = train_df[train_df[target_col].notna()]
     fit_val = val_df[val_df[target_col].notna()]
     test_frame = test_df[test_df[target_col].notna()].copy()
 
-    X_train = fit_train[feature_cols]
+    X_train = _numeric_matrix(fit_train, feature_cols)
     y_train = fit_train[target_col].to_numpy(dtype=float)
-    X_val = fit_val[feature_cols]
+    X_val = _numeric_matrix(fit_val, feature_cols)
     y_val = fit_val[target_col].to_numpy(dtype=float)
+    X_test = _numeric_matrix(test_frame, feature_cols)
+
+    use_residual = (
+        kind == "temperature"
+        and "temperature" in feature_cols
+        and "temperature" in fit_train.columns
+        and fit_train["temperature"].notna().all()
+        and fit_val["temperature"].notna().all()
+        and test_frame["temperature"].notna().all()
+    )
+    target_mode = "residual" if use_residual else "absolute"
 
     if kind == "temperature":
+        train_base = fit_train["temperature"].to_numpy(dtype=float) if use_residual else None
+        val_base = fit_val["temperature"].to_numpy(dtype=float) if use_residual else None
+        test_base = test_frame["temperature"].to_numpy(dtype=float) if use_residual else None
+        y_train_fit = y_train - train_base if use_residual else y_train
+        y_val_fit = y_val - val_base if use_residual else y_val
+
         best = _select_candidate(
             candidates,
             X_train,
-            y_train,
+            y_train_fit,
             X_val,
-            y_val,
+            y_val_fit,
             scoring="neg_root_mean_squared_error",
             score_name="RMSE",
             horizon=horizon,
             higher_is_better=False,
         )
+        best_name, search = best
+
+        # Fit strictly on train_df to obtain honest out-of-sample val_df residuals
+        # for conformal/CQR calibration and convex Ridge MOS blending before
+        # refitting the final point model on train+val.
+        val_model = _refit_best(search, X_train, y_train_fit)
+        val_pred_raw = np.asarray(val_model.predict(X_val), dtype=float)
+
+        X_trainval = pd.concat([X_train, X_val])
+        y_trainval = np.concatenate([y_train_fit, y_val_fit])
+        model = _refit_best(search, X_trainval, y_trainval)
+
+        params = {
+            key.removeprefix("model__"): _json_safe(value)
+            for key, value in search.best_params_.items()
+        }
+
+        # Convex val_df Ridge + HGB MOS residual blend: prevents tree leaf-boundary
+        # clipping on extreme heatwaves/cold snaps while staying <= pure HGB RMSE.
+        if best_name == "HistGradientBoostingRegressor" and len(X_val) >= 5:
+            blend_cfg = ML_CONFIG.get("ridge_blend") or {}
+            ridge_alpha = float(blend_cfg.get("alpha", 10.0))
+            min_w = float(blend_cfg.get("min_weight", 0.5))
+            max_pure_w = float(blend_cfg.get("max_pure_weight", 0.98))
+            ridge_val = _make_plain_pipeline(Ridge(alpha=ridge_alpha)).fit(X_train, y_train_fit)
+            val_pred_ridge = np.asarray(ridge_val.predict(X_val), dtype=float)
+            w_star = solve_convex_blend_weight(
+                val_pred_raw, val_pred_ridge, y_val_fit, min_weight=min_w, max_weight=1.0
+            )
+            blended_val_raw = w_star * val_pred_raw + (1.0 - w_star) * val_pred_ridge
+            hgb_val_rmse = float(np.sqrt(mean_squared_error(y_val_fit, val_pred_raw)))
+            blend_val_rmse = float(np.sqrt(mean_squared_error(y_val_fit, blended_val_raw)))
+            if w_star <= max_pure_w and blend_val_rmse <= hgb_val_rmse + 1e-12:
+                ridge_full = _make_plain_pipeline(Ridge(alpha=ridge_alpha)).fit(
+                    X_trainval, y_trainval
+                )
+                model = ResidualBlendRegressor(primary=model, linear=ridge_full, weight=w_star)
+                val_pred_raw = blended_val_raw
+                params["ridge_blend_weight"] = round(float(w_star), 4)
+                params["ridge_alpha"] = ridge_alpha
+                logger.info(
+                    "Horizon %sh temperature MOS Ridge blend active: w_hgb=%.3f "
+                    "(val RMSE %.4f -> %.4f).",
+                    horizon,
+                    w_star,
+                    hgb_val_rmse,
+                    blend_val_rmse,
+                )
+
+        val_pred = val_base + val_pred_raw if use_residual else val_pred_raw
+        test_pred_raw = np.asarray(model.predict(X_test), dtype=float)
+        predictions = test_base + test_pred_raw if use_residual else test_pred_raw
+        test_frame["prediction"] = predictions
+
+        baseline_median = float(np.nanmedian(train_base)) if use_residual else None
+        return {
+            "model": model,
+            "val_model": val_model,
+            "best_name": best_name,
+            "feature_cols": feature_cols,
+            "test_frame": test_frame,
+            "params": params,
+            "target_mode": target_mode,
+            "baseline_median": baseline_median,
+            "X_train": X_train,
+            "y_train_fit": y_train_fit,
+            "X_val": X_val,
+            "y_val": y_val,
+            "val_base": val_base if use_residual else np.zeros(len(X_val), dtype=float),
+            "val_pred": val_pred,
+            "X_test": X_test,
+            "test_base": test_base if use_residual else np.zeros(len(X_test), dtype=float),
+            "y_test_fit": (
+                test_frame[target_col].to_numpy(dtype=float) - test_base
+                if use_residual
+                else test_frame[target_col].to_numpy(dtype=float)
+            ),
+        }
+
+    # Rain classification path
+    if len(np.unique(y_val)) < 2:
+        rain_scoring = "neg_brier_score"
+        rain_score_name = "Brier"
+        rain_higher = False
     else:
-        best = _select_candidate(
-            candidates,
-            X_train,
-            y_train,
-            X_val,
-            y_val,
-            scoring="average_precision",
-            score_name="AUC-PR",
-            horizon=horizon,
-            higher_is_better=True,
-        )
+        rain_scoring = "average_precision"
+        rain_score_name = "AUC-PR"
+        rain_higher = True
 
-    best_name, search = best
-    model = _refit_best(
-        search,
-        pd.concat([X_train, X_val]),
-        np.concatenate([y_train, y_val]),
+    best = _select_candidate(
+        candidates,
+        X_train,
+        y_train,
+        X_val,
+        y_val,
+        scoring=rain_scoring,
+        score_name=rain_score_name,
+        horizon=horizon,
+        higher_is_better=rain_higher,
     )
+    best_name, search = best
 
-    predictions = model.predict(test_frame[feature_cols])
-    test_frame["prediction"] = predictions
-    if kind == "rain":
-        test_frame["probability"] = _positive_proba(model, test_frame[feature_cols])
+    val_model = _refit_best(search, X_train, y_train)
+    prob_uncalibrated = _positive_proba(val_model, X_test)
+
+    pos_val = int(np.sum(y_val == 1.0))
+    neg_val = int(np.sum(y_val == 0.0))
+    min_class_val = min(pos_val, neg_val)
+
+    if len(X_val) >= MIN_RAIN_CAL_VAL_ROWS and min_class_val >= MIN_RAIN_CAL_CLASS_SAMPLES:
+        cal_method = "isotonic" if pos_val >= ISOTONIC_MIN_POSITIVES else "sigmoid"
+        cal_cv = min(3, min_class_val)
+        model = CalibratedClassifierCV(
+            FrozenEstimator(val_model),
+            method=cal_method,
+            cv=cal_cv,
+        ).fit(X_val, y_val)
+    else:
+        cal_method = "uncalibrated"
+        model = _refit_best(
+            search,
+            pd.concat([X_train, X_val]),
+            np.concatenate([y_train, y_val]),
+        )
+        prob_uncalibrated = _positive_proba(model, X_test)
+
+    probability = _positive_proba(model, X_test)
+    test_frame["probability"] = probability
+    test_frame["prediction"] = (probability >= 0.5).astype(float)
 
     params = {
         key.removeprefix("model__"): _json_safe(value) for key, value in search.best_params_.items()
     }
-    return model, best_name, feature_cols, test_frame, params
+    return {
+        "model": model,
+        "val_model": val_model,
+        "best_name": best_name,
+        "feature_cols": feature_cols,
+        "test_frame": test_frame,
+        "params": params,
+        "target_mode": "absolute",
+        "cal_method": cal_method,
+        "prob_uncalibrated": prob_uncalibrated,
+        "X_val": X_val,
+        "X_test": X_test,
+    }
 
 
 def train_temperature_prediction_model(df, train_df, val_df, test_df, horizon=1):
+    started = time.perf_counter()
     target_col = f"target_temp_{horizon}h"
 
-    model, best_name, feature_cols, test_scored, params = _fit_and_score(
+    fitted = _fit_and_score(
         TEMPERATURE_CANDIDATES,
         df,
         train_df,
@@ -931,8 +1586,14 @@ def train_temperature_prediction_model(df, train_df, val_df, test_df, horizon=1)
         target_col,
         "temperature",
     )
+    model = fitted["model"]
+    best_name = fitted["best_name"]
+    feature_cols = fitted["feature_cols"]
+    test_scored = fitted["test_frame"]
+    params = fitted["params"]
+    target_mode = fitted["target_mode"]
 
-    print(f"\n=== BEST MODEL: {best_name} ===")
+    print(f"\n=== BEST MODEL: {best_name} (target_mode={target_mode}) ===")
 
     y_test = test_scored[target_col].to_numpy(dtype=float)
     predictions = test_scored["prediction"].to_numpy(dtype=float)
@@ -943,9 +1604,15 @@ def train_temperature_prediction_model(df, train_df, val_df, test_df, horizon=1)
     print("\n=== FINAL TEST SET PERFORMANCE FOR TEMPERATURE MODEL ===")
     print(f"\nTest RMSE: {test_rmse:.4f}")
     print(f"\nTest MAE : {test_mae:.4f}")
-    print(f"\nTest R²  : {test_r2:.4f}")
+    print(f"\nTest R2  : {test_r2:.4f}")
 
-    important_features = _feature_importance(model, feature_cols, test_scored[feature_cols], y_test)
+    important_features = _feature_importance(
+        model,
+        feature_cols,
+        fitted["X_test"],
+        fitted["y_test_fit"],
+        kind="temperature",
+    )
     if important_features:
         print("\nTop 15 Important Features:")
         for feature, importance in important_features:
@@ -956,48 +1623,67 @@ def train_temperature_prediction_model(df, train_df, val_df, test_df, horizon=1)
     climatology_rmse = _climatology_rmse(train_df, test_scored, target_col)
     skill_score, skill_reference = _skill_score(test_rmse, persistence_rmse, "persistence_rmse")
 
-    residuals = pd.Series(y_test - predictions)
-    interval = _interval_offsets(residuals, level=0.8)
-    interval_meta = {
-        "level": interval["level"],
-        "lower_offset": interval["lower_offset"],
-        "upper_offset": interval["upper_offset"],
-    }
+    interval_meta, calibration, quantile_models = _calibrate_temperature_intervals(
+        X_train=fitted["X_train"],
+        y_train_fit=fitted["y_train_fit"],
+        X_val=fitted["X_val"],
+        y_val=fitted["y_val"],
+        val_base=fitted["val_base"],
+        val_pred=fitted["val_pred"],
+        X_test=fitted["X_test"],
+        y_test=y_test,
+        test_base=fitted["test_base"],
+        test_pred=predictions,
+        target_mode=target_mode,
+        level=0.8,
+        seed=ML_CONFIG["search"]["seed"],
+    )
 
     diagnostics = build_diagnostics(train_df, test_scored, target_col, "temperature")
+    ref_dist = drift.build_reference_distribution(train_df)
+    duration = time.perf_counter() - started
 
-    return (
-        model,
-        best_name,
-        important_features,
-        {
-            # Classification-only metrics. ``None`` on a regression slot: the
-            # UI renders the AUC rows for every target, and an absent key is
-            # indistinguishable from an old document that predates the field —
-            # one shape for both kinds, no value invented.
-            "auc_roc": None,
-            "auc_pr": None,
-            "rmse": test_rmse,
-            "mae": test_mae,
-            "r2": test_r2,
-            "persistence_rmse": persistence_rmse,
-            "climatology_rmse": climatology_rmse,
-            "skill_score": skill_score,
-            "skill_reference": skill_reference,
-            "coverage": interval["coverage"],
-            "n_test": int(len(test_scored)),
-        },
-        params,
-        interval_meta,
-        feature_cols,
-        diagnostics,
+    return TrainingResult(
+        (
+            model,
+            best_name,
+            important_features,
+            {
+                # Classification-only metrics. ``None`` on a regression slot: the
+                # UI renders the AUC rows for every target, and an absent key is
+                # indistinguishable from an old document that predates the field --
+                # one shape for both kinds, no value invented.
+                "auc_roc": None,
+                "auc_pr": None,
+                "rmse": test_rmse,
+                "mae": test_mae,
+                "r2": test_r2,
+                "persistence_rmse": persistence_rmse,
+                "climatology_rmse": climatology_rmse,
+                "skill_score": skill_score,
+                "skill_reference": skill_reference,
+                "coverage": calibration["test_coverage"],
+                "n_test": int(len(test_scored)),
+            },
+            params,
+            interval_meta,
+            feature_cols,
+            diagnostics,
+        ),
+        calibration=calibration,
+        target_mode=target_mode,
+        quantile_models=quantile_models,
+        reference_distribution=ref_dist,
+        training_duration_seconds=duration,
+        baseline_median=fitted.get("baseline_median"),
     )
 
 
 def train_rain_prediction_model(df, train_df, val_df, test_df, horizon=1):
+    started = time.perf_counter()
     target_col = f"target_will_rain_{horizon}h"
 
-    model, best_name, feature_cols, test_scored, params = _fit_and_score(
+    fitted = _fit_and_score(
         RAIN_CANDIDATES,
         df,
         train_df,
@@ -1007,25 +1693,55 @@ def train_rain_prediction_model(df, train_df, val_df, test_df, horizon=1):
         target_col,
         "rain",
     )
+    model = fitted["model"]
+    best_name = fitted["best_name"]
+    feature_cols = fitted["feature_cols"]
+    test_scored = fitted["test_frame"]
+    params = fitted["params"]
 
-    print(f"\n=== BEST MODEL: {best_name} ===")
+    print(f"\n=== BEST MODEL: {best_name} (calibration={fitted['cal_method']}) ===")
 
     y_test = test_scored[target_col].to_numpy(dtype=float)
     probability = test_scored["probability"].to_numpy(dtype=float)
-    test_auc = float(roc_auc_score(y_test, probability))
-    test_pr_auc = float(average_precision_score(y_test, probability))
+
+    if len(np.unique(y_test)) >= 2:
+        test_auc = float(roc_auc_score(y_test, probability))
+        test_pr_auc = float(average_precision_score(y_test, probability))
+    else:
+        logger.warning(
+            "Single-class rain test split for %sh horizon (prevalence=%.3f); "
+            "auc_roc and auc_pr recorded as None.",
+            horizon,
+            float(np.mean(y_test)) if len(y_test) else 0.0,
+        )
+        test_auc = None
+        test_pr_auc = None
+
+    test_log_loss = float(
+        log_loss(y_test, np.clip(probability, 1e-6, 1.0 - 1e-6), labels=[0.0, 1.0])
+    )
+    ece, reliability_bins = compute_reliability_curve(y_test, probability, n_bins=10)
 
     print("\n=== FINAL TEST SET PERFORMANCE FOR RAIN MODEL ===")
-    print(f"\nTest AUC-ROC: {test_auc:.4f}")
-    print(f"\nTest AUC-PR: {test_pr_auc:.4f}")
+    print(f"\nTest AUC-ROC : {'n/a' if test_auc is None else f'{test_auc:.4f}'}")
+    print(f"\nTest AUC-PR  : {'n/a' if test_pr_auc is None else f'{test_pr_auc:.4f}'}")
+    print(f"\nTest Log-Loss: {test_log_loss:.4f}")
+    print(f"\nTest ECE     : {'n/a' if ece is None else f'{ece:.4f}'}")
 
     print("\nConfusion matrix:")
     print(test_scored.groupby([target_col, "prediction"]).size().to_string())
 
-    important_features = _feature_importance(model, feature_cols, test_scored[feature_cols], y_test)
+    important_features = _feature_importance(
+        model,
+        feature_cols,
+        fitted["X_test"],
+        y_test,
+        kind="rain",
+    )
 
     # --- honest metrics on the temporal test split (all on ``test_scored``) ---
     brier = _brier_score(test_scored, probability, target_col)
+    brier_uncal = _brier_score(test_scored, fitted["prob_uncalibrated"], target_col)
     persistence_brier = _persistence_brier(test_scored, "rain", target_col)
     prevalence = _prevalence(test_scored, target_col)
     # A proper score is compared with a proper reference forecast: the base
@@ -1034,26 +1750,48 @@ def train_rain_prediction_model(df, train_df, val_df, test_df, horizon=1):
         brier, _climatology_brier(prevalence), "climatology_brier"
     )
 
-    diagnostics = build_diagnostics(train_df, test_scored, target_col, "rain")
+    calibration = {
+        "method": fitted["cal_method"],
+        "ece": ece,
+        "log_loss": test_log_loss,
+        "brier": brier,
+        "brier_uncalibrated": brier_uncal,
+        "n_calibration": int(len(fitted["X_val"])),
+        "n_eval": int(len(test_scored)),
+        "reliability_bins": reliability_bins,
+    }
 
-    return (
-        model,
-        best_name,
-        important_features,
-        {
-            "auc_roc": test_auc,
-            "auc_pr": test_pr_auc,
-            "brier": brier,
-            "persistence_brier": persistence_brier,
-            "prevalence": prevalence,
-            "skill_score": skill_score,
-            "skill_reference": skill_reference,
-            "n_test": int(len(test_scored)),
-        },
-        params,
-        None,
-        feature_cols,
-        diagnostics,
+    diagnostics = build_diagnostics(train_df, test_scored, target_col, "rain")
+    ref_dist = drift.build_reference_distribution(train_df)
+    duration = time.perf_counter() - started
+
+    return TrainingResult(
+        (
+            model,
+            best_name,
+            important_features,
+            {
+                "auc_roc": test_auc,
+                "auc_pr": test_pr_auc,
+                "brier": brier,
+                "log_loss": test_log_loss,
+                "ece": ece,
+                "persistence_brier": persistence_brier,
+                "prevalence": prevalence,
+                "skill_score": skill_score,
+                "skill_reference": skill_reference,
+                "n_test": int(len(test_scored)),
+            },
+            params,
+            None,
+            feature_cols,
+            diagnostics,
+        ),
+        calibration=calibration,
+        target_mode="absolute",
+        quantile_models=None,
+        reference_distribution=ref_dist,
+        training_duration_seconds=duration,
     )
 
 
@@ -1096,6 +1834,27 @@ def model_name(kind: str, horizon: int, algorithm: str) -> str:
     return f"{kind}_prediction_{horizon}h_{algorithm}"
 
 
+def _resolve_git_sha() -> str | None:
+    """Return ``GITHUB_SHA`` if set, else local ``git rev-parse HEAD``, else None."""
+    env_sha = (os.getenv("GITHUB_SHA") or "").strip()
+    if env_sha:
+        return env_sha
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if completed.returncode == 0:
+            sha = completed.stdout.strip()
+            return sha or None
+    except Exception:
+        pass
+    return None
+
+
 def save_model(
     model,
     model_name,
@@ -1112,17 +1871,22 @@ def save_model(
     metadata_collection=REGISTRY_COLLECTION,
     split=None,
     interval=None,
+    calibration=None,
     data_snapshot=None,
     diagnostics=None,
+    target_mode="absolute",
+    quantile_models=None,
+    reference_distribution=None,
+    training_duration_seconds=None,
+    baseline_median=None,
     client=None,
 ):
     """Publish one fitted sklearn pipeline: GridFS artifact + registry doc.
 
     The artifact ``_id`` is pre-generated so a retried upload cannot duplicate
     the file, and ``pipeline.artifacts.put_artifact`` removes a partial upload
-    before the retry. The registry document is the metadata authority and keeps
-    the Spark-era shape plus ``artifact_format`` so inference can refuse an old
-    zipped ``PipelineModel`` it cannot deserialise.
+    before the retry and returns the SHA-256 digest and byte size persisted in
+    ``lineage``. All timestamps are timezone-aware UTC.
     """
     owns_client = client is None
     if owns_client:
@@ -1132,7 +1896,7 @@ def save_model(
         db = client[db_name]
         fs = GridFS(db)
 
-        moment = datetime.now()
+        moment = datetime.now(timezone.utc)
         version = version or moment.strftime("%Y%m%d_%H%M%S")
         file_id = ObjectId()
         payload = {
@@ -1141,12 +1905,39 @@ def save_model(
             "horizon": int(horizon),
             "features": list(features),
             "pipeline": model,
+            "target_mode": target_mode,
         }
-        run_with_mongo_retries(
+        if target_mode == "residual":
+            payload["baseline_feature"] = "temperature"
+            if baseline_median is not None and math.isfinite(float(baseline_median)):
+                payload["baseline_median"] = float(baseline_median)
+        if quantile_models is not None:
+            payload["quantile_models"] = quantile_models
+
+        artifact_info = run_with_mongo_retries(
             lambda: artifacts.put_artifact(fs, file_id, model_name, version, payload),
             label="upload model to GridFS",
         )
         print(f"Successfully uploaded model artifact to GridFS with file_id: {file_id}")
+
+        lineage = {
+            "artifact_sha256": artifact_info["artifact_sha256"],
+            "artifact_bytes": artifact_info["artifact_bytes"],
+            "feature_schema_hash": artifacts.feature_schema_hash(features),
+            "git_sha": _resolve_git_sha(),
+            "target_mode": target_mode,
+            "train_window_days": TRAIN_WINDOW_DAYS,
+            "seed": ML_CONFIG["search"]["seed"],
+            "runtime": {
+                "python": platform.python_version(),
+                "sklearn": sklearn.__version__,
+                "pandas": pd.__version__,
+                "numpy": np.__version__,
+                "joblib": joblib.__version__,
+            },
+        }
+        if training_duration_seconds is not None:
+            lineage["training_duration_seconds"] = round(float(training_duration_seconds), 3)
 
         metadata = {
             "model_name": model_name,
@@ -1159,6 +1950,7 @@ def save_model(
             "stage": "staging",
             "schema_version": 2,
             "artifact_format": ARTIFACT_FORMAT,
+            "lineage": _json_safe(lineage),
         }
 
         # Additive fields: the trainers already compute these; persist them so the
@@ -1176,10 +1968,14 @@ def save_model(
             metadata["split"] = _json_safe(split)
         if interval:
             metadata["interval"] = _json_safe(interval)
+        if calibration:
+            metadata["calibration"] = _json_safe(calibration)
         if data_snapshot:
             metadata["data_snapshot"] = _json_safe(data_snapshot)
         if diagnostics:
             metadata["diagnostics"] = _json_safe(diagnostics)
+        if reference_distribution:
+            metadata["reference_distribution"] = _json_safe(reference_distribution)
         metadata["commit"] = os.getenv("GITHUB_SHA") or "unknown"
 
         doc_id = ObjectId()
@@ -1294,7 +2090,22 @@ def _log_to_mlflow(
 # ---------------------------------------------------------------------------
 
 
+def _run_with_cpu_budget(budget: int, fn, *args):
+    """Execute *fn* with a thread-local CPU budget (restored cleanly on exit)."""
+    previous = getattr(_THREAD_STATE, "cpu_budget", None)
+    _THREAD_STATE.cpu_budget = budget
+    try:
+        return fn(*args)
+    finally:
+        if previous is None:
+            if hasattr(_THREAD_STATE, "cpu_budget"):
+                delattr(_THREAD_STATE, "cpu_budget")
+        else:
+            _THREAD_STATE.cpu_budget = previous
+
+
 def main(client=None):
+    run_started = time.perf_counter()
     owns_client = client is None
     if owns_client:
         client = MongoClient(mongo_uri())
@@ -1304,22 +2115,59 @@ def main(client=None):
         df = run_with_mongo_retries(lambda: load_features(db), label="load training features")
 
         horizons = FEATURES_CONFIG["target_horizons"]
+        cpus = max(1, os.cpu_count() or 1)
+        branch_budget = max(1, cpus // 2)
 
         for horizon in horizons:
+            h_started = time.perf_counter()
             print(f"\n=== Training models with {horizon}h prediction horizon ===\n")
 
-            # Drop only this horizon's labels: with several horizons a blanket
-            # drop would discard the newest rows for every long horizon.
             label_cols = [f"target_temp_{horizon}h", f"target_will_rain_{horizon}h"]
             horizon_df = df.dropna(subset=label_cols)
 
-            # Split per horizon, then share the frames with both trainers.
             train_df, val_df, test_df, split_meta = temporal_split(horizon_df)
             print(
                 f"Train size: {len(train_df)}, "
                 f"Validation size: {len(val_df)}, "
                 f"Test size: {len(test_df)}"
             )
+
+            # Train temp || rain concurrently with bounded OpenMP/BLAS threads so
+            # a 4-vCPU CI runner uses 2+2 threads without oversubscribing.
+            if cpus >= 2:
+                with (
+                    threadpool_limits(limits=branch_budget, user_api="blas"),
+                    ThreadPoolExecutor(max_workers=2) as pool,
+                ):
+                    f_temp = pool.submit(
+                        _run_with_cpu_budget,
+                        branch_budget,
+                        train_temperature_prediction_model,
+                        horizon_df,
+                        train_df,
+                        val_df,
+                        test_df,
+                        horizon,
+                    )
+                    f_rain = pool.submit(
+                        _run_with_cpu_budget,
+                        branch_budget,
+                        train_rain_prediction_model,
+                        horizon_df,
+                        train_df,
+                        val_df,
+                        test_df,
+                        horizon,
+                    )
+                    temp_result = f_temp.result()
+                    rain_result = f_rain.result()
+            else:
+                temp_result = train_temperature_prediction_model(
+                    horizon_df, train_df, val_df, test_df, horizon
+                )
+                rain_result = train_rain_prediction_model(
+                    horizon_df, train_df, val_df, test_df, horizon
+                )
 
             (
                 temp_model,
@@ -1330,7 +2178,8 @@ def main(client=None):
                 temp_interval,
                 temp_feature_cols,
                 temp_diagnostics,
-            ) = train_temperature_prediction_model(horizon_df, train_df, val_df, test_df, horizon)
+            ) = temp_result
+
             (
                 rain_model,
                 rain_model_name,
@@ -1338,33 +2187,45 @@ def main(client=None):
                 rain_metrics,
                 rain_params,
                 _,
-                _,
+                rain_feature_cols,
                 rain_diagnostics,
-            ) = train_rain_prediction_model(horizon_df, train_df, val_df, test_df, horizon)
+            ) = rain_result
 
-            # One snapshot of this horizon's training frame; both models were
-            # trained on the same rows and the same feature list.
-            data_snapshot = _build_data_snapshot(horizon_df, temp_feature_cols)
+            temp_data_snapshot = _build_data_snapshot(horizon_df, temp_feature_cols)
+            rain_data_snapshot = _build_data_snapshot(horizon_df, rain_feature_cols)
 
-            version = datetime.now().strftime("%Y%m%d_%H%M%S")
+            version = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
 
             # --- persist to GridFS (used by pipeline/inference.py) ---
+            temp_save_kwargs = {
+                "model_type": temp_model_name,
+                "target": "temperature",
+                "horizon": horizon,
+                "features": temp_feature_cols,
+                "version": version,
+                "metrics": temp_metrics,
+                "important_features": temp_features,
+                "params": temp_params,
+                "split": split_meta,
+                "interval": temp_interval,
+                "calibration": getattr(temp_result, "calibration", None),
+                "data_snapshot": temp_data_snapshot,
+                "diagnostics": temp_diagnostics,
+                "target_mode": getattr(temp_result, "target_mode", "absolute"),
+                "quantile_models": getattr(temp_result, "quantile_models", None),
+                "reference_distribution": getattr(temp_result, "reference_distribution", None),
+                "training_duration_seconds": getattr(
+                    temp_result, "training_duration_seconds", None
+                ),
+                "client": client,
+            }
+            if getattr(temp_result, "baseline_median", None) is not None:
+                temp_save_kwargs["baseline_median"] = temp_result.baseline_median
+
             save_model(
                 temp_model,
                 model_name("temp", horizon, temp_model_name),
-                model_type=temp_model_name,
-                target="temperature",
-                horizon=horizon,
-                features=temp_feature_cols,
-                version=version,
-                metrics=temp_metrics,
-                important_features=temp_features,
-                params=temp_params,
-                split=split_meta,
-                interval=temp_interval,
-                data_snapshot=data_snapshot,
-                diagnostics=temp_diagnostics,
-                client=client,
+                **temp_save_kwargs,
             )
             save_model(
                 rain_model,
@@ -1372,15 +2233,25 @@ def main(client=None):
                 model_type=rain_model_name,
                 target="rain",
                 horizon=horizon,
-                features=temp_feature_cols,
+                features=rain_feature_cols,
                 version=version,
                 metrics=rain_metrics,
                 important_features=rain_features,
                 params=rain_params,
                 split=split_meta,
-                data_snapshot=data_snapshot,
+                calibration=getattr(rain_result, "calibration", None),
+                data_snapshot=rain_data_snapshot,
                 diagnostics=rain_diagnostics,
+                target_mode=getattr(rain_result, "target_mode", "absolute"),
+                reference_distribution=getattr(rain_result, "reference_distribution", None),
+                training_duration_seconds=getattr(rain_result, "training_duration_seconds", None),
                 client=client,
+            )
+
+            print(
+                f"Horizon {horizon}h finished in {time.perf_counter() - h_started:.2f}s "
+                f"(peak RSS {_peak_rss_mib():.1f} MiB)",
+                flush=True,
             )
 
             # --- optional MLflow log (only with MLFLOW_TRACKING_URI; never fatal) ---
@@ -1404,6 +2275,12 @@ def main(client=None):
                 model=rain_model,
                 horizon=horizon,
             )
+
+        print(
+            f"\nTotal training wall time: {time.perf_counter() - run_started:.2f}s "
+            f"| Peak RSS: {_peak_rss_mib():.1f} MiB",
+            flush=True,
+        )
 
         # Scoring is pipeline/inference.py's job: it writes the
         # ``source_timestamp`` / ``predicted_temperature`` schema the API reads.

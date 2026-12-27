@@ -124,3 +124,78 @@ def test_duplicates_are_deleted_in_batches(monkeypatch):
     assert dedupe._delete_in_batches(collection, ids) == 5
     assert [len(batch) for batch in collection.deleted_batches] == [2, 2, 1]
     assert [doc["_id"] for doc in collection.docs] == ["keep"]
+
+
+def test_naive_timestamp_compared_with_missing_or_aware_timestamp_never_raises():
+    naive_now = NOW.replace(tzinfo=None)
+    naive_older = (NOW - timedelta(hours=2)).replace(tzinfo=None)
+    collection = _Collection(
+        [
+            _row("undated", created_hours_ago=0, prediction_timestamp=None),
+            _row("naive-older", created_hours_ago=2, prediction_timestamp=naive_older),
+            _row("naive-new", created_hours_ago=0, prediction_timestamp=naive_now),
+            _row("aware-mid", created_hours_ago=1),
+        ]
+    )
+
+    assert sorted(dedupe._duplicate_ids(_Db(collection))) == [
+        "aware-mid",
+        "naive-older",
+        "undated",
+    ]
+
+
+def test_naive_and_aware_source_timestamps_group_together():
+    naive_source = SOURCE.replace(tzinfo=None)
+    collection = _Collection(
+        [
+            _row("older-naive", created_hours_ago=2, source_timestamp=naive_source),
+            _row("newer-aware", created_hours_ago=0, source_timestamp=SOURCE),
+        ]
+    )
+
+    assert dedupe._duplicate_ids(_Db(collection)) == ["older-naive"]
+
+
+def test_dedupe_dry_run_vs_apply_and_passes_tz_aware(monkeypatch):
+    collection = _Collection([_row("old", created_hours_ago=2), _row("new", created_hours_ago=0)])
+    client_kwargs = []
+
+    class _FakeClient:
+        def __init__(self, _uri, **kwargs):
+            client_kwargs.append(kwargs)
+            self.closed = False
+
+        def __getitem__(self, _name):
+            return _Db(collection)
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(dedupe, "MongoClient", _FakeClient)
+
+    assert dedupe.dedupe("mongodb://fake", apply=False) == (1, 0)
+    assert len(collection.docs) == 2
+    assert client_kwargs[-1] == {"tz_aware": True}
+
+    assert dedupe.dedupe("mongodb://fake", apply=True) == (1, 1)
+    assert [doc["_id"] for doc in collection.docs] == ["new"]
+
+
+def test_main_requires_mongo_uri_and_handles_dry_run_and_apply(monkeypatch, capsys):
+    monkeypatch.delenv("MONGO_URI", raising=False)
+    monkeypatch.delenv("MONGO_URL", raising=False)
+    monkeypatch.setattr(sys, "argv", ["dedupe_predictions.py"])
+    assert dedupe.main() == 1
+    assert "MONGO_URI" in capsys.readouterr().err
+
+    monkeypatch.setenv("MONGO_URI", "mongodb://fake")
+    monkeypatch.setattr(dedupe, "dedupe", lambda _uri, apply=False: (2, 2 if apply else 0))
+
+    monkeypatch.setattr(sys, "argv", ["dedupe_predictions.py"])
+    assert dedupe.main() == 0
+    assert "re-run with --apply" in capsys.readouterr().out
+
+    monkeypatch.setattr(sys, "argv", ["dedupe_predictions.py", "--apply"])
+    assert dedupe.main() == 0
+    assert "deleted 2 duplicate" in capsys.readouterr().out

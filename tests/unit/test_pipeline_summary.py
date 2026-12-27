@@ -435,3 +435,224 @@ class TestPromotionCandidates:
         block = "\n".join(ps.promotion_candidates(db))
 
         assert "no production incumbent, promote it" in block
+
+
+class TestIndexedSortsAndProductionDriftScope:
+    """Hard Rule 2 (no unindexed global sorts) and production-only drift grouping."""
+
+    def test_summary_never_runs_unindexed_global_sort_on_large_collections(self):
+        import mongomock
+
+        raw_db = mongomock.MongoClient().weather_db
+        raw_db.weather_features.insert_many(
+            [
+                {"city": "Madrid", "timestamp": datetime(2026, 12, 12, 10, tzinfo=timezone.utc)},
+                {"city": "Valencia", "timestamp": datetime(2026, 12, 13, 14, tzinfo=timezone.utc)},
+            ]
+        )
+        raw_db.weather_predictions.insert_many(
+            [
+                {
+                    "city": "Madrid",
+                    "horizon_hours": 1,
+                    "source_timestamp": datetime(2026, 12, 12, 10, tzinfo=timezone.utc),
+                },
+                {
+                    "city": "Valencia",
+                    "horizon_hours": 1,
+                    "source_timestamp": datetime(2026, 12, 13, 14, tzinfo=timezone.utc),
+                },
+            ]
+        )
+
+        class _GuardedCollection:
+            def __init__(self, inner, name):
+                self._inner = inner
+                self._name = name
+
+            def find_one(self, query=None, *args, **kwargs):
+                if kwargs.get("sort") and self._name in ("weather_features", "weather_predictions"):
+                    assert isinstance(query, dict) and "city" in query, (
+                        f"unindexed global sort on {self._name}: query={query!r}, "
+                        f"sort={kwargs.get('sort')!r}"
+                    )
+                return self._inner.find_one(query, *args, **kwargs)
+
+            def __getattr__(self, attr):
+                return getattr(self._inner, attr)
+
+        class _GuardedDb:
+            def __getitem__(self, name):
+                return _GuardedCollection(raw_db[name], name)
+
+        # Standalone summary_and_warning AND full summary_and_warnings must both obey Hard Rule 2.
+        lines, _ = ps.summary_and_warning(_GuardedDb())
+        joined = "\n".join(lines)
+        assert "2026-12-13T14:00:00Z" in joined
+
+        all_lines, _ = ps.summary_and_warnings(_GuardedDb())
+        assert any("2026-12-13T14:00:00Z" in line for line in all_lines)
+
+    def test_latest_registry_models_prefers_production_grouped_by_target_and_horizon(self):
+        import mongomock
+
+        db = mongomock.MongoClient().weather_db
+        db.model_registry.insert_many(
+            [
+                # Active production ElasticNet (healthy skill)
+                _model(
+                    model_type="ElasticNet",
+                    target="temperature",
+                    horizon_hours=1,
+                    stage="production",
+                    metrics={"skill_score": 0.42},
+                    timestamp=datetime(2026, 12, 13, 3, tzinfo=timezone.utc),
+                ),
+                # Old superseded RandomForest for the same slot (negative skill) -- must NOT warn
+                _model(
+                    model_type="RandomForestRegressor",
+                    target="temperature",
+                    horizon_hours=1,
+                    stage="superseded",
+                    metrics={"skill_score": -0.25},
+                    timestamp=datetime(2026, 12, 10, 3, tzinfo=timezone.utc),
+                ),
+                # Unpromoted staging experiment (negative skill) -- must NOT warn
+                _model(
+                    model_type="HistGradientBoostingRegressor",
+                    target="temperature",
+                    horizon_hours=1,
+                    stage="staging",
+                    metrics={"skill_score": -0.15},
+                    timestamp=datetime(2026, 12, 14, 3, tzinfo=timezone.utc),
+                ),
+            ]
+        )
+
+        selected = ps.latest_registry_models(db)
+        assert len(selected) == 1
+        assert selected[0]["model_type"] == "ElasticNet"
+        assert selected[0]["stage"] == "production"
+
+        _, warning = ps.drift_report(selected)
+        assert warning is None
+
+    def test_latest_registry_models_falls_back_to_staging_when_no_production_exists(self):
+        import mongomock
+
+        db = mongomock.MongoClient().weather_db
+        db.model_registry.insert_many(
+            [
+                _model(
+                    model_type="ElasticNet",
+                    target="temperature",
+                    horizon_hours=1,
+                    stage="staging",
+                    metrics={"skill_score": 0.31},
+                    timestamp=datetime(2026, 12, 14, 3, tzinfo=timezone.utc),
+                ),
+                _model(
+                    model_type="RandomForestRegressor",
+                    target="temperature",
+                    horizon_hours=1,
+                    stage="superseded",
+                    metrics={"skill_score": -0.5},
+                    timestamp=datetime(2026, 12, 10, 3, tzinfo=timezone.utc),
+                ),
+            ]
+        )
+
+        selected = ps.latest_registry_models(db)
+        assert len(selected) == 1
+        assert selected[0]["model_type"] == "ElasticNet"
+
+
+class TestRunTimedStep:
+    """Unit tests for ``scripts/run_timed_step.py`` timing & peak RSS telemetry."""
+
+    def test_runs_command_records_tsv_and_renders_markdown_summary(self, tmp_path, capsys):
+        import run_timed_step as rts
+
+        metrics_file = tmp_path / "metrics.tsv"
+        rc1 = rts.main(
+            [
+                "--name",
+                "Ingest current observations",
+                "--metrics-file",
+                str(metrics_file),
+                "--",
+                sys.executable,
+                "-c",
+                "print('ok-1')",
+            ]
+        )
+        rc2 = rts.main(
+            [
+                "--name",
+                "Failing step",
+                "--metrics-file",
+                str(metrics_file),
+                "--",
+                sys.executable,
+                "-c",
+                "import sys; sys.exit(3)",
+            ]
+        )
+        assert rc1 == 0
+        assert rc2 == 3
+
+        rows = rts.read_metrics(metrics_file)
+        assert len(rows) == 2
+        assert rows[0].name == "Ingest current observations"
+        assert rows[0].elapsed_s >= 0.0
+        assert rows[0].peak_rss_mib >= 0.0
+        assert rows[0].status == "ok"
+        assert rows[1].exit_code == 3
+        assert rows[1].status == "exit 3"
+
+        capsys.readouterr()
+        rc_render = rts.main(["--render-summary", str(metrics_file)])
+        assert rc_render == 0
+        rendered = capsys.readouterr().out
+        assert "### Step timing & peak RSS" in rendered
+        assert "| Ingest current observations |" in rendered
+        assert "| Failing step |" in rendered
+        assert "| **Total / Max** |" in rendered
+        assert "**degraded**" in rendered
+
+    def test_summary_file_appends_single_step_table_and_missing_tsv_is_noop(self, tmp_path, capsys):
+        import run_timed_step as rts
+
+        summary_file = tmp_path / "step_summary.md"
+        rc = rts.main(
+            [
+                "--name",
+                "Single | step",
+                "--summary-file",
+                str(summary_file),
+                "--",
+                sys.executable,
+                "-c",
+                "pass",
+            ]
+        )
+        assert rc == 0
+        text = summary_file.read_text(encoding="utf-8")
+        assert "| Single / step |" in text
+        assert "Peak RSS (MiB)" in text
+
+        capsys.readouterr()
+        assert rts.main(["--render-summary", str(tmp_path / "does_not_exist.tsv")]) == 0
+        assert capsys.readouterr().out == ""
+
+    def test_read_metrics_ignores_malformed_lines(self, tmp_path):
+        import run_timed_step as rts
+
+        tsv = tmp_path / "bad.tsv"
+        tsv.write_text("short\tline\nstep\tnot_a_float\t10.0\t0\ngood\t1.25\t42.5\t0\n")
+        rows = rts.read_metrics(tsv)
+        assert len(rows) == 1
+        assert rows[0].name == "good"
+        assert rows[0].elapsed_s == 1.25
+        assert rows[0].peak_rss_mib == 42.5
+        assert rts.format_markdown_table([]) == ""

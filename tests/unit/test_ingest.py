@@ -16,8 +16,10 @@ from __future__ import annotations
 import sys
 from datetime import datetime, timezone
 
+import bson
 import pytest
 import requests
+from pymongo.errors import BulkWriteError
 
 from tests.conftest import REPO_ROOT
 
@@ -25,6 +27,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import ingest_weather as ig  # noqa: E402
 import provider_http  # noqa: E402
+import spain_cities as sc  # noqa: E402
 
 UTC = timezone.utc
 BASE_TS = int(datetime(2026, 1, 1, 0, 0, tzinfo=UTC).timestamp())
@@ -80,15 +83,31 @@ class FakeSession:
 
 
 class FakeCollection:
-    def __init__(self, docs=()):
+    def __init__(self, docs=(), *, support_bulk: bool = True, bulk_error: Exception | None = None):
         self.docs = list(docs)
         self.writes: list[tuple[dict, dict, bool]] = []
+        self.bulk_calls: list[tuple[list, bool]] = []
+        self._support_bulk = support_bulk
+        self._bulk_error = bulk_error
 
     def find(self, *args, **kwargs):
         return list(self.docs)
 
     def replace_one(self, selector, document, upsert=False):
         self.writes.append((dict(selector), document, upsert))
+
+    def bulk_write(self, operations, ordered=True):
+        if not self._support_bulk:
+            raise TypeError(
+                "BulkOperationBuilder.add_replace() got an unexpected keyword argument 'sort'"
+            )
+        ops = list(operations)
+        self.bulk_calls.append((ops, ordered))
+        if self._bulk_error is not None:
+            raise self._bulk_error
+        for op in ops:
+            self.writes.append((dict(op._filter), op._doc, bool(op._upsert)))
+        return None
 
 
 class FakeDatabase:
@@ -202,6 +221,7 @@ def test_timeout_once_then_success_stores_one_observation(monkeypatch, no_sleep)
     assert upsert is True
     assert document["_id"] == f"Madrid_{BASE_TS}"
     assert document["city"] == "Madrid"
+    assert document["source"] == "live"
 
 
 def test_every_attempt_timing_out_returns_one(monkeypatch, no_sleep, capsys):
@@ -271,3 +291,233 @@ def test_missing_timestamp_is_reported_without_writing(monkeypatch, no_sleep, ca
     assert len(session.calls) == 1
     assert raw.writes == []
     assert "response had no current.timestamp" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Batched multi-city ingest, graceful fallback, and lean raw_weather BSON
+# ---------------------------------------------------------------------------
+
+
+def _full_open_meteo_payload(
+    city: str = "Madrid",
+    lat: float = 40.4168,
+    lon: float = -3.7038,
+    timestamp: int = BASE_TS,
+) -> dict:
+    """Realistic uncompacted Open-Meteo response (~1,355 B BSON before compaction)."""
+    return {
+        "city": city,
+        "latitude": lat,
+        "longitude": lon,
+        "generationtime_ms": 0.42,
+        "utc_offset_seconds": 3600,
+        "timezone": "Europe/Madrid",
+        "timezone_abbreviation": "CET",
+        "elevation": 667.0,
+        "current_units": {
+            "time": "unixtime",
+            "interval": "seconds",
+            "temperature_2m": "degC",
+            "relative_humidity_2m": "%",
+            "apparent_temperature": "degC",
+            "is_day": "",
+            "wind_speed_10m": "m/s",
+            "wind_direction_10m": "deg",
+            "wind_gusts_10m": "m/s",
+            "precipitation": "mm",
+            "rain": "mm",
+            "showers": "mm",
+            "weather_code": "wmo code",
+            "cloud_cover": "%",
+            "pressure_msl": "hPa",
+            "surface_pressure": "hPa",
+            "snowfall": "cm",
+            "visibility": "m",
+            "shortwave_radiation": "W/m2",
+            "dew_point_2m": "degC",
+            "uv_index": "",
+            "cape": "J/kg",
+            "wind_speed_80m": "m/s",
+            "wind_direction_80m": "deg",
+        },
+        "current": {
+            "time": timestamp,
+            "interval": 900,
+            "temperature_2m": 22.5,
+            "relative_humidity_2m": 65.0,
+            "apparent_temperature": 21.8,
+            "is_day": 1.0,
+            "wind_speed_10m": 4.2,
+            "wind_direction_10m": 225.0,
+            "wind_gusts_10m": 7.8,
+            "precipitation": 0.0,
+            "rain": 0.0,
+            "showers": 0.0,
+            "weather_code": 1.0,
+            "cloud_cover": 20.0,
+            "pressure_msl": 1015.2,
+            "surface_pressure": 1014.1,
+            "snowfall": 0.0,
+            "visibility": 24000.0,
+            "shortwave_radiation": 620.0,
+            "dew_point_2m": 15.6,
+            "uv_index": 5.2,
+            "cape": 10.0,
+            "wind_speed_80m": 6.1,
+            "wind_direction_80m": 230.0,
+        },
+    }
+
+
+def test_batched_54_city_ingest_uses_single_http_call_and_single_bulk_write(monkeypatch, no_sleep):
+    registry = [
+        {"name": city.name, "latitude": city.latitude, "longitude": city.longitude}
+        for city in sc.SPAIN_CITIES
+    ]
+    sorted_cities = sorted((c["name"], c["latitude"], c["longitude"]) for c in registry)
+    batch_response = [
+        _full_open_meteo_payload(name, lat, lon, BASE_TS) for name, lat, lon in sorted_cities
+    ]
+    session = FakeSession(FakeResponse(batch_response))
+    raw = _install(monkeypatch, session, registry)
+
+    assert ig.ingest() == 0
+
+    # All 54 cities fetched in ONE HTTP call and written in ONE unordered bulk_write!
+    assert len(session.calls) == 1
+    url, params, _timeout = session.calls[0]
+    assert url == ig.OPEN_METEO_URL
+    assert params["forecast_days"] == 0
+    assert len(params["latitude"].split(",")) == 54
+    assert len(params["longitude"].split(",")) == 54
+    assert len(raw.bulk_calls) == 1
+    ops, ordered = raw.bulk_calls[0]
+    assert ordered is False
+    assert len(ops) == 54
+    assert len(raw.writes) == 54
+
+
+def test_batched_ingest_chunks_when_registry_exceeds_max_batch_size(monkeypatch, no_sleep):
+    monkeypatch.setattr(ig, "MAX_BATCH_SIZE", 2)
+    three_cities = [
+        {"name": "Alicante", "latitude": 38.3452, "longitude": -0.4810},
+        {"name": "Bilbao", "latitude": 43.2630, "longitude": -2.9350},
+        {"name": "Madrid", "latitude": 40.4168, "longitude": -3.7038},
+    ]
+    session = FakeSession(
+        FakeResponse(
+            [
+                _full_open_meteo_payload("Alicante", 38.3452, -0.4810),
+                _full_open_meteo_payload("Bilbao", 43.2630, -2.9350),
+            ]
+        ),
+        FakeResponse(_full_open_meteo_payload("Madrid", 40.4168, -3.7038)),
+    )
+    raw = _install(monkeypatch, session, three_cities)
+
+    assert ig.ingest() == 0
+    assert len(session.calls) == 2
+    assert len(raw.writes) == 3
+
+
+def test_batch_failure_gracefully_falls_back_to_per_city_requests(monkeypatch, no_sleep, capsys):
+    two_cities = [
+        {"name": "Bilbao", "latitude": 43.2630, "longitude": -2.9350},
+        {"name": "Madrid", "latitude": 40.4168, "longitude": -3.7038},
+    ]
+    # First call is the batched GET (503 -> triggers fallback);
+    # next two are per-city fallback GETs (one succeeds, one fails -> partial ok).
+    session = FakeSession(
+        FakeResponse(status_error=requests.HTTPError("503 Batch Error")),
+        FakeResponse(_full_open_meteo_payload("Bilbao", 43.2630, -2.9350)),
+        FakeResponse(status_error=requests.HTTPError("500 City Error")),
+    )
+    monkeypatch.setattr(ig, "MAX_WORKERS", 1)
+    raw = _install(monkeypatch, session, two_cities)
+
+    assert ig.ingest() == 0
+
+    assert len(session.calls) == 3
+    assert len(raw.writes) == 1
+    assert raw.writes[0][1]["city"] == "Bilbao"
+    err = capsys.readouterr().err
+    assert "falling back to per-city requests" in err
+    assert "failed - Madrid:" in err
+
+
+def test_batch_length_mismatch_falls_back_to_per_city_requests(monkeypatch, no_sleep):
+    two_cities = [
+        {"name": "Bilbao", "latitude": 43.2630, "longitude": -2.9350},
+        {"name": "Madrid", "latitude": 40.4168, "longitude": -3.7038},
+    ]
+    # Batched response returns only 1 item instead of 2 -> triggers per-city fallback.
+    session = FakeSession(
+        FakeResponse([_full_open_meteo_payload("Bilbao", 43.2630, -2.9350)]),
+        FakeResponse(_full_open_meteo_payload("Bilbao", 43.2630, -2.9350)),
+        FakeResponse(_full_open_meteo_payload("Madrid", 40.4168, -3.7038)),
+    )
+    monkeypatch.setattr(ig, "MAX_WORKERS", 1)
+    raw = _install(monkeypatch, session, two_cities)
+
+    assert ig.ingest() == 0
+    assert len(raw.writes) == 2
+
+
+def test_compact_document_strips_metadata_and_cuts_bson_size_to_632_bytes():
+    raw_response = _full_open_meteo_payload("Madrid", 40.4168, -3.7038, BASE_TS)
+    uncompacted_doc = {
+        "_id": f"Madrid_{BASE_TS}",
+        "city": "Madrid",
+        "fetched_at": datetime(2026, 1, 1, 0, 0, tzinfo=UTC),
+        "timestamp": datetime(2026, 1, 1, 0, 0, tzinfo=UTC),
+        "source": "live",
+        "payload": raw_response,
+    }
+    compact_doc = ig.build_document(raw_response)
+    assert compact_doc is not None
+
+    payload = compact_doc["payload"]
+    # Metadata stripped
+    for stripped in (
+        "current_units",
+        "generationtime_ms",
+        "timezone",
+        "timezone_abbreviation",
+        "city",
+    ):
+        assert stripped not in payload
+    for stripped_cur in ("time", "interval", "showers", "uv_index"):
+        assert stripped_cur not in payload["current"]
+
+    # Every field read by pipeline/features.py & backend weather_repo.py preserved
+    assert set(payload["current"]) == set(ig.CURRENT_VARIABLES)
+    assert payload["latitude"] == 40.4168
+    assert payload["longitude"] == -3.7038
+    assert payload["utc_offset_seconds"] == 3600
+    assert payload["elevation"] == 667
+    assert type(payload["elevation"]) is int
+    assert type(payload["current"]["relative_humidity_2m"]) is int
+    assert type(payload["current"]["is_day"]) is int
+    assert type(payload["current"]["weather_code"]) is int
+
+    before_bytes = len(bson.BSON.encode(uncompacted_doc))
+    after_bytes = len(bson.BSON.encode(compact_doc))
+    assert before_bytes > 1300
+    assert after_bytes <= 632
+    assert after_bytes < before_bytes * 0.50
+
+
+def test_partial_bulk_write_error_reports_failed_city_and_returns_zero():
+    raw = FakeCollection(
+        bulk_error=BulkWriteError({"writeErrors": [{"index": 1, "code": 121, "errmsg": "invalid"}]})
+    )
+    valid = [
+        ("Bilbao", ig.build_document(_full_open_meteo_payload("Bilbao"))),
+        ("Madrid", ig.build_document(_full_open_meteo_payload("Madrid"))),
+    ]
+
+    stored, failures = ig._write_documents(raw, valid)
+
+    assert stored == 1
+    assert len(failures) == 1
+    assert failures[0].startswith("Madrid:")

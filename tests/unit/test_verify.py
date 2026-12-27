@@ -49,18 +49,33 @@ def _prediction(
     return document
 
 
-def _observation(city="Madrid", timestamp=None, temperature=10.0, shape="current", source=None):
+def _observation(
+    city="Madrid",
+    timestamp=None,
+    temperature=10.0,
+    shape="current",
+    source=None,
+    rain=None,
+    fetched_at=None,
+):
     timestamp = timestamp or NOW - timedelta(hours=1)
     if shape == "top_level":
         document = {"city": city, "timestamp": timestamp, "temperature": temperature}
+        if rain is not None:
+            document["rain"] = rain
     else:
+        current = {"temperature_2m": temperature}
+        if rain is not None:
+            current["rain"] = rain
         document = {
             "city": city,
             "timestamp": timestamp,
-            "payload": {"current": {"temperature_2m": temperature}},
+            "payload": {"current": current},
         }
     if source is not None:
         document["source"] = source
+    if fetched_at is not None:
+        document["fetched_at"] = fetched_at
     return document
 
 
@@ -114,8 +129,8 @@ class TestScoring:
         by_horizon = {document["horizon_hours"]: document for document in documents}
         assert by_horizon[1]["error"] == pytest.approx(1.0)
         assert by_horizon[2]["error"] == pytest.approx(-2.0)
-        assert by_horizon[1]["observation_source"] == "live"
-        assert by_horizon[2]["observation_source"] == "live"
+        assert by_horizon[1]["observed"] == pytest.approx(10.0)
+        assert by_horizon[2]["observed"] == pytest.approx(12.0)
         assert stats["scored"] == 2
 
     @pytest.mark.parametrize("provenance", sorted(verify.BACKFILL_SOURCES))
@@ -151,7 +166,6 @@ class TestScoring:
         )
 
         assert documents[0]["error"] == pytest.approx(1.0)
-        assert documents[0]["persistence_prediction"] is None
         assert documents[0]["persistence_error"] is None
 
     def test_coverage_reads_the_served_interval(self):
@@ -215,7 +229,7 @@ class TestScoring:
         )
 
         document = documents[0]
-        assert document["persistence_prediction"] == pytest.approx(9.0)
+        assert document["observed"] == pytest.approx(10.0)
         assert document["persistence_error"] == pytest.approx(-1.0)
 
     def test_top_level_temperature_shape_is_read_too(self):
@@ -234,6 +248,179 @@ class TestScoring:
         prediction = _prediction(source=source, horizon=3)
 
         assert verify.error_id("Madrid", int(source.timestamp()), 3) == prediction["_id"]
+
+    def test_live_observation_matches_within_15m_tolerance_and_rejects_beyond(self):
+        # Live prediction issued at :45 -> target is 22:45.
+        source = NOW - timedelta(hours=2, minutes=15)
+        target_exact = source + timedelta(hours=1)  # 22:45
+        predictions = [_prediction(source=source, horizon=1, predicted=12.0)]
+        # Live observation arrives at 23:00 (+15 min) -> accepted!
+        obs_ok = [_observation(timestamp=target_exact + timedelta(minutes=15), temperature=10.0)]
+        docs, stats = verify.score_predictions(
+            predictions, verify.build_observation_index(obs_ok), now=NOW
+        )
+        assert stats["scored"] == 1
+        assert docs[0]["error"] == pytest.approx(2.0)
+        assert docs[0]["observed"] == pytest.approx(10.0)
+
+        # Observation at +16 min -> outside tolerance -> missing_observation.
+        obs_too_far = [
+            _observation(timestamp=target_exact + timedelta(minutes=16), temperature=10.0)
+        ]
+        docs_far, stats_far = verify.score_predictions(
+            predictions, verify.build_observation_index(obs_too_far), now=NOW
+        )
+        assert docs_far == []
+        assert stats_far["missing_observation"] == 1
+
+    def test_live_observation_within_tolerance_wins_over_reanalysis(self):
+        source = NOW - timedelta(hours=2)
+        target = source + timedelta(hours=1)
+        predictions = [_prediction(source=source, horizon=1, predicted=11.0)]
+        observations = [
+            _observation(timestamp=target, temperature=9.0, source="era5_archive"),
+            _observation(timestamp=target + timedelta(minutes=10), temperature=10.0, source="live"),
+        ]
+        docs, stats = verify.score_predictions(
+            predictions, verify.build_observation_index(observations), now=NOW
+        )
+        assert stats["scored"] == 1
+        assert docs[0]["observed"] == pytest.approx(10.0)
+        assert docs[0]["error"] == pytest.approx(1.0)
+
+    @pytest.mark.parametrize(
+        "tag", ["open_meteo_recent", "recent_backfill", "recent_fill", "live_ingest"]
+    )
+    def test_distinct_recent_and_ingest_tags_are_scored_not_dropped(self, tag):
+        source = NOW - timedelta(hours=2)
+        predictions = [_prediction(source=source, horizon=1, predicted=11.0)]
+        observations = [
+            _observation(timestamp=source + timedelta(hours=1), temperature=10.0, source=tag)
+        ]
+        docs, stats = verify.score_predictions(
+            predictions, verify.build_observation_index(observations), now=NOW
+        )
+        assert stats["scored"] == 1
+        assert stats["backfilled_observation"] == 0
+        assert docs[0]["observed"] == pytest.approx(10.0)
+
+    def test_legacy_recent_rows_tagged_historical_backfill_are_not_dropped(self):
+        source = NOW - timedelta(hours=2)
+        target = source + timedelta(hours=1)
+        predictions = [_prediction(source=source, horizon=1, predicted=11.0)]
+        # Fetched 2h after observation -> came from --recent forecast API, not ERA5!
+        recent_obs = [
+            _observation(
+                timestamp=target,
+                temperature=10.0,
+                source="historical_backfill",
+                fetched_at=target + timedelta(hours=2),
+            )
+        ]
+        docs, stats = verify.score_predictions(
+            predictions, verify.build_observation_index(recent_obs), now=NOW
+        )
+        assert stats["scored"] == 1
+        assert docs[0]["observed"] == pytest.approx(10.0)
+
+        # Fetched 10 days after observation -> true ERA5 archive -> excluded!
+        archive_obs = [
+            _observation(
+                timestamp=target,
+                temperature=10.0,
+                source="historical_backfill",
+                fetched_at=target + timedelta(days=10),
+            )
+        ]
+        docs_arch, stats_arch = verify.score_predictions(
+            predictions, verify.build_observation_index(archive_obs), now=NOW
+        )
+        assert docs_arch == []
+        assert stats_arch["backfilled_observation"] == 1
+
+    def test_rain_verification_metrics_scored_and_aggregated(self):
+        source1 = NOW - timedelta(hours=4)
+        source2 = NOW - timedelta(hours=2)
+        predictions = [
+            _prediction(
+                source=source1,
+                horizon=1,
+                predicted=11.0,
+                predicted_rain=0.8,
+                rain_model_name="rain_prediction_1h_HGB",
+                rain_model_version="v2",
+            ),
+            _prediction(
+                source=source2,
+                horizon=1,
+                predicted=12.0,
+                predicted_rain=0.1,
+                rain_model_name="rain_prediction_1h_HGB",
+                rain_model_version="v2",
+            ),
+        ]
+        observations = [
+            _observation(timestamp=source1 + timedelta(hours=1), temperature=10.0, rain=1.5),
+            _observation(timestamp=source2 + timedelta(hours=1), temperature=12.0, rain=0.0),
+        ]
+        docs, stats = verify.score_predictions(
+            predictions, verify.build_observation_index(observations), now=NOW
+        )
+
+        assert stats["scored"] == 2
+        assert stats["rain_scored"] == 2
+        # Row 1: pred=0.8, obs=1 -> brier=0.04, hit=True
+        # Row 2: pred=0.1, obs=0 -> brier=0.01, hit=True
+        assert docs[0]["observed_will_rain"] == 1
+        assert docs[0]["predicted_rain_prob"] == pytest.approx(0.8)
+        assert docs[0]["brier_error"] == pytest.approx(0.04)
+
+        agg = verify.aggregate_error_docs(docs, now=NOW)
+        w7 = agg["horizons"][1]["7d"]
+        assert w7["rain_n"] == 2
+        assert w7["rain_brier"] == pytest.approx(0.025)
+        assert w7["rain_log_loss"] > 0.0
+        assert w7["rain_hit_rate"] == pytest.approx(1.0)
+        assert w7["rain_prevalence"] == pytest.approx(0.5)
+        assert w7["rain_skill"] == pytest.approx(1.0 - 0.025 / 0.25)
+        assert agg["by_city_7d"][0]["city"] == "Madrid"
+
+        line = verify.summary_lines(agg)[0]
+        assert "rain Brier=0.025" in line
+        assert "hit=100.0%" in line
+
+    def test_write_errors_retries_on_transient_mongo_fault(self, monkeypatch):
+        from pymongo.errors import AutoReconnect
+
+        db = _database([], [])
+        attempts = {"n": 0}
+
+        def flaky_batch(collection, batch, now):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise AutoReconnect("connection reset")
+            return _per_document_batch(collection, batch, now)
+
+        sleeps: list[float] = []
+        real_retry = verify.run_with_mongo_retries
+        monkeypatch.setattr(verify, "_upsert_batch", flaky_batch)
+        monkeypatch.setattr(
+            verify,
+            "run_with_mongo_retries",
+            lambda fn, **kw: real_retry(fn, sleep=sleeps.append, **kw),
+        )
+
+        source = NOW - timedelta(hours=2)
+        docs, _ = verify.score_predictions(
+            [_prediction(source=source, horizon=1)],
+            verify.build_observation_index([_observation(timestamp=source + timedelta(hours=1))]),
+            now=NOW,
+        )
+        res = verify.write_errors(db, docs, NOW)
+
+        assert attempts["n"] == 2
+        assert sleeps == [5.0]
+        assert res == {"inserted": 1, "updated": 0}
 
 
 # ---------------------------------------------------------------------------
@@ -417,3 +604,78 @@ class TestAggregation:
         assert window["n"] == 1
         assert window["mae"] == pytest.approx(1.0)
         assert window["persistence_mae"] == pytest.approx(1.0)
+
+
+class TestCompactSchemaAndLookback:
+    def test_error_document_bson_is_compact_and_preserves_backend_contract(self):
+        from bson import BSON
+
+        source = NOW - timedelta(hours=2)
+        docs, _ = verify.score_predictions(
+            [
+                _prediction(
+                    source=source,
+                    horizon=1,
+                    predicted=11.0,
+                    lower=9.5,
+                    upper=12.5,
+                    predicted_rain=0.1,
+                )
+            ],
+            verify.build_observation_index(
+                [
+                    _observation(timestamp=source, temperature=9.0, rain=0.0),
+                    _observation(timestamp=source + timedelta(hours=1), temperature=10.0, rain=0.0),
+                ]
+            ),
+            now=NOW,
+        )
+        stored = {**docs[0], "scored_at": NOW}
+        raw_bytes = BSON.encode(stored)
+
+        # Compact schema (~360 B vs 784 B previously — -54%) keeping 100% of
+        # fields read by backend/app/repositories/model_repo.py:verification_summary.
+        assert len(raw_bytes) <= 380
+        required_backend_fields = {
+            "_id",
+            "city",
+            "horizon_hours",
+            "source_timestamp",
+            "target_timestamp",
+            "prediction",
+            "observed",
+            "error",
+            "lower",
+            "upper",
+            "covered",
+            "interval_level",
+            "persistence_error",
+            "observed_will_rain",
+            "predicted_rain_prob",
+            "brier_error",
+            "scored_at",
+        }
+        assert set(stored) == required_backend_fields
+
+    def test_default_lookback_is_15_days_with_cli_override(self, mock_bulk):
+        assert verify.VERIFY_LOOKBACK_DAYS == 15
+        assert verify.parse_args([]).lookback_days == 15
+        assert verify.parse_args(["--lookback-days", "30"]).lookback_days == 30
+
+        recent_source = NOW - timedelta(days=2)
+        old_source = NOW - timedelta(days=20)
+        predictions = [
+            _prediction(source=recent_source, horizon=1, predicted=11.0),
+            _prediction(source=old_source, horizon=1, predicted=12.0),
+        ]
+        observations = [
+            _observation(timestamp=recent_source + timedelta(hours=1), temperature=10.0),
+            _observation(timestamp=old_source + timedelta(hours=1), temperature=10.0),
+        ]
+        db = _database(predictions, observations)
+
+        default_res = verify.verify_predictions(db, now=NOW, dry_run=True)
+        assert default_res["stats"]["scored"] == 1
+
+        wide_res = verify.verify_predictions(db, now=NOW, dry_run=True, lookback_days=30)
+        assert wide_res["stats"]["scored"] == 2

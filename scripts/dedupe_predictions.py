@@ -46,9 +46,18 @@ DELETE_BATCH_SIZE = 1000
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
+def _as_utc(value):
+    """Normalize a naive or aware ``datetime`` to timezone-aware UTC."""
+    if not isinstance(value, datetime):
+        return value
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 def _newest_key(doc: dict) -> datetime:
     ts = doc.get("prediction_timestamp")
-    return ts if isinstance(ts, datetime) else _EPOCH
+    return _as_utc(ts) if isinstance(ts, datetime) else _EPOCH
 
 
 def _duplicate_ids(db) -> list:
@@ -64,7 +73,11 @@ def _duplicate_ids(db) -> list:
         identity = doc.get("_id")
         if identity is None:
             continue
-        key = (doc.get("city"), doc.get("source_timestamp"), doc.get("horizon_hours"))
+        key = (
+            doc.get("city"),
+            _as_utc(doc.get("source_timestamp")),
+            doc.get("horizon_hours"),
+        )
         timestamp = _newest_key(doc)
         current = newest.get(key)
         if current is None:
@@ -90,9 +103,9 @@ def _delete_in_batches(collection, ids: list) -> int:
 
 def dedupe(mongo_uri: str, apply: bool = False) -> tuple[int, int]:
     """Delete duplicate predictions. Returns (duplicate_count, deleted_count)."""
-    client = MongoClient(mongo_uri)
+    client = MongoClient(mongo_uri, tz_aware=True)
     try:
-        db = client[DB_NAME]
+        db = client[os.getenv("MONGO_DB") or DB_NAME]
         to_delete = _duplicate_ids(db)
         duplicate_count = len(to_delete)
 

@@ -278,9 +278,33 @@ class TestAtmosphericFeatures:
     def test_wind_components_for_a_westerly_wind(self, sample_frame):
         frame = features.add_atmospheric_features(sample_frame)
         row = frame.iloc[0]
-        # 270° → u = -speed * sin(270°) = +speed, v = -speed * cos(270°) = 0
+        # 270° -> u = -speed * sin(270°) = +speed, v = -speed * cos(270°) = 0
         assert row["wind_u"] == pytest.approx(5.2)
         assert row["wind_v"] == pytest.approx(0.0, abs=1e-6)
+
+    def test_bolton_denominator_non_positive_produces_nan_not_inf(self):
+        frame = features.flatten_raw_documents(
+            [raw_document("Madrid", datetime(2025, 6, 15), temperature=25.0, surface_pressure=0.0)]
+        )
+        out = features.add_atmospheric_features(frame)
+        assert math.isnan(out["specific_humidity"].iloc[0])
+
+    def test_dew_point_depression_wind_shear_and_optional_elevation(self):
+        doc_with = raw_document("Madrid", datetime(2025, 6, 15), temperature=20.0)
+        doc_with["payload"]["elevation"] = 667.0
+        doc_without = raw_document(
+            "Palma", datetime(2025, 6, 15), temperature=22.0, dew_point_2m=None, wind_speed_80m=None
+        )
+        frame = features.add_atmospheric_features(
+            features.flatten_raw_documents([doc_with, doc_without])
+        ).set_index("city")
+
+        assert frame.loc["Madrid", "elevation"] == pytest.approx(667.0)
+        assert frame.loc["Madrid", "dew_point_depression"] == pytest.approx(6.5)
+        assert frame.loc["Madrid", "wind_shear_80m_10m"] == pytest.approx(2.1)
+        assert math.isnan(frame.loc["Palma", "elevation"])
+        assert math.isnan(frame.loc["Palma", "dew_point_depression"])
+        assert math.isnan(frame.loc["Palma", "wind_shear_80m_10m"])
 
 
 # ---------------------------------------------------------------------------
@@ -336,7 +360,10 @@ class TestTimeFeatures:
         frame = features.create_time_features(sample_frame)
         assert np.allclose(frame["hour_sin"] ** 2 + frame["hour_cos"] ** 2, 1.0)
         assert np.allclose(frame["month_sin"] ** 2 + frame["month_cos"] ** 2, 1.0)
+        assert np.allclose(frame["doy_sin"] ** 2 + frame["doy_cos"] ** 2, 1.0)
         assert frame["hour_sin"].between(-1.0, 1.0).all()
+        assert frame["doy_sin"].between(-1.0, 1.0).all()
+        assert str(frame["hour"].dtype) == "Int64"
 
 
 # ---------------------------------------------------------------------------
@@ -382,6 +409,29 @@ class TestLagFeatures:
             merged["temperature_lag_1h_shuffled"],
             check_names=False,
         )
+
+    def test_time_indexed_lags_ignore_subhourly_row_offsets_and_respect_gaps(self):
+        base = datetime(2026, 6, 1, 10, 0)
+        # Interleaved :00 backfill + :15/:30/:45 live rows, plus a 4h gap.
+        docs = [
+            raw_document("Madrid", base, temperature=10.0),
+            raw_document("Madrid", base + timedelta(minutes=15), temperature=10.2),
+            raw_document("Madrid", base + timedelta(minutes=30), temperature=10.5),
+            raw_document("Madrid", base + timedelta(hours=1), temperature=12.0),
+            raw_document("Madrid", base + timedelta(hours=1, minutes=15), temperature=12.4),
+            raw_document("Madrid", base + timedelta(hours=5), temperature=20.0),
+        ]
+        frame = features.add_atmospheric_features(features.flatten_raw_documents(docs))
+        lagged = features.create_lag_features(frame, [1]).set_index("timestamp")
+
+        # 11:00 -> 10:00 (10.0), NOT 10:30 (row-1)!
+        assert lagged.loc[base + timedelta(hours=1), "temperature_lag_1h"] == pytest.approx(10.0)
+        # 11:15 -> 10:15 (10.2), exact 1h back!
+        assert lagged.loc[
+            base + timedelta(hours=1, minutes=15), "temperature_lag_1h"
+        ] == pytest.approx(10.2)
+        # 15:00 -> 14:00 is missing (gap > 15m tolerance) -> NaN, never 11:15!
+        assert math.isnan(lagged.loc[base + timedelta(hours=5), "temperature_lag_1h"])
 
 
 class TestRollingFeatures:
@@ -461,6 +511,25 @@ class TestRollingFeatures:
         assert lonely["temperature_min_6h"] == 5.0
         assert lonely["temperature_max_6h"] == 5.0
 
+    def test_rolling_over_time_tolerates_nat_timestamps_without_length_mismatch(self):
+        base = datetime(2026, 6, 1)
+        frame = features.add_atmospheric_features(
+            features.flatten_raw_documents(
+                [
+                    raw_document("Madrid", base, temperature=10.0),
+                    raw_document("Madrid", base + timedelta(hours=1), temperature=14.0),
+                    raw_document("Madrid", base + timedelta(hours=2), temperature=18.0),
+                ]
+            )
+        )
+        frame.loc[1, "timestamp"] = pd.NaT
+
+        rolled = features._rolling_over_time(frame, "temperature", 6, "mean")
+
+        assert rolled.iloc[0] == pytest.approx(10.0)
+        assert math.isnan(rolled.iloc[1])
+        assert rolled.iloc[2] == pytest.approx(14.0)
+
 
 class TestRateOfChangeFeatures:
     def test_one_observation_change_per_city(self, atmospheric_frame):
@@ -470,6 +539,27 @@ class TestRateOfChangeFeatures:
         assert math.isnan(madrid["temp_change_1h"].iloc[0])
         assert madrid["temp_change_1h"].iloc[1:].tolist() == [1.0] * 7
         assert madrid["pressure_change_1h"].iloc[1:].tolist() == [0.0] * 7
+
+    def test_three_and_six_hour_barometric_and_thermal_tendencies(self):
+        base = datetime(2026, 6, 1)
+        docs = [
+            raw_document(
+                "Madrid",
+                base + timedelta(hours=h),
+                temperature=10.0 + 2.0 * h,
+                surface_pressure=1020.0 - 0.5 * h,
+            )
+            for h in range(8)
+        ]
+        frame = features.create_rate_of_change_features(
+            features.add_atmospheric_features(features.flatten_raw_documents(docs))
+        ).sort_values("timestamp")
+
+        assert math.isnan(frame["pressure_change_3h"].iloc[2])
+        assert frame["pressure_change_3h"].iloc[3] == pytest.approx(-1.5)
+        assert frame["pressure_change_6h"].iloc[6] == pytest.approx(-3.0)
+        assert frame["temp_change_3h"].iloc[3] == pytest.approx(6.0)
+        assert frame["temp_change_6h"].iloc[6] == pytest.approx(12.0)
 
 
 # ---------------------------------------------------------------------------
@@ -495,20 +585,50 @@ class TestTargetVariables:
         # Leads never cross city boundaries.
         assert math.isnan(frame[frame["city"] == "Pasadena"]["target_temp_1h"].iloc[-1])
 
-    def test_rain_target_is_binary_and_zero_when_the_lead_is_unknown(self):
+    def test_rain_target_preserves_nan_when_lead_or_future_rain_is_missing(self):
         base = datetime(2026, 10, 30)
         frame = features.flatten_raw_documents(
             [
                 raw_document("Madrid", base, temperature=20.0, rain=0.0),
                 raw_document("Madrid", base + timedelta(hours=1), temperature=20.0, rain=0.4),
                 raw_document("Madrid", base + timedelta(hours=2), temperature=20.0, rain=0.0),
+                raw_document("Madrid", base + timedelta(hours=3), temperature=20.0, rain=None),
             ]
         )
         frame = features.create_target_variable(frame, [1, 2])
 
-        assert frame["target_will_rain_1h"].tolist() == [1, 0, 0]
-        assert frame["target_will_rain_2h"].tolist() == [0, 0, 0]
-        assert frame["target_will_rain_1h"].dtype == np.int64
+        t1 = frame["target_will_rain_1h"].tolist()
+        assert t1[0] == 1.0
+        assert t1[1] == 0.0
+        # Future row exists at +1h (hour 3) but its rain is None -> MUST stay NaN, never 0!
+        assert math.isnan(t1[2])
+        # No future row at +1h (hour 4) -> MUST stay NaN!
+        assert math.isnan(t1[3])
+
+        t2 = frame["target_will_rain_2h"].tolist()
+        assert t2[0] == 0.0
+        assert math.isnan(t2[1])
+        assert math.isnan(t2[2])
+        assert math.isnan(t2[3])
+
+    def test_time_indexed_targets_resist_subhourly_live_interleaving(self):
+        base = datetime(2026, 6, 1, 10, 0)
+        docs = [
+            raw_document("Madrid", base, temperature=15.0, rain=0.0),
+            raw_document("Madrid", base + timedelta(minutes=15), temperature=15.5, rain=0.0),
+            raw_document("Madrid", base + timedelta(minutes=30), temperature=16.0, rain=0.0),
+            raw_document("Madrid", base + timedelta(hours=1), temperature=19.0, rain=1.2),
+        ]
+        frame = features.create_target_variable(features.flatten_raw_documents(docs), [1])
+        by_ts = frame.set_index("timestamp")
+
+        # 10:00 + 1h == 11:00 (19.0, rain=1.0), NOT 10:15 (15.5, rain=0.0)!
+        assert by_ts.loc[base, "target_temp_1h"] == pytest.approx(19.0)
+        assert by_ts.loc[base, "target_will_rain_1h"] == pytest.approx(1.0)
+        # 10:15 + 1h == 11:15 -> nearest within 15m is 11:00 (15m offset) -> 19.0
+        assert by_ts.loc[base + timedelta(minutes=15), "target_temp_1h"] == pytest.approx(19.0)
+        # 10:30 + 1h == 11:30 -> 30m from 11:00 (> 15m tolerance) -> NaN
+        assert math.isnan(by_ts.loc[base + timedelta(minutes=30), "target_temp_1h"])
 
     def test_every_horizon_is_written_in_one_pass(self, sample_frame):
         frame = features.create_target_variable(sample_frame, [1, 3, 6])
@@ -628,15 +748,73 @@ class TestSaveFeatures:
         features.save_features_to_mongodb(feature_frame, collection, now=NOW)
 
         for document in collection.documents.values():
-            BSON.encode(document)  # raises on numpy scalars and on anything exotic
+            encoded = BSON.encode(document)  # raises on numpy scalars and on anything exotic
+            # Compact 26-field base schema: ~481-493 B vs 4,440 B wide docs (-89%).
+            assert len(encoded) <= 560
             assert not any(
                 isinstance(value, float) and math.isnan(value) for value in document.values()
             )
+            assert not any(key.startswith("target_") for key in document)
+            assert not any("_lag_" in key or "_mean_" in key for key in document)
 
         newest = max(collection.documents.values(), key=lambda document: document["timestamp"])
-        assert newest["target_temp_1h"] is None
-        assert newest["target_will_rain_1h"] == 0
-        assert isinstance(newest["hour"], float)
+        assert isinstance(newest["hour"], int) and not isinstance(newest["hour"], bool)
+        assert isinstance(newest["humidity"], int) and not isinstance(newest["humidity"], bool)
+        assert isinstance(newest["weather_code"], int) and not isinstance(
+            newest["weather_code"], bool
+        )
+        # Backend analytics/quality & drift required base fields are always present.
+        for required in (
+            "_id",
+            "city",
+            "timestamp",
+            "hour",
+            "temperature",
+            "humidity",
+            "pressure_msl",
+            "wind_speed",
+            "wind_direction",
+            "rain",
+            "precipitation",
+            "cloud_cover",
+            "feels_like",
+            "weather_code",
+            "wind_gusts",
+            "latitude",
+            "longitude",
+        ):
+            assert required in newest
+
+        # Explicit compact=False still emits every column for legacy callers.
+        wide_docs = features.feature_documents(
+            features.add_feature_id(feature_frame.copy()), compact=False
+        )
+        wide_newest = max(wide_docs, key=lambda document: document["timestamp"])
+        assert wide_newest["target_temp_1h"] is None
+        assert wide_newest["target_will_rain_1h"] is None
+
+    def test_mongo_values_converts_inf_and_nan_to_none(self):
+        series = pd.Series([1.0, float("nan"), float("inf"), float("-inf")], dtype="float64")
+        assert features._mongo_values(series) == [1.0, None, None, None]
+
+        int_series = pd.Series([0, 23, pd.NA], dtype="Int64")
+        vals = features._mongo_values(int_series)
+        assert vals == [0, 23, None]
+        assert isinstance(vals[0], int)
+
+    def test_extract_weather_data_dedupes_and_drops_null_keys_before_transforms(self):
+        ts = datetime(2025, 6, 15, 10, 0)
+        collection = FakeRawCollection(
+            [
+                raw_document("Madrid", ts, temperature=20.0),
+                raw_document("Madrid", ts, temperature=21.0),
+                {"city": None, "timestamp": ts, "payload": {"current": _current(15.0)}},
+                {"city": "Madrid", "timestamp": None, "payload": {"current": _current(15.0)}},
+            ]
+        )
+        frame = features.extract_weather_data(collection)
+        assert len(frame) == 1
+        assert frame["temperature"].iloc[0] == pytest.approx(21.0)
 
     def test_the_newest_observation_row_survives_the_dropna_subset(self, feature_frame):
         collection = FakeCollection()
@@ -890,3 +1068,322 @@ class TestCli:
         features.extract_weather_data(collection, since=since)
 
         assert collection.query == {"timestamp": {"$gte": since}}
+
+
+# ---------------------------------------------------------------------------
+# Phase 2D: SOTA thermodynamic, solar, synoptic & upwind advection features
+# ---------------------------------------------------------------------------
+
+
+class TestThermodynamicAndSolarFeatures:
+    def test_vpd_and_theta_e_match_physical_formulas(self, sample_frame):
+        frame = features.add_atmospheric_features(sample_frame)
+        # T=20 C, RH=55%, P=1013 hPa: e_s=23.3695 hPa, e=12.8532 hPa -> VPD=10.5163 hPa
+        assert frame["vpd"].iloc[0] == pytest.approx(10.5163, rel=1e-3)
+        assert (frame["vpd"] >= 0.0).all()
+        # theta_e ~ 312.5 K for warm moist sea-level air
+        assert 308.0 < frame["theta_e"].iloc[0] < 318.0
+
+        # Saturated air (RH=100%) has zero VPD; invalid pressure produces NaN theta_e.
+        edge = features.flatten_raw_documents(
+            [
+                raw_document(
+                    "Madrid",
+                    datetime(2025, 6, 15),
+                    temperature=15.0,
+                    relative_humidity_2m=100.0,
+                    surface_pressure=0.0,
+                    pressure_msl=None,
+                )
+            ]
+        )
+        edge_out = features.add_atmospheric_features(edge)
+        assert edge_out["vpd"].iloc[0] == pytest.approx(0.0, abs=1e-6)
+        assert math.isnan(edge_out["theta_e"].iloc[0])
+
+    def test_solar_elevation_current_future_and_cloud_coupling(self):
+        # Summer solstice in Madrid: 06:00 UTC morning, 12:00 UTC solar noon, 00:00 UTC night
+        docs = [
+            raw_document("Madrid", datetime(2026, 6, 21, 0, 0), cloud_cover=0.0),
+            raw_document("Madrid", datetime(2026, 6, 21, 6, 0), cloud_cover=0.0),
+            raw_document("Madrid", datetime(2026, 6, 21, 12, 0), cloud_cover=0.0),
+            raw_document("Madrid_Cloudy", datetime(2026, 6, 21, 12, 0), cloud_cover=100.0),
+            raw_document("Madrid_CloudyNight", datetime(2026, 6, 21, 0, 0), cloud_cover=100.0),
+        ]
+        frame = features.add_solar_features(
+            features.flatten_raw_documents(docs), horizons=[1, 6, 12]
+        )
+        # Midnight is below horizon; noon summer solstice in Madrid (40.4N) is ~73 deg.
+        assert frame["solar_elev"].iloc[0] < -15.0
+        assert 70.0 < frame["solar_elev"].iloc[2] < 76.0
+        # Deterministic zero-leakage identity: solar_elev_plus_6h at 06:00 == solar_elev at 12:00.
+        assert frame["solar_elev_plus_6h"].iloc[1] == pytest.approx(
+            frame["solar_elev"].iloc[2], abs=1e-6
+        )
+        assert frame["solar_elev_delta_6h"].iloc[1] == pytest.approx(
+            frame["solar_elev"].iloc[2] - frame["solar_elev"].iloc[1], abs=1e-6
+        )
+        # Kasten-Czeplak cloud-radiative coupling: clear noon > overcast noon > night == 0.
+        assert frame["clear_sky_proxy"].iloc[2] > frame["clear_sky_proxy"].iloc[3] > 0.0
+        assert frame["clear_sky_proxy"].iloc[0] == pytest.approx(0.0)
+        # Nighttime radiative cooling proxy: clear night == 1.0, overcast night == 0.0, noon == 0.0.
+        assert frame["nighttime_cooling_proxy"].iloc[0] == pytest.approx(1.0)
+        assert frame["nighttime_cooling_proxy"].iloc[4] == pytest.approx(0.0)
+        assert frame["nighttime_cooling_proxy"].iloc[2] == pytest.approx(0.0)
+
+
+class TestSpatialAndUpwindFeatures:
+    def _station_doc(
+        self,
+        city: str,
+        ts: datetime,
+        lat: float,
+        lon: float,
+        *,
+        temp: float = 20.0,
+        pmsl: float = 1015.0,
+        wind_speed: float = 6.0,
+        wind_dir: float = 270.0,
+        rain: float = 0.0,
+    ) -> dict:
+        doc = raw_document(
+            city,
+            ts,
+            temperature=temp,
+            longitude=lon,
+            pressure_msl=pmsl,
+            wind_speed_10m=wind_speed,
+            wind_direction_10m=wind_dir,
+            rain=rain,
+            precipitation=rain,
+        )
+        doc["payload"]["latitude"] = lat
+        return doc
+
+    def test_synoptic_anomalies_and_exact_planar_pressure_gradient(self):
+        ts = datetime(2026, 5, 1, 12, 0)
+        # Construct exact planar field P(x, y) = 1015 + 10 * x_Mm - 5 * y_Mm over 4 Iberian cities.
+        stations = [
+            ("Madrid", 40.42, -3.70),
+            ("Valencia", 39.47, -0.38),
+            ("Sevilla", 37.39, -5.98),
+            ("Bilbao", 43.26, -2.93),
+        ]
+        lat0 = sum(s[1] for s in stations) / len(stations)
+        lon0 = sum(s[2] for s in stations) / len(stations)
+        cos_lat0 = math.cos(math.radians(lat0))
+        docs = []
+        for idx, (city, lat, lon) in enumerate(stations):
+            x_mm = (lon - lon0) * 111.32 * cos_lat0 / 1000.0
+            y_mm = (lat - lat0) * 111.32 / 1000.0
+            pmsl = 1015.0 + 10.0 * x_mm - 5.0 * y_mm
+            docs.append(self._station_doc(city, ts, lat, lon, temp=18.0 + idx * 2.0, pmsl=pmsl))
+
+        frame = features.add_spatial_features(
+            features.add_atmospheric_features(features.flatten_raw_documents(docs))
+        )
+        assert frame["pressure_anom"].sum() == pytest.approx(0.0, abs=1e-4)
+        assert frame["temp_anom"].sum() == pytest.approx(0.0, abs=1e-4)
+        assert frame["dp_dx"].iloc[0] == pytest.approx(10.0, abs=1e-2)
+        assert frame["dp_dy"].iloc[0] == pytest.approx(-5.0, abs=1e-2)
+
+    def test_upwind_advection_alignment_calm_guard_and_canarias_island_isolation(self):
+        base = datetime(2026, 5, 1, 10, 0)
+        docs = []
+        for h in range(4):
+            ts = base + timedelta(hours=h)
+            # West neighbour (Salamanca, ~175 km WNW of Madrid) is +5 C warmer and raining 3 mm.
+            docs.append(
+                self._station_doc(
+                    "Salamanca", ts, 40.97, -5.66, temp=25.0, pmsl=1008.0, rain=3.0, wind_dir=270.0
+                )
+            )
+            # Madrid with westerly wind (270 deg = air arriving FROM West -> Salamanca is upwind!)
+            docs.append(
+                self._station_doc(
+                    "Madrid", ts, 40.42, -3.70, temp=20.0, pmsl=1015.0, rain=0.0, wind_dir=270.0
+                )
+            )
+            # Calm station near Madrid (< 0.5 m/s) -> upwind features must be NaN.
+            docs.append(
+                self._station_doc(
+                    "Toledo",
+                    ts,
+                    39.86,
+                    -4.03,
+                    temp=21.0,
+                    pmsl=1014.0,
+                    wind_speed=0.2,
+                    wind_dir=270.0,
+                )
+            )
+            # Isolated Canary island (> 1,300 km from Iberia, no Canary neighbour here) -> NaN!
+            docs.append(
+                self._station_doc(
+                    "Las Palmas de Gran Canaria",
+                    ts,
+                    28.1235,
+                    -15.4363,
+                    temp=23.0,
+                    pmsl=1018.0,
+                    wind_speed=8.0,
+                    wind_dir=45.0,
+                )
+            )
+
+        frame = features.add_spatial_features(
+            features.add_atmospheric_features(features.flatten_raw_documents(docs))
+        )
+        at_h3 = frame[frame["timestamp"] == base + timedelta(hours=3)].set_index("city")
+
+        # Madrid sees warm wet Salamanca upwind (and calm Toledo is SSW, near-zero alignment).
+        assert at_h3.loc["Madrid", "upwind_temp_diff"] > 3.5
+        assert at_h3.loc["Madrid", "upwind_temp_lag1h_diff"] > 3.5
+        assert at_h3.loc["Madrid", "upwind_temp_lag3h_diff"] > 3.5
+        assert at_h3.loc["Madrid", "upwind_pressure_diff"] < -4.0
+        assert at_h3.loc["Madrid", "upwind_rain_1h"] > 2.0
+        assert at_h3.loc["Madrid", "upwind_rain_3h"] > 8.0
+        # Calm station -> NaN (no spurious advection on calm air).
+        assert math.isnan(at_h3.loc["Toledo", "upwind_temp_diff"])
+        # Isolated Canary island -> NaN (never cross-contaminated by Iberia > 1,300 km away).
+        assert math.isnan(at_h3.loc["Las Palmas de Gran Canaria", "upwind_temp_diff"])
+        assert math.isnan(at_h3.loc["Las Palmas de Gran Canaria", "upwind_rain_1h"])
+
+        # Add Santa Cruz de Tenerife (~89 km WNW of Las Palmas): now Canarias pair connects!
+        tenerife_docs = [
+            self._station_doc(
+                "Santa Cruz de Tenerife",
+                base + timedelta(hours=h),
+                28.4636,
+                -16.2518,
+                temp=26.0,
+                pmsl=1016.0,
+                rain=1.5,
+                wind_dir=290.0,
+            )
+            for h in range(4)
+        ]
+        # Give Las Palmas WNW wind (295 deg -> arriving FROM Tenerife).
+        for d in docs:
+            if d["city"] == "Las Palmas de Gran Canaria":
+                d["payload"]["current"]["wind_direction_10m"] = 295.0
+        paired = features.add_spatial_features(
+            features.add_atmospheric_features(features.flatten_raw_documents(docs + tenerife_docs))
+        )
+        lp_h3 = paired[
+            (paired["city"] == "Las Palmas de Gran Canaria")
+            & (paired["timestamp"] == base + timedelta(hours=3))
+        ].iloc[0]
+        assert lp_h3["upwind_temp_diff"] == pytest.approx(3.0, abs=1e-2)
+        assert lp_h3["upwind_rain_1h"] == pytest.approx(1.5, abs=1e-2)
+
+
+class TestMaterializeMlFeatures:
+    def test_vectorized_rolling_matches_reference_series_rolling_exactly(self, gappy_frame):
+        fast = features.create_rolling_features(gappy_frame, [6, 12])
+        for hours in (6, 12):
+            for col in features.ROLLING_COLUMNS:
+                for agg in features.ROLLING_AGGREGATES:
+                    ref = features._rolling_over_time(fast, col, hours, agg)
+                    if agg == "std" and hours in features.ZERO_FILLED_STD_WINDOW_HOURS:
+                        ref = ref.fillna(0.0)
+                    np.testing.assert_allclose(
+                        fast[f"{col}_{agg}_{hours}h"].to_numpy(),
+                        ref.to_numpy(),
+                        rtol=0.0,
+                        atol=1e-12,
+                        equal_nan=True,
+                    )
+
+    def test_round_trip_compact_docs_materialize_all_legacy_and_sota_features(self):
+        base = datetime(2026, 6, 1, 0, 0)
+        docs = []
+        for city, lat, lon in (("Madrid", 40.4168, -3.7038), ("Valencia", 39.4699, -0.3763)):
+            for h in range(30):
+                d = raw_document(
+                    city,
+                    base + timedelta(hours=h),
+                    temperature=18.0 + 0.5 * h,
+                    longitude=lon,
+                    rain=1.0 if h % 5 == 0 else 0.0,
+                    precipitation=1.0 if h % 5 == 0 else 0.0,
+                )
+                d["payload"]["latitude"] = lat
+                docs.append(d)
+
+        # Persist ONLY compact 26-field base docs to FakeCollection.
+        col = FakeCollection()
+        raw_frame = features.add_local_hour(features.flatten_raw_documents(docs))
+        features.save_features_to_mongodb(raw_frame, col, now=base + timedelta(days=5))
+        compact_df = pd.DataFrame(list(col.documents.values()))
+        compact_df["timestamp"] = pd.to_datetime(compact_df["timestamp"], utc=True)
+
+        materialized = features.materialize_ml_features(
+            compact_df, include_targets=True, include_spatial=True
+        )
+        # Timezone awareness preserved for inference.py callers.
+        assert materialized["timestamp"].dt.tz is not None
+        assert str(materialized["hour"].dtype) == "Int64"
+        assert materialized["temperature"].dtype == np.float32
+
+        expected_cols = {
+            "specific_humidity",
+            "vpd",
+            "theta_e",
+            "wind_u",
+            "wind_v",
+            "dew_point_depression",
+            "wind_shear_80m_10m",
+            "hour_sin",
+            "doy_cos",
+            "solar_elev",
+            "solar_elev_plus_1h",
+            "solar_elev_plus_24h",
+            "clear_sky_proxy",
+            "nighttime_cooling_proxy",
+            "temperature_lag_1h",
+            "temperature_mean_6h",
+            "temperature_std_6h",
+            "precip_sum_6h",
+            "temp_change_1h",
+            "pressure_change_3h",
+            "pressure_anom",
+            "temp_anom",
+            "upwind_temp_diff",
+            "target_temp_1h",
+            "target_will_rain_1h",
+        }
+        assert expected_cols.issubset(materialized.columns)
+        assert materialized["temperature_lag_1h"].notna().sum() > 0
+        assert materialized["target_temp_1h"].notna().sum() > 0
+
+    def test_create_target_variable_preserve_existing_fills_only_null_rows(self):
+        """Mixed wide+compact frames keep existing non-null targets and fill NaN rows."""
+        base = datetime(2026, 6, 1, 0, 0)
+        rows = []
+        for h in range(8):
+            is_legacy = h < 4
+            rows.append(
+                {
+                    "city": "Madrid",
+                    "timestamp": base + timedelta(hours=h),
+                    "temperature": 10.0 + float(h),
+                    "rain": 1.5 if h % 2 == 1 else 0.0,
+                    # Legacy rows supply sentinel non-null targets; compact rows are NaN.
+                    "target_temp_1h": 99.0 + float(h) if is_legacy else np.nan,
+                    "target_will_rain_1h": 1.0 if is_legacy else np.nan,
+                }
+            )
+        frame = pd.DataFrame(rows)
+
+        out = features.create_target_variable(frame, [1], preserve_existing=True)
+
+        # Legacy non-null rows are preserved verbatim.
+        assert list(out["target_temp_1h"].iloc[:4]) == [99.0, 100.0, 101.0, 102.0]
+        assert list(out["target_will_rain_1h"].iloc[:4]) == [1.0, 1.0, 1.0, 1.0]
+        # Compact non-tail rows (h=4,5,6) are filled from temperature/rain at t+1h.
+        assert list(out["target_temp_1h"].iloc[4:7]) == [15.0, 16.0, 17.0]
+        assert list(out["target_will_rain_1h"].iloc[4:7]) == [1.0, 0.0, 1.0]
+        # Final tail row (h=7) has no t+1h observation and remains NaN.
+        assert pd.isna(out["target_temp_1h"].iloc[7])
+        assert pd.isna(out["target_will_rain_1h"].iloc[7])

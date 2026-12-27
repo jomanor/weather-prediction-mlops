@@ -17,6 +17,7 @@ RAW_COLLECTION = "raw_weather"
 FEATURES_COLLECTION = "weather_features"
 PREDICTIONS_COLLECTION = "weather_predictions"
 PREDICTION_ERRORS_COLLECTION = "prediction_errors"
+DRIFT_REPORTS_COLLECTION = "drift_reports"
 REGISTRY_COLLECTION = "model_registry"
 CITIES_COLLECTION = "cities"
 
@@ -37,6 +38,12 @@ ARTIFACT_FORMAT = "joblib-v1"
 
 #: GridFS filename suffix for a joblib artifact.
 ARTIFACT_SUFFIX = ".joblib"
+
+#: Zlib compression level for ``joblib.dump`` GridFS payloads (-55% artifact bytes).
+ARTIFACT_COMPRESS = 3
+
+#: Default trailing window (hours) loaded in one bulk query by ``pipeline.inference``.
+INFERENCE_WINDOW_HOURS = 48
 
 FEATURES_CONFIG = {
     "window_sizes": [6, 12, 24],  # hours, rolling windows
@@ -66,19 +73,26 @@ ML_CONFIG = {
         "max_depth": [5, 7],
         "max_iter": [200],
         "learning_rate": [0.1],
+        "l2_regularization": [0.1],
     },
-    #: ``max_features="sqrt"``: a regression forest considers every feature at
-    #: every split by default, which made it 138 s of the 12-minute train at
-    #: ~45k rows x 60 features. sqrt(60) ~ 8 features per split keeps the family
-    #: (the grid still ranks it against the other candidates) and cuts the fit
-    #: several-fold. It is also sklearn's default for a classifier forest.
+    #: Streamlined 1-combo RandomForest benchmark on short horizons (``h < 12``):
+    #: at 54 stations x 180d, a 4-combo RF grid takes >3 min while native
+    #: float32 HistGradientBoosting fits in <1 s. Long horizons (``h >= 12``)
+    #: skip RF in candidate search while keeping full HGB + linear/logistic runs.
     "random_forest": {
-        "n_estimators": [40, 80],
-        "max_depth": [5, 8],
-        "min_samples_leaf": [1],
+        "n_estimators": [50],
+        "max_depth": [8],
+        "min_samples_leaf": [2],
         "max_features": ["sqrt"],
     },
     "linear": {"alpha": [0.01, 0.1], "l1_ratio": [0.0, 0.5, 1.0]},
+    "logistic": {"C": [0.1, 1.0], "max_iter": [500]},
+    #: L2 regularisation strength for the convex ``val_df`` Ridge MOS blend
+    #: paired with HistGradientBoosting temperature residual models.
+    "ridge_blend": {"alpha": 10.0, "min_weight": 0.5, "max_pure_weight": 0.98},
+    #: Cap permutation importance sample size so feature-importance runtime stays
+    #: bounded (<1.5 s/model) at 54+ cities.
+    "permutation_importance_max_samples": 3000,
     #: Speculative fit-time guard only: rows are never sampled silently.
     "max_rows": int(os.getenv("PIPELINE_MAX_ROWS", "0")) or None,
 }
