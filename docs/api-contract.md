@@ -171,14 +171,14 @@ here, not `humidity`.
 
 ### `GET /api/map/aircraft?bbox=minLon,minLat,maxLon,maxLat`
 
-Real-time aircraft over one viewport, proxied server-side from **adsb.lol**
-`/v2/lat/{lat}/lon/{lon}/dist/{nm}` by default (`air_traffic_provider=adsblol`,
-keyless), or **OpenSky Network** `/api/states/all` when
-`AIR_TRAFFIC_PROVIDER=opensky`. `source` in the response is the active provider
-(`adsblol` or `opensky`). The bbox is required and is capped at **10° on each
-axis**: a wider viewport is `400` (`bbox_too_large`), a malformed one is `400`
-(`invalid_bbox`). Coordinates are rounded to one decimal before the upstream
-call and the cache key.
+Real-time aircraft over one viewport, proxied server-side from **adsb.fi**
+`/api/v2/lat/{lat}/lon/{lon}/dist/{nm}` by default (`air_traffic_provider=adsbfi`,
+keyless), or from **adsb.lol** `/v2/...` or **OpenSky Network**
+`/api/states/all` when `AIR_TRAFFIC_PROVIDER` selects them. `source` in the
+response is the active provider (`adsbfi`, `adsblol` or `opensky`). The bbox is
+required and is capped at **10° on each axis**: a wider viewport is `400`
+(`bbox_too_large`), a malformed one is `400` (`invalid_bbox`). Coordinates are
+rounded to one decimal before the upstream call and the cache key.
 
 The response is cached in-process for `AIR_TRAFFIC_TTL_SECONDS` (default **60 s**)
 per rounded bbox; a cache hit makes **no** upstream request. At most **200**
@@ -188,7 +188,7 @@ are skipped, never guessed at.
 ```json
 {
   "updated_at": "2026-12-13T12:00:00Z",
-  "source": "adsblol",
+  "source": "adsbfi",
   "aircraft": [
     {
       "icao24": "abc123",
@@ -208,14 +208,14 @@ are skipped, never guessed at.
 `altitude_m`, `velocity_ms` and `heading` are `null` when the upstream row has no
 value. Heading is the true track in degrees clockwise from north.
 
-**Rate budget.** adsb.lol is keyless; OpenSky's anonymous tier allows
-**400 credits/day** shared per egress IP, which Render free instances exhaust
-frequently. The 60 s TTL plus the frontend's 60 s poll (only while its layer is
-enabled and the tab is visible) is the whole budget policy: the server never
-polls upstream on its own, and `AIR_TRAFFIC_ENABLED=false` disables the route
-with a `503` (`air_traffic_disabled`). An upstream 429, 5xx or timeout becomes
-`503` (`air_traffic_unavailable`) and is **not** cached, so the next request
-retries; the map keeps working and shows the layer's inline failure row.
+**Rate budget.** adsb.fi and adsb.lol are keyless; OpenSky's anonymous tier
+allows **400 credits/day** shared per egress IP, which Render free instances
+exhaust frequently. The 60 s TTL plus the frontend's 60 s poll (only while its
+layer is enabled and the tab is visible) is the whole budget policy: the server
+never polls upstream on its own, and `AIR_TRAFFIC_ENABLED=false` disables the
+route with a `503` (`air_traffic_disabled`). An upstream 429, 5xx or timeout
+becomes `503` (`air_traffic_unavailable`) and is **not** cached, so the next
+request retries; the map keeps working and shows the layer's inline failure row.
 
 ## Predictions (real GBT output)
 

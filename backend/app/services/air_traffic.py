@@ -21,7 +21,7 @@ import logging
 import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import Request
@@ -36,6 +36,7 @@ OPEN_SKY_BASE_URL = "https://opensky-network.org/api"
 OPEN_SKY_STATES_PATH = "/states/all"
 #: adsb.lol's free, keyless v2 endpoint (radius in nautical miles, max 250).
 ADSB_LOL_BASE_URL = "https://api.adsb.lol/v2"
+ADSB_FI_BASE_URL = "https://opendata.adsb.fi/api/v2"
 ADSB_LOL_MAX_RADIUS_NM = 250.0
 KNOTS_TO_MS = 0.514444
 FEET_TO_METERS = 0.3048
@@ -241,6 +242,16 @@ def _updated_at_ms(value: Any) -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _updated_at_seconds(value: Any) -> datetime:
+    """adsb.fi's second epoch, or now when it is missing/unusable."""
+    if isinstance(value, (int, float)) and math.isfinite(float(value)):
+        try:
+            return datetime.fromtimestamp(float(value), tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            pass
+    return datetime.now(timezone.utc)
+
+
 def _nearest_first(aircraft: list[Aircraft], bbox: BBox) -> list[Aircraft]:
     """Clamp to :data:`MAX_AIRCRAFT`, nearest to the bbox centre first."""
     if len(aircraft) <= MAX_AIRCRAFT:
@@ -306,6 +317,8 @@ class AirTrafficService:
             raise AirTrafficUnavailable("rate_limited", retry_after=retry_after)
 
         rounded = bbox.rounded()
+        if self._provider == "adsbfi":
+            return await self._collect_adsbfi(rounded)
         if self._provider == "adsblol":
             return await self._collect_adsblol(rounded)
 
@@ -381,7 +394,36 @@ class AirTrafficService:
         )
 
     async def _collect_adsblol(self, bbox: BBox) -> AircraftCollection:
-        """adsb.lol viewport query, converted to the same Aircraft contract."""
+        return await self._collect_community(
+            bbox,
+            base_url=ADSB_LOL_BASE_URL,
+            rows_key="ac",
+            now_ms=True,
+            source="adsblol",
+            label="adsb.lol",
+        )
+
+    async def _collect_adsbfi(self, bbox: BBox) -> AircraftCollection:
+        return await self._collect_community(
+            bbox,
+            base_url=ADSB_FI_BASE_URL,
+            rows_key="aircraft",
+            now_ms=False,
+            source="adsbfi",
+            label="adsb.fi",
+        )
+
+    async def _collect_community(
+        self,
+        bbox: BBox,
+        *,
+        base_url: str,
+        rows_key: str,
+        now_ms: bool,
+        source: Literal["adsblol", "adsbfi"],
+        label: str,
+    ) -> AircraftCollection:
+        """Keyless ADS-B provider query, converted to the same Aircraft contract."""
         center_lon, center_lat = bbox.center
         half_lat_nm = (bbox.lat_span / 2.0) * 60.0
         half_lon_nm = (bbox.lon_span / 2.0) * 60.0 * math.cos(math.radians(center_lat))
@@ -392,16 +434,16 @@ class AirTrafficService:
                 math.ceil(math.hypot(half_lat_nm, half_lon_nm)),
             ),
         )
-        url = f"{ADSB_LOL_BASE_URL}/lat/{center_lat:.4f}" f"/lon/{center_lon:.4f}/dist/{radius_nm}"
+        url = f"{base_url}/lat/{center_lat:.4f}/lon/{center_lon:.4f}/dist/{radius_nm}"
         try:
             try:
                 response = await self._client.get(url)
             except httpx.TimeoutException as exc:
-                logger.warning("adsb.lol request timed out: %s", exc)
+                logger.warning("%s request timed out: %s", label, exc)
                 self._breaker.record_failure()
                 raise AirTrafficUnavailable("timeout") from exc
             except httpx.HTTPError as exc:
-                logger.warning("adsb.lol request failed: %s", exc)
+                logger.warning("%s request failed: %s", label, exc)
                 self._breaker.record_failure()
                 raise AirTrafficUnavailable("network_error") from exc
 
@@ -410,15 +452,15 @@ class AirTrafficService:
                 self._breaker.trip_cooldown(cooldown)
                 retry_after = max(1, math.ceil(cooldown))
                 logger.warning(
-                    "adsb.lol rate limit reached (429); cooling down for %ss", retry_after
+                    "%s rate limit reached (429); cooling down for %ss", label, retry_after
                 )
                 raise AirTrafficUnavailable("rate_limited", retry_after=retry_after)
             if response.status_code >= 500:
-                logger.warning("adsb.lol upstream error %s", response.status_code)
+                logger.warning("%s upstream error %s", label, response.status_code)
                 self._breaker.record_failure()
                 raise AirTrafficUnavailable("upstream_error")
             if response.status_code != 200:
-                logger.warning("adsb.lol rejected the request with %s", response.status_code)
+                logger.warning("%s rejected the request with %s", label, response.status_code)
                 raise AirTrafficUnavailable("rejected")
 
             try:
@@ -427,7 +469,7 @@ class AirTrafficService:
                 raise AirTrafficUnavailable("invalid_payload") from exc
             if not isinstance(payload, dict):
                 raise AirTrafficUnavailable("invalid_payload")
-            rows = payload.get("ac")
+            rows = payload.get(rows_key)
             if rows is None:
                 rows = []
             if not isinstance(rows, list):
@@ -451,11 +493,16 @@ class AirTrafficService:
                 continue
             parsed.append(aircraft)
         if skipped:
-            logger.info("Skipped %d malformed adsb.lol rows", skipped)
+            logger.info("Skipped %d malformed %s rows", skipped, label)
 
+        updated_at = (
+            _updated_at_ms(payload.get("now"))
+            if now_ms
+            else _updated_at_seconds(payload.get("now"))
+        )
         return AircraftCollection(
-            updated_at=_updated_at_ms(payload.get("now")),
-            source="adsblol",
+            updated_at=updated_at,
+            source=source,
             aircraft=_nearest_first(parsed, bbox),
         )
 

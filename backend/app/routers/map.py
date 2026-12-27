@@ -136,7 +136,7 @@ async def map_aircraft(
             raise APIError(
                 503,
                 "air_traffic_unavailable",
-                f"OpenSky is unavailable ({exc.reason})",
+                f"Aircraft upstream is unavailable ({exc.reason})",
                 headers=headers,
             ) from exc
 

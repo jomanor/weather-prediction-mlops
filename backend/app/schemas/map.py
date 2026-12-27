@@ -77,7 +77,7 @@ class AircraftCollection(BaseModel):
     """``GET /api/v1/map/aircraft``: a snapshot for one viewport, nearest first."""
 
     updated_at: datetime
-    source: Literal["opensky", "adsblol"] = "opensky"
+    source: Literal["opensky", "adsblol", "adsbfi"] = "opensky"
     aircraft: list[Aircraft]
 
 

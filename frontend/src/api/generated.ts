@@ -1004,7 +1004,7 @@ export interface components {
              * @default opensky
              * @enum {string}
              */
-            source: "opensky" | "adsblol";
+            source: "opensky" | "adsblol" | "adsbfi";
             /**
              * Updated At
              * Format: date-time

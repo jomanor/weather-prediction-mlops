@@ -287,6 +287,42 @@ async def test_adsblol_provider_maps_aircraft_and_filters_to_bbox(client, app):
     assert "/dist/" in calls[0].url.path
 
 
+async def test_adsbfi_provider_parses_aircraft_and_seconds_timestamp(client, app):
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "now": 1_767_225_600.0,
+                "aircraft": [
+                    {
+                        "hex": "abc123",
+                        "flight": "IBE123  ",
+                        "lat": 39.5,
+                        "lon": -3.5,
+                        "alt_baro": 30000,
+                        "gs": 250,
+                        "track": 90,
+                    }
+                ],
+            },
+        )
+
+    install(app, handler, provider="adsbfi")
+
+    response = await client.get("/api/map/aircraft", params={"bbox": BBOX})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["source"] == "adsbfi"
+    assert body["aircraft"][0]["icao24"] == "abc123"
+    assert len(calls) == 1
+    assert calls[0].url.host == "opendata.adsb.fi"
+    assert calls[0].url.path.startswith("/api/v2/lat/39.5")
+
+
 async def test_disabled_overlay_answers_503_without_upstream(client, app):
     calls: list[httpx.URL] = []
 
