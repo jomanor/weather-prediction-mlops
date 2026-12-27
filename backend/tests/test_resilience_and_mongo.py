@@ -340,7 +340,11 @@ async def test_opensky_429_respects_retry_after_cooldown_and_propagates_header(c
         )
 
     service = AirTrafficService(
-        Settings(_env_file=None, air_traffic_timeout_seconds=1.0),
+        Settings(
+            _env_file=None,
+            air_traffic_timeout_seconds=1.0,
+            air_traffic_provider="opensky",
+        ),
         transport=httpx.MockTransport(handler),
     )
     app.dependency_overrides[get_air_traffic_service] = lambda: service
@@ -380,7 +384,11 @@ async def test_opensky_half_open_recovers_after_4xx_invalid_payload_and_cancella
         return httpx.Response(200, json={"time": 1700000000, "states": []})
 
     service = AirTrafficService(
-        Settings(_env_file=None, air_traffic_timeout_seconds=1.0),
+        Settings(
+            _env_file=None,
+            air_traffic_timeout_seconds=1.0,
+            air_traffic_provider="opensky",
+        ),
         transport=httpx.MockTransport(handler),
     )
     service._breaker = CircuitBreaker(

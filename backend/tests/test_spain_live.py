@@ -363,6 +363,47 @@ async def test_spain_live_falls_back_to_stale_cache_without_poisoning_proxy_cach
     assert calls == 3
 
 
+async def test_spain_live_cold_outage_prefers_durable_120_city_snapshot(client, app):
+    def healthy(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_full_batch_payload(SPAIN_LIVE_CITIES[:4]))
+
+    service = _install(app, healthy, cities=SPAIN_LIVE_CITIES[:4])
+    live = await service.collect()
+    payload = live.model_dump(mode="json")
+
+    class _FakeSnapshotCollection:
+        def __init__(self, doc: dict[str, Any]) -> None:
+            self._doc = doc
+
+        async def find_one(self, _query: dict[str, Any]) -> dict[str, Any]:
+            return self._doc
+
+    class _FakeSnapshotDb:
+        def __getitem__(self, _name: str) -> _FakeSnapshotCollection:
+            return _FakeSnapshotCollection(
+                {"_id": "latest", "count": payload["count"], "payload": payload}
+            )
+
+    app.state.db = _FakeSnapshotDb()
+
+    def failing(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out")
+
+    _install(app, failing, cities=SPAIN_LIVE_CITIES[:4])
+
+    res = await client.get("/api/v1/map/spain-live")
+
+    assert res.status_code == 200
+    assert res.headers["cache-control"] == "no-store"
+    body = res.json()
+    assert body["degraded"] is True
+    assert body["source"] == "stale-cache"
+    assert body["count"] == 4
+    assert [f["properties"]["name"] for f in body["features"]] == [
+        city.name for city in SPAIN_LIVE_CITIES[:4]
+    ]
+
+
 async def test_spain_live_cold_outage_falls_back_to_persisted_stations(client, app):
     def failing(_request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("timed out")

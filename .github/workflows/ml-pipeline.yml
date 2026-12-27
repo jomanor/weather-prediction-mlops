@@ -138,12 +138,13 @@ jobs:
           cache-dependency-path: |
             pipeline/requirements.txt
             scripts/requirements.txt
+            backend/requirements-runtime.txt
 
       - name: Install pipeline dependencies
         run: |
           # setup-python@v5 ships current pip + cached wheels; skip redundant pip self-upgrade.
           # mlflow is deliberately NOT installed (opt-in side channel only).
-          pip install -r pipeline/requirements.txt -r scripts/requirements.txt
+          pip install -r pipeline/requirements.txt -r scripts/requirements.txt -r backend/requirements-runtime.txt
 
       - name: Ingest current observations
         # Runs once, before feature rebuild and before inference.
@@ -156,11 +157,22 @@ jobs:
             --metrics-file "${RUNNER_TEMP:-/tmp}/ml-step-metrics.tsv" \
             -- python scripts/ingest_weather.py
 
+      - name: Refresh 120-city Spain live snapshot
+        # The Render egress IP can be rate-limited by Open-Meteo; persist the
+        # full 120-city mesh from a fresh runner so the API can serve it even
+        # when its own direct fetch is throttled.
+        if: needs.resolve.outputs.inference == '1' || needs.resolve.outputs.features == '1'
+        continue-on-error: true
+        run: |
+          PYTHONPATH=backend python -m app.services.spain_live_snapshot
+
       - name: Backfill recent hourly history
         # Fast batched forecast-API top-up (--recent-only 2): fetches all 54 cities
         # in 1 HTTP call (~0.29 s) and avoids lagging ERA5 archive stalls on cron runs.
         # Best-effort by design so an upstream hiccup never blocks feature rebuilds.
-        if: needs.resolve.outputs.features == '1'
+        # Runs hourly too: GitHub Actions throttles the schedule, so topping up
+        # the last two days keeps station charts gap-free when runs are delayed.
+        if: needs.resolve.outputs.features == '1' || needs.resolve.outputs.inference == '1'
         continue-on-error: true
         run: |
           python scripts/run_timed_step.py \

@@ -34,6 +34,11 @@ logger = logging.getLogger(__name__)
 
 OPEN_SKY_BASE_URL = "https://opensky-network.org/api"
 OPEN_SKY_STATES_PATH = "/states/all"
+#: adsb.lol's free, keyless v2 endpoint (radius in nautical miles, max 250).
+ADSB_LOL_BASE_URL = "https://api.adsb.lol/v2"
+ADSB_LOL_MAX_RADIUS_NM = 250.0
+KNOTS_TO_MS = 0.514444
+FEET_TO_METERS = 0.3048
 #: Upstream budget, documented here because it justifies the TTL: anonymous
 #: callers get 400 credits/day and state vectors are refreshed every 10 s.
 OPEN_SKY_ANONYMOUS_CREDITS_PER_DAY = 400
@@ -191,6 +196,51 @@ def _parse_row(row: Any) -> Aircraft | None:
     )
 
 
+def _parse_adsblol_row(row: Any) -> Aircraft | None:
+    """One adsb.lol aircraft object -> :class:`Aircraft`, or ``None`` when malformed."""
+    if not isinstance(row, dict):
+        return None
+    icao24 = row.get("hex")
+    if not isinstance(icao24, str) or not icao24.strip():
+        return None
+    lon = _number(row.get("lon"))
+    lat = _number(row.get("lat"))
+    if lon is None or lat is None:
+        return None
+    alt_baro = row.get("alt_baro")
+    on_ground = isinstance(alt_baro, str) and alt_baro.strip().lower() == "ground"
+    alt_ft = None if on_ground else _number(alt_baro)
+    if alt_ft is None and not on_ground:
+        alt_ft = _number(row.get("alt_geom"))
+    altitude_m = alt_ft * FEET_TO_METERS if alt_ft is not None else None
+    speed_kt = _number(row.get("gs"))
+    velocity_ms = speed_kt * KNOTS_TO_MS if speed_kt is not None else None
+    callsign_raw = row.get("flight")
+    callsign = (
+        callsign_raw.strip() if isinstance(callsign_raw, str) and callsign_raw.strip() else None
+    )
+    return Aircraft(
+        icao24=icao24.strip().lower(),
+        callsign=callsign,
+        lat=lat,
+        lon=lon,
+        altitude_m=altitude_m,
+        velocity_ms=velocity_ms,
+        heading=_number(row.get("track")),
+        on_ground=on_ground,
+    )
+
+
+def _updated_at_ms(value: Any) -> datetime:
+    """adsb.lol's millisecond epoch, or now when it is missing/unusable."""
+    if isinstance(value, (int, float)) and math.isfinite(float(value)):
+        try:
+            return datetime.fromtimestamp(float(value) / 1000.0, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            pass
+    return datetime.now(timezone.utc)
+
+
 def _nearest_first(aircraft: list[Aircraft], bbox: BBox) -> list[Aircraft]:
     """Clamp to :data:`MAX_AIRCRAFT`, nearest to the bbox centre first."""
     if len(aircraft) <= MAX_AIRCRAFT:
@@ -228,6 +278,7 @@ class AirTrafficService:
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._base_url = OPEN_SKY_BASE_URL
+        self._provider = settings.air_traffic_provider
         self._breaker = CircuitBreaker(failure_threshold=3, cooldown_seconds=30.0)
         connect_timeout = min(3.0, float(settings.air_traffic_timeout_seconds))
         self._client = httpx.AsyncClient(
@@ -255,6 +306,9 @@ class AirTrafficService:
             raise AirTrafficUnavailable("rate_limited", retry_after=retry_after)
 
         rounded = bbox.rounded()
+        if self._provider == "adsblol":
+            return await self._collect_adsblol(rounded)
+
         params = {
             "lamin": rounded.min_lat,
             "lomin": rounded.min_lon,
@@ -324,6 +378,85 @@ class AirTrafficService:
             updated_at=_updated_at(payload),
             source="opensky",
             aircraft=_nearest_first(parsed, rounded),
+        )
+
+    async def _collect_adsblol(self, bbox: BBox) -> AircraftCollection:
+        """adsb.lol viewport query, converted to the same Aircraft contract."""
+        center_lon, center_lat = bbox.center
+        half_lat_nm = (bbox.lat_span / 2.0) * 60.0
+        half_lon_nm = (bbox.lon_span / 2.0) * 60.0 * math.cos(math.radians(center_lat))
+        radius_nm = max(
+            1,
+            min(
+                int(ADSB_LOL_MAX_RADIUS_NM),
+                math.ceil(math.hypot(half_lat_nm, half_lon_nm)),
+            ),
+        )
+        url = f"{ADSB_LOL_BASE_URL}/lat/{center_lat:.4f}" f"/lon/{center_lon:.4f}/dist/{radius_nm}"
+        try:
+            try:
+                response = await self._client.get(url)
+            except httpx.TimeoutException as exc:
+                logger.warning("adsb.lol request timed out: %s", exc)
+                self._breaker.record_failure()
+                raise AirTrafficUnavailable("timeout") from exc
+            except httpx.HTTPError as exc:
+                logger.warning("adsb.lol request failed: %s", exc)
+                self._breaker.record_failure()
+                raise AirTrafficUnavailable("network_error") from exc
+
+            if response.status_code == 429:
+                cooldown = parse_retry_after(response.headers, default_seconds=60.0) or 60.0
+                self._breaker.trip_cooldown(cooldown)
+                retry_after = max(1, math.ceil(cooldown))
+                logger.warning(
+                    "adsb.lol rate limit reached (429); cooling down for %ss", retry_after
+                )
+                raise AirTrafficUnavailable("rate_limited", retry_after=retry_after)
+            if response.status_code >= 500:
+                logger.warning("adsb.lol upstream error %s", response.status_code)
+                self._breaker.record_failure()
+                raise AirTrafficUnavailable("upstream_error")
+            if response.status_code != 200:
+                logger.warning("adsb.lol rejected the request with %s", response.status_code)
+                raise AirTrafficUnavailable("rejected")
+
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise AirTrafficUnavailable("invalid_payload") from exc
+            if not isinstance(payload, dict):
+                raise AirTrafficUnavailable("invalid_payload")
+            rows = payload.get("ac")
+            if rows is None:
+                rows = []
+            if not isinstance(rows, list):
+                raise AirTrafficUnavailable("invalid_payload")
+
+            self._breaker.record_success()
+        finally:
+            self._breaker.release_half_open()
+
+        parsed: list[Aircraft] = []
+        skipped = 0
+        for row in rows:
+            aircraft = _parse_adsblol_row(row)
+            if aircraft is None:
+                skipped += 1
+                continue
+            if not (
+                bbox.min_lon <= aircraft.lon <= bbox.max_lon
+                and bbox.min_lat <= aircraft.lat <= bbox.max_lat
+            ):
+                continue
+            parsed.append(aircraft)
+        if skipped:
+            logger.info("Skipped %d malformed adsb.lol rows", skipped)
+
+        return AircraftCollection(
+            updated_at=_updated_at_ms(payload.get("now")),
+            source="adsblol",
+            aircraft=_nearest_first(parsed, bbox),
         )
 
 

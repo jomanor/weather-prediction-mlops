@@ -74,6 +74,10 @@ class Settings(BaseSettings):
     air_traffic_enabled: bool = True
     air_traffic_ttl_seconds: int = 60
     air_traffic_timeout_seconds: float = 8.0
+    #: ``adsblol`` is the default because OpenSky's anonymous quota is shared
+    #: with Render's egress IPs and frequently returns 429/timeouts in
+    #: production. Set ``opensky`` to opt back into the original provider.
+    air_traffic_provider: Literal["opensky", "adsblol"] = "adsblol"
 
     #: Zero-storage 120-city real-time Spain live map mesh (batched Open-Meteo).
     #: Cached 10 minutes in its dedicated single-slot TTL cache (<= 1,358 weighted calls/day).

@@ -45,9 +45,13 @@ def payload(*rows: object, epoch: int = 1_767_225_600) -> dict[str, object]:
     return {"time": epoch, "states": list(rows)}
 
 
-def install(app, handler) -> AirTrafficService:
+def install(app, handler, *, provider: str = "opensky") -> AirTrafficService:
     service = AirTrafficService(
-        Settings(_env_file=None, air_traffic_timeout_seconds=1.0),
+        Settings(
+            _env_file=None,
+            air_traffic_timeout_seconds=1.0,
+            air_traffic_provider=provider,
+        ),
         transport=httpx.MockTransport(handler),
     )
     app.dependency_overrides[get_air_traffic_service] = lambda: service
@@ -231,6 +235,56 @@ async def test_result_is_clamped_to_the_two_hundred_nearest(client, app):
     ids = {plane["icao24"] for plane in aircraft}
     assert all(f"near{index:03d}" in ids for index in range(200))
     assert not any(icao.startswith("far") for icao in ids)
+
+
+async def test_adsblol_provider_maps_aircraft_and_filters_to_bbox(client, app):
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "now": 1_767_225_600_000,
+                "ac": [
+                    {
+                        "hex": "abc123",
+                        "flight": "IBE123  ",
+                        "lat": 39.5,
+                        "lon": -3.5,
+                        "alt_baro": 30000,
+                        "gs": 250,
+                        "track": 90,
+                    },
+                    {
+                        "hex": "def456",
+                        "flight": "",
+                        "lat": 39.5,
+                        "lon": -3.5,
+                        "alt_baro": "ground",
+                    },
+                    # Outside the requested viewport, even inside the radius.
+                    {"hex": "outside", "lat": 45.0, "lon": -3.5, "alt_baro": 30000},
+                ],
+            },
+        )
+
+    install(app, handler, provider="adsblol")
+
+    response = await client.get("/api/map/aircraft", params={"bbox": BBOX})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["source"] == "adsblol"
+    assert [plane["icao24"] for plane in body["aircraft"]] == ["abc123", "def456"]
+    first = body["aircraft"][0]
+    assert first["callsign"] == "IBE123"
+    assert first["altitude_m"] == pytest.approx(9144.0, abs=0.1)
+    assert first["velocity_ms"] == pytest.approx(128.6, abs=0.1)
+    assert body["aircraft"][1]["on_ground"] is True
+    assert len(calls) == 1
+    assert calls[0].url.path.startswith("/v2/lat/39.5")
+    assert "/dist/" in calls[0].url.path
 
 
 async def test_disabled_overlay_answers_503_without_upstream(client, app):

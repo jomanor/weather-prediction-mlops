@@ -43,7 +43,9 @@ jobs:
           cache-dependency-path: scripts/requirements.txt
 
       - name: Install dependencies
-        run: pip install -r scripts/requirements.txt
+        run: |
+          pip install -r scripts/requirements.txt
+          pip install -r backend/requirements-runtime.txt
 
       - name: Ingest current observations
         run: |
@@ -51,3 +53,8 @@ jobs:
             --name "Ingest current observations (batched)" \
             --summary-file "$GITHUB_STEP_SUMMARY" \
             -- python scripts/ingest_weather.py
+
+      - name: Refresh 120-city Spain live snapshot
+        continue-on-error: true
+        run: |
+          PYTHONPATH=backend python -m app.services.spain_live_snapshot

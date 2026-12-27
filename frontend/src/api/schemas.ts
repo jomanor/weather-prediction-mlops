@@ -421,7 +421,7 @@ export type Aircraft = z.infer<typeof aircraftSchema>
 
 export const aircraftCollectionSchema = z.object({
   updated_at: isoDate,
-  source: z.literal('opensky'),
+  source: z.enum(['opensky', 'adsblol']),
   aircraft: z.array(aircraftSchema),
 })
 export type AircraftCollection = z.infer<typeof aircraftCollectionSchema>

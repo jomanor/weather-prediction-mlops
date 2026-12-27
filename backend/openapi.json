@@ -121,8 +121,11 @@
             "type": "array"
           },
           "source": {
-            "const": "opensky",
             "default": "opensky",
+            "enum": [
+              "opensky",
+              "adsblol"
+            ],
             "title": "Source",
             "type": "string"
           },

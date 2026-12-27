@@ -48,6 +48,7 @@ from app.services.spain_live import (
     SpainLiveUnavailable,
     get_spain_live_service,
 )
+from app.services.spain_live_snapshot import SNAPSHOT_COLLECTION, SNAPSHOT_ID
 
 logger = logging.getLogger(__name__)
 
@@ -212,12 +213,37 @@ async def _persisted_spain_live_fallback(request: Request) -> list[SpainLiveFeat
     return features
 
 
+async def _snapshot_spain_live_fallback(request: Request) -> SpainLiveFeatureCollection | None:
+    """Last durable 120-city snapshot written by the scheduled GitHub job."""
+    db = getattr(request.app.state, "db", None)
+    if db is None:
+        return None
+    try:
+        doc = await db[SNAPSHOT_COLLECTION].find_one({"_id": SNAPSHOT_ID})
+    except Exception:  # noqa: BLE001 - degraded fallback must never raise
+        logger.warning("Spain live snapshot fallback failed", exc_info=True)
+        return None
+    if not isinstance(doc, dict) or not isinstance(doc.get("payload"), dict):
+        return None
+    try:
+        snapshot = SpainLiveFeatureCollection.model_validate(doc["payload"])
+    except Exception:  # noqa: BLE001
+        return None
+    if snapshot.count <= 0 or not snapshot.features:
+        return None
+    return snapshot.model_copy(update={"degraded": True, "source": "stale-cache"})
+
+
 async def _spain_live_degraded_payload(
     request: Request, service: SpainLiveService
 ) -> SpainLiveFeatureCollection:
     stale = service.stale_snapshot()
     if stale is not None:
         return stale
+
+    persisted_snapshot = await _snapshot_spain_live_fallback(request)
+    if persisted_snapshot is not None:
+        return persisted_snapshot
 
     now = datetime.now(timezone.utc)
     persisted = await _persisted_spain_live_fallback(request)

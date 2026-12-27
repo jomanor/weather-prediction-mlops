@@ -47,6 +47,19 @@ from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
+
+# Pre-import every sklearn submodule used by persisted estimators before the
+# ThreadPoolExecutor below unpickles models concurrently. Two worker threads
+# importing overlapping sklearn submodules simultaneously can deadlock in
+# importlib's module lock (observed in production on 2026-12-27).
+import sklearn  # noqa: F401
+import sklearn.calibration  # noqa: F401
+import sklearn.ensemble  # noqa: F401
+import sklearn.frozen  # noqa: F401
+import sklearn.impute  # noqa: F401
+import sklearn.linear_model  # noqa: F401
+import sklearn.pipeline  # noqa: F401
+import sklearn.preprocessing  # noqa: F401
 from gridfs import GridFS
 from pymongo import MongoClient, ReplaceOne
 
