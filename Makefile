@@ -1,24 +1,34 @@
+PYTHON ?= python3
+
 .PHONY: help install build up down restart clean logs test test-api test-web test-pipeline \
-        lint format coverage dev-api dev-web preview features train inference backfill \
+        lint format coverage contract dev-api dev-web preview features train inference backfill \
         ingest sync-atlas
 
 help:
-	@echo "install      install backend, pipeline and frontend dependencies"
+	@echo "install      bootstrap .venv and install backend, pipeline, scripts, and frontend deps"
 	@echo "dev-api      run the FastAPI service on :8000 (reload)"
 	@echo "dev-web      run the Vite dev server on :5173"
 	@echo "preview      build the site and serve it on :4319, proxying /api"
-	@echo "up / down    start / stop the full docker stack"
+	@echo "up / down    start / stop the docker stack (add --profile mlops for MLflow)"
 	@echo "test         run backend + pipeline + frontend test suites"
 	@echo "test-api     FastAPI tests (offline, dependency-overridden)"
 	@echo "test-pipeline  pipeline unit tests; add MONGO_URI for the integration suite"
 	@echo "test-web     Vitest"
-	@echo "lint         ruff + black (backend scripts pipeline) + tsc + oxlint"
-	@echo "format       black + ruff --fix"
+	@echo "lint         ruff + black (backend scripts pipeline tests) + tsc + oxlint"
+	@echo "format       black + ruff --fix (backend scripts pipeline tests)"
+	@echo "coverage     backend + pipeline/scripts pytest coverage reports"
+	@echo "contract     regenerate backend/openapi.json and frontend/src/api/generated.ts"
 	@echo "features / train / inference   run a pipeline stage"
 	@echo "ingest / backfill / sync-atlas data jobs (see docs/handoff.md)"
 
 install:
-	.venv/bin/python -m pip install -r backend/requirements.txt -r pipeline/requirements.txt
+	@test -x .venv/bin/python || $(PYTHON) -m venv .venv
+	.venv/bin/python -m pip install --upgrade pip
+	.venv/bin/python -m pip install \
+		-r backend/requirements.txt \
+		-r pipeline/requirements.txt \
+		-r scripts/requirements.txt \
+		ruff black pytest-cov mongomock
 	cd frontend && npm ci
 
 # --- development -----------------------------------------------------------
@@ -68,8 +78,8 @@ test-web:
 	cd frontend && npm test
 
 lint:
-	.venv/bin/python -m ruff check backend scripts pipeline
-	.venv/bin/python -m black --check backend scripts pipeline
+	.venv/bin/python -m ruff check backend scripts pipeline tests
+	.venv/bin/python -m black --check backend scripts pipeline tests
 	cd frontend && npm run typecheck && npm run lint
 
 format:
@@ -78,6 +88,11 @@ format:
 
 coverage:
 	.venv/bin/python -m pytest backend/tests --cov=backend/app --cov-report=term-missing
+	.venv/bin/python -m pytest tests/unit --cov=pipeline --cov=scripts --cov-report=term-missing
+
+contract:
+	.venv/bin/python backend/scripts/dump_openapi.py
+	npm --prefix frontend run gen:api
 
 # --- data ------------------------------------------------------------------
 

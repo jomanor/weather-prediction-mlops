@@ -20,17 +20,41 @@
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"
 
+# Self-hosted WOFF2 fonts are immutable static assets.
+[[headers]]
+  for = "/fonts/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+# Never serve a stale SPA shell across deploys.
+[[headers]]
+  for = "/"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+# Cache static favicon for 7 days.
+[[headers]]
+  for = "/favicon.svg"
+  [headers.values]
+    Cache-Control = "public, max-age=604800"
+
 [[headers]]
   for = "/*"
   [headers.values]
+    Strict-Transport-Security = "max-age=31536000; includeSubDomains"
+    X-DNS-Prefetch-Control = "on"
     X-Frame-Options = "DENY"
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "strict-origin-when-cross-origin"
     Permissions-Policy = "geolocation=(), camera=(), microphone=()"
 
 # Edge proxy: the SPA talks to the same origin, the edge forwards to FastAPI.
-# This URL matches the service name in render.yaml; if Render assigns a
-# different subdomain, update it here (one line) and push.
+# Update the Render hostname below if a fork assigns a different subdomain.
 [[redirects]]
   from = "/api/*"
   to = "https://weather-prediction-mlops.onrender.com/api/:splat"

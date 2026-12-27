@@ -1,44 +1,106 @@
-# Handoff — operational notes for the next session
+# Handoff: operational notes for the next session
 
-**Start here.** Batches A, B, C, D, D2, F and **E** are on `main` and deployed; the Batch-E cutover
-(one `job=all` run, ten models promoted, inference verified on Atlas) is **done** — see *Current
-state*. Finding 7 (`POST /refresh`) is resolved by deletion (`decaba5`). `docs/audit-2026-10-31.md` is the audit
-(20 findings + 12 smaller items, batches A–F, answered owner decisions); `docs/roadmap.md` holds the plan
-and the status checklist. **Batch E dropped Spark**: the three stages are now plain pandas/scikit-learn
-programs in `pipeline/` (`python -m pipeline.features|train|inference`), the `spark/` tree is gone, and
-every CI job runs Python 3.13. The P0 below is fixed (ingest retries a transport stall once). What
-remains is deployment-side: run the new stack once in Actions on Atlas, record the wall time, and
-retrain + promote, because **the 10 live production models are still Spark artifacts the new inference
-cannot load**.
+**Start here.** The **2026-12-17 Phase 2 Spatial Windows, 3D Weather Engine (60 FPS WebGL2), 54/120-City Scale, Render/Netlify Cold-Start Hardening & QA** tranche is landed in the local working tree and verified (**`2,040`** automated tests passing, `0` ruff/black/mypy/tsc/oxlint errors, OpenAPI <-> Zod contract synced, production bundle built). Prior Batches A–F and E (plain pandas/scikit-learn `pipeline/`, `spark/` deleted, Python 3.13) are on `main` and live on Atlas.
 
-## UI v2 + map v3 (2026-12-14, local commits, **not deployed**)
+## Phase 2 Spatial Windows, 60 FPS 3D Weather Engine, Render/Netlify Resilience & QA (2026-12-17, verified locally)
 
-The free Netlify deploy budget is exhausted, so this tranche is committed locally only. Deploy is one
-batched push once the quota resets; nothing here needs a migration.
+Key verified metrics for the next session:
 
-- **Binding specs**: `docs/design/ui-v2.md` (type scale, motion table, navigation IA, settings
-  taxonomy) and `docs/design/map-v3.md` (map-first geometry, layers sidebar, catalogue model, drag and
-  sheet interactions, wind rendering contract). They supersede the numbers in `frontend.config.json`
-  where the two disagree.
-- **Type**: Instrument Sans (display) + Source Sans 3 (UI, numerals) + IBM Plex Mono (technical), all
-  self-hosted variable WOFF2 in `frontend/public/fonts/`. Only Source Sans 3 is preloaded.
-- **Shell**: 224 px rail ≥1280, two-row header 768–1279, compact header + bottom nav <768; four
-  destinations (Resumen, Estación, Sistema, Ajustes); `/panel` is a secondary surface.
-- **Ajustes** owns every preference (theme, accent, density, units, motion, basemap, layers, chart
-  defaults, table columns, panel widgets) under `meteoml.*` keys.
-- **Map**: map-first overview; collapsible/resizable layers sidebar (`meteoml.map.layers-ui.v1`,
-  240–420 px, one `map.resize()` per frame); Activas/Catálogo split; per-layer legend and settings;
-  pointer drag reorder with FLIP; non-modal three-detent phone sheet; `lib/spring.ts` is hand-rolled
-  (no motion dependency).
-- **Wind**: `WindFieldCanvas` — lon/lat authoritative, drawn through `map.project`, cleared on
-  `movestart`, one static frame per frame while moving, 24 fps cap, 1 000 particles, constant 1.25 px
-  stroke, `--wind-1..4` ramps, 60 % default opacity, step normalised to a 3–14 px band. The layer note
-  states it is an IDW interpolation of 14 observations, not a model field.
-- **Local dev**: `t3pl-mongo` on `127.0.0.1:27018`; API `cd backend && MONGO_URI=mongodb://127.0.0.1:27018 ../.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8199`;
-  frontend `cd frontend && VITE_API_PROXY=http://127.0.0.1:8199 npx vite preview --port 5173`.
-  The deployed Render API predates these commits, so the aircraft and country fields look older there.
-- **Gates at the end of the tranche**: frontend `625 passed / 74 files`, typecheck 0, lint 0 errors,
-  build ok; backend `357 passed`; ruff/black clean.
+| Surface | Verified State (2026-12-17) | How it was proved |
+| --- | --- | --- |
+| Backend pytest | **479 passed** (`8.23s`) | `.venv/bin/pytest backend/tests -q` |
+| Pipeline / scripts / integration pytest | **689 passed, 6 skipped** (`10.72s`; 6 need live `mongo:6`) | `.venv/bin/pytest -q` (bare root works via `pyproject.toml`) |
+| Frontend Vitest | **121 files / 872 passed** | `cd frontend && npx vitest run` |
+| Python static checks | `ruff` clean; `black --check` `135` files unchanged; `mypy backend/app` `0` issues (`51` files) | `make lint` + `.venv/bin/mypy backend/app` |
+| Frontend static & build | `tsc -b --noEmit` & `tsc --noEmit` `0` errors; `oxlint` `0` warnings / `0` errors (`285` files, `99` rules); `index.js` **168.68 kB** (`53.42 kB` gz <= `320 kB`), `StationMap.js` **240.65 kB** (`73.94 kB` gz), `index.css` **79.37 kB** (`15.16 kB` gz), `2` `modulepreload`s, `0` `transition-all`, built in `6.41s` | `cd frontend && npm run build` |
+| API contract | `backend/openapi.json` (`179,471` B; `48` paths, `69` schemas) <-> `frontend/src/api/generated.ts` + compile-time `contract.test.ts` (`17/17` passing) | `npm run gen:api` + Vitest |
+| Atlas M0 storage budget (54 cities) | **`~356.0 MiB` primary (`69.5%`) / `~373.1 MiB` worst-case (`72.9%`)** under 512 MiB cap (`< 90%` guard) | `tests/unit/test_storage_budget.py` |
+
+- **54 official stations + 120-city Spain Live (`scripts/spain_cities.py`, `backend/app/services/spain_live.py`, `backend/app/services/aemet.py`)**: expanded the canonical registry from 14 to **54 stations** (all 50 provincial capitals + Ceuta + Melilla + El Ejido + Paterna, paired with 54 AEMET 5-digit INE codes) plus live `GET /api/v1/map/spain-live` (120 Open-Meteo cities, isolated single-slot 600 s `SpainLiveService.response_cache` immune to `proxy_cache` floods).
+- **Scale MLOps & mixed legacy/compact safety (`pipeline/{features,train,inference,verify}.py`)**: 9x `weather_features` compaction (26 base fields + on-the-fly `materialize_ml_features` with row-wise mixed legacy/compact target & feature fill), vectorized `np.einsum` upwind spatial advection (Canarias pairwise isolated), parallel `temp || rain` training, `ResidualBlendRegressor` (`compress=3`, `joblib-v1` + SHA-256), compact 360 B `prediction_errors` (redundant `target_timestamp_-1` index retired via `OBSOLETE_INDEXES`), and full 54-city registry coverage checks in `inference.py`.
+  *Operator note*: once deployed to `main`, run `gh workflow run ml-pipeline.yml --ref main -f job=all -f full=true` to rebuild compact `weather_features` and train the 54-station champions, then review with `python scripts/promote_model.py --all --dry-run`.
+- **Backend hardening, Render 512 MB & Netlify CDN smoothness (`backend/app/`, `backend/Dockerfile`, `render.yaml`, `netlify.toml`, `.github/workflows/uptime.yml`, `scripts/uptime_monitor.sh`)**: added `GZipMiddleware(minimum_size=500, compresslevel=5)` strictly inside `HeadToGet` with proxy `-gzip` ETag normalization and `Vary: Accept-Encoding` on `304`, `MALLOC_ARENA_MAX=2` + `--workers 1 --limit-concurrency 64 --no-access-log`, `TRUSTED_PROXY_HOPS=2`, memory-lean `TTLCache` (`slots=True`, expired-entry sweep, dropping redundant Pydantic graphs, `proxy_cache` cap `64`), `stale-while-revalidate` on `/models*`/`/benchmark*`/`/analytics/*`, `CORS` `max_age=3600`, Spanish diacritic-insensitive city sorting (`Ávila` under `A`), 12-min offset compressed `/api/v1/*` keep-warm probes, Netlify `HSTS`/`X-DNS-Prefetch-Control`/`/` `no-cache`, and `GET /api/v1/benchmark/rain`; isolated `core_cache` from high-cardinality parameterized routes; bounded CSV query lengths; fixed AEMET HTTP 429 cooldown overwrite; added `.max_time_ms` in `analytics_repo.py`; silenced `httpx` logger; sanitized `/metrics` index status.
+- **60 FPS 3D WebGL2 Weather Atlas (`frontend/src/components/map/`, `index.css`)**: pre-baked session-cached `256x256` RGBA8 periodic FBM noise texture (`noise-texture.ts`) replacing 128-hash procedural loops in `CloudsGlLayer`/`WeatherFxGlLayer` + inactive `discard` & JS early-out; single coordinated EMA-adaptive `MapAnimationPacer` (`map-animation-pacer.ts`, 60/30/24 Hz, 0 extra repaints during `map.isMoving()` or `document.hidden`); capped Retina `pixelRatio` (`<= 1.5` / `<= 1.25`); `WindGlLayer` `STREAM_DRAW` VBO orphaning + advection freeze during pan/zoom + `550`/`320` ribbons (`10`-step trails); vectorized Barnes interpolation & lazy field/layer mounting; zero-reflow `contain: layout style paint` on `AtmosphericProbe`/`MapScaleBar`; full-bleed `.map-workspace` (`100%` width), floating 3-tab `MapStudioDock` & `MapScaleBar` with non-overlapping HUD layout, `effectiveDark` basemap sync + opaque active pills on `Oscuro`, `/?city=` deep-link fly-to fix, mobile `Capas` clearance & crisp single-line MapLibre attribution (zero 2x2 `(i)` tiling), `ml-rain` horizon controls, and `spain-live.ts` 28 s timeout / transient backoff / warm snapshot.
+- **Spatial Desktop OS, Cold-Start Resilience & `/sistema` Workbench (`frontend/src/`)**: `28 s` API timeout, `ApiError.isTransient`, 3-attempt exponential backoff (`2 s / 4 s / 8 s`, skipping 4xx), Zod-validated `localStorage` warm snapshots (`meteoml.snap.v1.*`) + non-blocking `<StationMap>` first paint on `/` with calm cold-start status pill, and map CDN `preconnect`/`dns-prefetch` hints in `index.html`. Fixed `StationSearch` `Escape` blur (unblocking `?` shortcuts) + `weather-fx` `defaultVisible: false` alignment, full floating-window reset (`meteoml.spatial.v1` + `meteoml.map.studio.v2` + `meteoml.map.scalebar.v1`), `StationTable` percent-to-px first-drag pixel snapshot (eliminating `+219 px` jolt), `Voyager` basemap + unique `Barra compacta` radio in `/ajustes`, unclipped `ClimateViewsDialog` tabs & mobile `MeteogramChart`, `ModelDiffArena` `role="dialog"` + `whitespace-nowrap` deltas + 1-dp coverage parity, `ModelsPanel` unclipped headers/`Filtrar`/`obj. 80%`, `PipelineDag` deduplicated node 1, `ServiceSloPanel` formatted provider names, `KeyboardShortcutsWindow` gesture pills, mobile touch targets (`>= 36 px`), and 0 px table scrollbar overflow.
+
+## Full-Stack MLOps, Backend, UI/UX & Atlas Map v4 Overhaul (2026-12-17 baseline, superseded by Phase 2 above)
+
+Key operational changes from the earlier baseline:
+
+| Surface | Verified State (2026-12-17) | How it was proved |
+| --- | --- | --- |
+| Backend pytest | **423 passed** | `.venv/bin/pytest backend/tests -q` |
+| Pipeline / scripts / integration pytest | **633 passed, 6 skipped** (6 need live `mongo:6`; `>= 89%` cov) | `.venv/bin/pytest -q` (bare root works via `pyproject.toml`) |
+| Frontend Vitest | **92 files / 755 passed** (`18.16s`) | `cd frontend && npx vitest run` |
+| Python static checks | `ruff` clean; `black --check` 128 files unchanged; `mypy backend/app` 0 issues (50 files) | `make lint` + `.venv/bin/mypy backend/app` |
+| Frontend static & build | `tsc -b`/`tsc` 0 errors; `oxlint` 0 warnings / 0 errors (215 files, 99 rules); `index.js` **116.74 kB** (`38.21 kB` gz), `StationMap.js` **131.96 kB** (`40.95 kB` gz), `index.css` **68.00 kB** (`13.24 kB` gz), `2` `modulepreload`s, `0` `transition-all` | `cd frontend && npm run build` |
+| API contract | `backend/openapi.json` (164,543 B; 46 paths, 64 schemas; `?stage=` literal enum) <-> `frontend/src/api/generated.ts` + compile-time `contract.test.ts` proofs (17/17 passing) | `make contract` + Vitest |
+
+- **MLOps pipeline (`pipeline/`)**: wall-clock `pd.merge_asof` (`<= 15 min`) replaces row-offset
+  `.shift()` features/targets; `hour` serialized as nullable `Int64` and legacy float64 hour
+  labels normalized so all 24 `by_hour_of_day` slices populate; 24 h purged `train -> val -> test`
+  splits; stationary residual temperature learning (`delta_T`); out-of-sample 80% CQR intervals;
+  calibrated rain probabilities (`CalibratedClassifierCV(FrozenEstimator(...))` + ECE + 10-bin
+  reliability + `LogisticRegression` baseline + dry-summer single-class guard); pre-unpickle
+  SHA-256 verification (`pipeline/artifacts.py`, `tests/unit/test_artifacts.py`); closed-loop
+  temperature + rain verification (`pipeline/verify.py`, excluding ERA5 reanalysis); and online
+  covariate drift (`pipeline/drift.py`, `tests/unit/test_drift.py`, `drift_reports`).
+  *Operator note*: because feature physics and residual target modes changed, run
+  `gh workflow run ml-pipeline.yml --ref main -f job=all -f full=true` once deployed so
+  `weather_features` and the 10 production models rebuild cleanly, then review with
+  `python scripts/promote_model.py --all --dry-run`.
+- **Backend (`/api/v1`)**: default frontend `API_BASE` is now `/api/v1` (legacy `/api` emits
+  RFC 8594 `Deprecation`/`Link` headers). Added inner `UnhandledExceptionMiddleware` inside
+  `CORSMiddleware` (CORS-safe 500s), `SecurityHeadersMiddleware`, SHA-256 `TokenBucketLimiter`,
+  AEMET `*.aemet.es` SSRF allowlist + `CircuitBreaker`, OpenSky 429 cooldown propagation,
+  unified single-encode `cached_json` (`core` + `proxy` pools), Prometheus text exposition +
+  `2000 ms` p95 SLO bucket on `/api/v1/metrics`, horizon-scoped valid-time
+  `/api/v1/benchmark?horizon=H`, enriched `/api/v1/map/stations?horizon=H` (+11 fields), and
+  `/api/v1/models/{verification,shadow,drift}`. Minimal container deps live in
+  `backend/requirements-runtime.txt` (`pymongo==4.20.3`).
+- **Atlas Map v4 (`frontend/src/components/map/`)**: native MapLibre WebGL2 RK2 wind filament
+  layer (`wind-gl-layer.ts`, 900 ribbons, SoA, 0 rAF under reduced motion), Barnes spatial
+  engine (`spatial-field.ts`), Marching Squares + Chaikin vector Isobars (2 hPa, A/B centres)
+  and WebGL Thermal + 2 degC Isotherms (`contour-engine.ts`, `scalar-gl-layer.ts`), diverging
+  MLOps spatial residual/MAE layer + 80% uncertainty rings + `+1h..+24h` scrubber (`ml-data.ts`,
+  `MlHorizonControls.tsx`), zero-re-render `AtmosphericProbe`, crossfading RainViewer radar
+  (`radar-engine.ts`), dead-reckoning aircraft wakes (`aircraft-extrapolator.ts`), pure static
+  SVG icons (`weather-icons.ts`, cutting `StationMap.js` by 52%), and fixed `spring.ts`
+  `1/240 s` `px/ms -> px/s` physics.
+- **UI/UX & Typography**: self-hosted **Bricolage Grotesque Variable** (display) + **Source Sans 3
+  Variable** (UI/numerals, only preloaded font) + **IBM Plex Mono** (technical codes/coords),
+  enforced by `design-system.test.ts` (superseding the earlier `Instrument Sans` note below).
+  WCAG 2.2 AA `>= 4.5:1` across all light/dark surfaces and accents (`cielo` `#0866a3`,
+  `oceano` `#066c78`, `teja` `#a43d27`); cell-level `tr.row-hover > td` fixing Blink's column-0
+  shift; 240 px desktop rail (`xl:w-60`), `ErrorBoundary`, Atlas Command Header, Conformal
+  Forecast Card, `/sistema` 2x5 `ChampionMatrix` + `ServiceSloPanel` + `DiurnalErrorChart` +
+  `FeatureDriftChart`, diverging `ResidualChart`, and 3 starter templates on `/panel`.
+- **Ops, CI & Storage**: eliminated `${{ inputs.* }}` shell interpolation across workflows,
+  enforced `permissions: contents: read`, split `ml-pipeline.yml` concurrency (`ml-pipeline-train`
+  vs `ml-pipeline-serving`) with hourly incremental features, added weekly `.github/workflows/backup.yml`
+  (including GridFS `fs.files`/`fs.chunks`), upgraded `frontend/Dockerfile` to unprivileged
+  `nginxinc/nginx-unprivileged:1.27-alpine` on `:8080`, gated `docker-compose.yml` services on
+  healthchecks with MLflow under `--profile mlops`, pointed `render.yaml` health check to
+  `/api/v1/health`, and recalibrated `tests/unit/test_storage_budget.py` (~441.6 MiB / 86.2%
+  under 90% hard guard; 120 d retention option proves ~329.6 MiB / 64.4%).
+- **Wave 4 security, reliability & visual remediation**: closed 12 audit findings:
+  percent-encoded route-gated legacy `/api/*` `Link` headers (CRLF injection guard), rightmost
+  `trusted_proxy_hops` `X-Forwarded-For` rate-limit bucketing, `CircuitBreaker.release_half_open()`
+  in `finally:` blocks (AEMET + OpenSky), constrained `?stage=` literal enum on `/api/v1/models`
+  (preventing `core_cache` eviction, synced via `npm run gen:api`), index-backed `{city: 1, timestamp: -1}`
+  + `$first` sort in `quality_report`, non-mutating `HeadToGet` ASGI `HEAD` scope handling,
+  `WindGlLayer` `visibilitychange` resume, `ScalarGlLayer` `uBounds` smoothstep ocean feathering,
+  non-overlapping `AtmosphericProbe` (`top-3 left-3`) + `bottom-10` map dock, full-width 390 px
+  mobile station `<select>` row, 1,110 px desktop `ModelsPanel` fit + wrapped hyperparameters,
+  `pb-3` `Catálogo` scroll padding, and instant `/` / `Ctrl/Cmd+K` `StationSearch` open.
+
+## UI v2 + map v3 (2026-12-14 historical baseline, extended by Map v4 above)
+
+The 2026-12-14 local UI tranche established the navigation shell, settings taxonomy, and map-first
+sidebar/sheet workspace (see `docs/design/ui-v2.md` and `docs/design/map-v3.md`). Its exploratory
+`Instrument Sans` display proposal and Canvas 2D wind layer were superseded by the 2026-12-17
+overhaul (retaining **Bricolage Grotesque Variable** + **Source Sans 3 Variable** + **IBM Plex
+Mono** and upgrading wind/thermal/ML overlays to native MapLibre WebGL2).
 
 ## Current state (measured 2026-12-13, Batch E deployed)
 
@@ -192,9 +254,17 @@ number is the model's training history.
 
 ## Traps that cost time (append-only)
 
-- **Bare `pytest` at the repo root does not work** and `testpaths` does not fix it: both suites are
-  packages named `tests`, so collection raises `ImportPathMismatchError`; `--import-mode=importlib`
-  fails too (duplicate conftest plugin name). Use the two per-directory commands in *Commands* below.
+- **Running backend vs root pytest (fixed 2026-12-17)**: `pyproject.toml` now sets
+  `testpaths = ["tests"]` and `pythonpath = ["."]`, so bare `.venv/bin/pytest -q` at the repo root
+  works cleanly for pipeline/scripts/integration tests (`633 passed`), while
+  `.venv/bin/pytest backend/tests -q` runs the 423 backend tests. Still keep the two invocations
+  separate because both packages are named `tests`.
+- **Never style `tr.row-hover::before` in tables**: Blink inserts an anonymous column-0 table cell
+  for pseudo-elements inside `<tr>`, shifting every body cell one column right. Keep row hover and
+  selection on `tr.row-hover > td` (enforced by `design-system.test.ts`).
+- **Never add a standalone `{timestamp: -1}` index on `model_registry`**: keep compound
+  `{model_name: 1, timestamp: -1}` and `{stage: 1, timestamp: -1}` so
+  `tests/integration/test_mongo_index_sort.py` stays green.
 - **A model artifact is a joblib payload (`artifact_format: "joblib-v1"`), not a zip.** Artifacts and
   registry rows are not interchangeable across the Batch-E cutover: old zipped `PipelineModel`s are
   skipped with a warning, and `weather_predictions` stops growing until the new models are trained and
@@ -226,10 +296,10 @@ live in `docs/batch4-contract.md`.
 | Piece | Where | Notes |
 | --- | --- | --- |
 | Repo | `jomanor/weather-prediction-mlops`, branch `main` | Public repo → standard GitHub Actions minutes are unlimited. |
-| API | Render service `meteoml-api`, deployed from `main` | `render.yaml`: docker, `backend/Dockerfile`, free plan, `autoDeploy: true`, health `GET /api/health`. Dashboard branch was the trap that caused stale deploys; it is now `main`. A deploy hook exists in the Render dashboard to force a deploy; the key is a secret, so it must never be committed to this public repo. |
-| Frontend | Netlify site `meteoml` (`https://meteoml.netlify.app`) | Linked to `main` with base dir `frontend`, `npm ci && npm run build`, publish `dist`. `netlify.toml` is the source of truth (base, NODE_VERSION 22, headers, SPA redirects, `/api/*` edge proxy to Render). Auto publishing is **on** again since Batch F (2026-11-11): the 2026-10-31 `ignore = "exit 0"` pause was removed on the owner's go-ahead, so a push to `main` publishes; restore that line to pause. |
-| DB | Atlas M0 `weather_db` (512 MB) | Re-measured 2026-09-25: `collStats.avgObjSize` `raw_weather` 1362 B, `weather_features` 3856 B, `weather_predictions` **437 B** (Batch-3 interval columns; the old 405 B is stale), live city count **15** — the measurement date matters: Pasadena was **removed on 2026-11-11** (owner decision, audit finding 16) and the live `cities` collection is **14** docs, so the 15-city figures in this row are a conservative upper bound, not the current state. Pasadena rows deleted: `raw_weather` 3 390, `weather_features` 3 385, `weather_predictions` 153, `cities` 1 (`weather_data` had none) — 6 929 in total. Projected steady state **~380.5 MiB** against a 384 MiB (75 %) budget → **~3.5 MiB hard headroom**, after charging the L6 refresh endpoint's 48 accepted `raw_weather` writes/day against the same 180-day TTL (that endpoint was deleted 2026-10-31, so the charge is spare headroom now, not a cost). Prediction rows are keyed `(city, source_timestamp, horizon)` and written as upsert, so growth follows the ~6 h feature-rebuild cadence, not the hourly inference schedule; the storage-budget test's tripwire is **≥10 rebuilds/day** (8/day is modelled as cadence-jitter headroom; it was ≥14 before the refresh rows). `weather_features` is the largest collection and is a single overwritten snapshot, not an accumulator. The other breach axis is extending the raw TTL — re-measure before changing it. No TTL change in Batch 4: `weather_predictions` stays 90 d. |
-| Cron | GitHub Actions | `ingest.yml` declared hourly `:50` (see the live caveat below); `ml-pipeline.yml` inference hourly `:05`, features `20 */6`, train nightly `35 2`; `backfill.yml` manual. |
+| API | Render service `meteoml-api`, deployed from `main` | `render.yaml`: docker, `backend/Dockerfile` (`requirements-runtime.txt`), free plan, `autoDeployTrigger: commit`, `buildFilter: backend/**`, health `GET /api/v1/health`. A deploy hook exists in the Render dashboard to force a deploy; the key is a secret, so it must never be committed to this public repo. |
+| Frontend | Netlify site `meteoml` (`https://meteoml.netlify.app`) | Linked to `main` with base dir `frontend`, `npm ci && npm run build`, publish `dist`. `netlify.toml` is the source of truth (base, NODE_VERSION 22, immutable `/assets/*` & `/fonts/*`, `no-cache` `/index.html`, security headers, SPA redirects, `/api/*` edge proxy to Render, path-scoped `ignore` skipping non-frontend commits). |
+| DB | Atlas M0 `weather_db` (512 MB) | Re-measured 2026-12-13: 14 Spanish stations, ~424 MiB live baseline (`weather_features` 262.2 MiB, `raw_weather` 85.2 MiB, GridFS 29.4 MiB). `tests/unit/test_storage_budget.py` models steady state including hourly incremental features, GridFS (`KEEP_SUPERSEDED=2`), `prediction_errors`, and `model_registry` at ~441.6 MiB (`86.2%`, under the 90% hard guard), with a 120 d retention option proving ~329.6 MiB (`64.4%`). |
+| Cron | GitHub Actions | `ingest.yml` hourly `:50`; `ml-pipeline.yml` split lanes (`ml-pipeline-serving`: hourly `:05` ingest + incremental features + inference + verify, 6-hourly `20 */6` backfill + features; `ml-pipeline-train`: nightly `35 2` train + prune, weekly `30 3 * * 0` `--full` features); `backup.yml` weekly Sun `15 4 * * 0` (collections + GridFS + SHA-256 manifest); `backfill.yml` manual. |
 
 Deleted branch: `rebuild/v2` is gone (it caused a stale Render deploy). `main` is the
 only branch that matters.
@@ -242,14 +312,21 @@ jobs) and the `torchcast/` notes folder — `scripts/ingest_weather.py` is the l
 
 ```bash
 # Repo root. Python is the local venv; do not use system python.
-.venv/bin/python ...                    # pymongo, requests, black, ruff, pytest
-cd backend && ../.venv/bin/python -m pytest tests -q
-.venv/bin/python -m pytest tests -q     # pipeline tests (pipeline/ + scripts/)
+make install                            # bootstrap .venv + backend/pipeline/scripts/dev deps + npm ci
+make test                               # backend (479) + pipeline unit (689) + frontend Vitest (872)
+make lint                               # ruff + black (backend scripts pipeline tests) + tsc + oxlint
+make contract                           # regenerate backend/openapi.json & frontend/src/api/generated.ts
+.venv/bin/python -m pytest backend/tests -q
+.venv/bin/python -m pytest -q           # pipeline/scripts/integration tests (scoped via pyproject.toml)
+.venv/bin/python -m mypy backend/app
 
 # Pipeline stages, from the repo root (needs MONGO_URI in the environment):
-.venv/bin/python -m pipeline.features   # rebuild weather_features (~pandas, seconds-minutes)
-.venv/bin/python -m pipeline.train      # 10 models -> GridFS + model_registry (staging)
-.venv/bin/python -m pipeline.inference  # score newest row per city -> weather_predictions
+.venv/bin/python -m pipeline.features   # incremental weather_features rebuild (pass --full for full)
+.venv/bin/python -m pipeline.train      # 10 models (residual CQR + calibrated rain) -> GridFS + registry
+.venv/bin/python -m pipeline.inference  # SHA-256 verified scoring + shadow A/B -> weather_predictions
+.venv/bin/python -m pipeline.verify     # closed-loop live temp & rain verification -> prediction_errors
+.venv/bin/python -m pipeline.drift      # online covariate drift (PSI/KS/Wasserstein) -> drift_reports
+.venv/bin/python scripts/promote_model.py --all --dry-run
 cd frontend && npm run test && npm run typecheck && npm run lint && npm run build
 
 # Backend against production data for a local check (kill it afterwards). The

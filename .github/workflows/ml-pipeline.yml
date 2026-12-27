@@ -5,17 +5,22 @@ name: ML pipeline
 # Render instance cannot host them (free plan, 512 MB), so the crons below are
 # the schedule.
 #
+# Tuned for the 54-city Spanish persistent network on Atlas M0 (512 MiB):
+# - Batched multi-coordinate Open-Meteo live ingest (~0.26 s for 54 cities).
+# - Batched `--recent-only 2` forecast-API top-up (~0.29 s, no ERA5 stalls).
+# - Thread-capped OpenMP/BLAS (`OMP_NUM_THREADS=2`, `OPENBLAS_NUM_THREADS=2`)
+#   for parallel 4-vCPU training without thread oversubscription.
+# - Per-step wall-clock duration and peak RSS memory logged to
+#   `$GITHUB_STEP_SUMMARY` via `scripts/run_timed_step.py`.
+#
 # Requires a repository secret named MONGO_URI holding the Atlas connection
 # string (Settings -> Secrets and variables -> Actions).
-#
-# Note: `schedule` only fires from the repository's default branch. Until this
-# file lands on main, runs have to be started by hand with workflow_dispatch.
 
 on:
   schedule:
-    - cron: "5 * * * *" # hourly   - score the latest features
-    - cron: "20 */6 * * *" # 6-hourly - rebuild the feature table
-    - cron: "35 2 * * *" # nightly  - retrain and publish new models
+    - cron: "5 * * * *" # hourly   - batched ingest, incremental features, score & verify
+    - cron: "20 */6 * * *" # 6-hourly - batched --recent-only 2 top-up & feature rebuild
+    - cron: "35 2 * * *" # nightly  - retrain 54-city models and publish staging artifacts
     - cron: "30 3 * * 0" # weekly   - full feature rebuild (self-heals incremental drift)
   workflow_dispatch:
     inputs:
@@ -37,10 +42,6 @@ on:
         type: string
         default: "0"
 
-concurrency:
-  group: ml-pipeline
-  cancel-in-progress: false
-
 permissions:
   contents: read
 
@@ -53,6 +54,7 @@ jobs:
       train: ${{ steps.pick.outputs.train }}
       inference: ${{ steps.pick.outputs.inference }}
       full: ${{ steps.pick.outputs.full }}
+      lane: ${{ steps.pick.outputs.lane }}
     steps:
       - id: pick
         name: Map trigger to stages
@@ -81,33 +83,44 @@ jobs:
               if [ "${FULL:-false}" = "true" ]; then full=1; fi
               ;;
           esac
+          # Split training / full-rebuild runs from hourly serving runs so
+          # inference never queues behind nightly retraining or weekly --full.
+          if [ "$train" = "1" ] || [ "$full" = "1" ]; then
+            lane="train"
+          else
+            lane="serving"
+          fi
           {
             echo "features=$features"
             echo "train=$train"
             echo "inference=$inference"
             echo "full=$full"
+            echo "lane=$lane"
           } >> "$GITHUB_OUTPUT"
 
   pipeline:
     name: Run pipeline stages
     needs: resolve
     if: needs.resolve.outputs.features == '1' || needs.resolve.outputs.train == '1' || needs.resolve.outputs.inference == '1'
+    concurrency:
+      group: ml-pipeline-${{ needs.resolve.outputs.lane }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
-    # Budget inherited from the Spark era (features ~62 min + train ~80 min +
-    # inference), where a cancelled train step cost the nightly retrain. The
-    # pandas stages are expected to be far faster, but the numbers are kept as
-    # headroom until a full `job=all` run is measured and recorded in
-    # docs/handoff.md.
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 300 || 120 }}
+    # Sized for 54-city pandas/sklearn stages (batched ingest + float32 parallel train).
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 45 || 25 }}
     env:
       MONGO_URI: ${{ secrets.MONGO_URI }}
       PIPELINE_TRAIN_WINDOW_DAYS: ${{ inputs.train_window_days || '0' }}
-      # No MLFLOW_TRACKING_URI here on purpose. This job used to export
-      # file://$GITHUB_WORKSPACE/mlruns, a throwaway directory destroyed with
-      # the runner — it was being read as a model registry. GridFS (artifact) +
+      # No MLFLOW_TRACKING_URI here on purpose: GridFS (artifact) +
       # model_registry (metadata) are canonical; MLflow logging is opt-in and
       # stays off in CI. See docs/model-lifecycle.md.
       PYTHONUNBUFFERED: "1"
+      # Pin OpenMP/BLAS to 2 threads per worker so 2-way parallel training
+      # (temp || rain, q_lo || q_hi) saturates 4-vCPU runners without thrashing.
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+      NUMEXPR_NUM_THREADS: "2"
     steps:
       - uses: actions/checkout@v4
 
@@ -128,53 +141,52 @@ jobs:
 
       - name: Install pipeline dependencies
         run: |
-          python -m pip install --upgrade pip
-          # pandas/numpy/scikit-learn/joblib/pymongo for the three stages.
-          # mlflow is deliberately NOT installed: it is an optional, opt-in
-          # side channel in pipeline/train.py and nothing here needs it.
-          pip install -r pipeline/requirements.txt
-          # scripts/ingest_weather.py (the step below) and the other workflow
-          # scripts are HTTP/Mongo clients: their runtime deps live in
-          # scripts/requirements.txt, the same file ingest.yml and backfill.yml
-          # install.
-          pip install -r scripts/requirements.txt
+          # setup-python@v5 ships current pip + cached wheels; skip redundant pip self-upgrade.
+          # mlflow is deliberately NOT installed (opt-in side channel only).
+          pip install -r pipeline/requirements.txt -r scripts/requirements.txt
 
       - name: Ingest current observations
-        # Runs once, before the feature rebuild and before inference.
-        # raw_weather used to depend on the throttled hourly cron alone, so
-        # observations landed ~6-7 h apart and inference scored whatever the
-        # last feature rebuild had seen. A non-zero exit is deliberately fatal:
-        # if ingest cannot write a fresh observation, the rest of the run would
-        # score stale data (see docs/handoff.md hard rule 1). A single provider
-        # stall is absorbed by the script's own retry. ~15 s.
+        # Runs once, before feature rebuild and before inference.
+        # Batched multi-coordinate Open-Meteo GET fetches all 54 stations in 1 call (~0.26 s)
+        # and persists compact ~632 B raw_weather docs via one unordered bulk_write.
         if: needs.resolve.outputs.inference == '1' || needs.resolve.outputs.features == '1'
-        run: python scripts/ingest_weather.py
+        run: |
+          python scripts/run_timed_step.py \
+            --name "Ingest current observations" \
+            --metrics-file "${RUNNER_TEMP:-/tmp}/ml-step-metrics.tsv" \
+            -- python scripts/ingest_weather.py
 
       - name: Backfill recent hourly history
-        # GitHub throttles the hourly crons to a handful of runs/day, so live
-        # ingest alone leaves 6-7 h gaps. Filling the last two days hourly keeps
-        # the short-range charts (and rolling features) dense without new
-        # infrastructure. Idempotent: rows are skipped by _id, so steady state
-        # is one row per city-hour, not per run. ~1-2 min.
-        # The script fetches five stations at a time and retries one transport
-        # stall per request: GitHub's egress stalls a handful of Open-Meteo
-        # calls on most runs, and serial fetching turned that into 7-10 minutes.
-        # Best-effort by design: this top-up is a density improvement, not a
-        # correctness gate, so a lagging archive/forecast API warns
-        # (--best-effort) and never blocks the feature rebuild or inference
-        # below; continue-on-error also absorbs a genuine write failure, which
-        # the step still reports in its log. The strict default (exit 1) is
-        # what backfill.yml's repair run uses.
+        # Fast batched forecast-API top-up (--recent-only 2): fetches all 54 cities
+        # in 1 HTTP call (~0.29 s) and avoids lagging ERA5 archive stalls on cron runs.
+        # Best-effort by design so an upstream hiccup never blocks feature rebuilds.
         if: needs.resolve.outputs.features == '1'
         continue-on-error: true
-        run: python scripts/backfill_historical_data.py --days 2 --recent 2 --best-effort
+        run: |
+          python scripts/run_timed_step.py \
+            --name "Backfill recent hourly history (--recent-only 2)" \
+            --metrics-file "${RUNNER_TEMP:-/tmp}/ml-step-metrics.tsv" \
+            -- python scripts/backfill_historical_data.py --recent-only 2 --best-effort
 
       - name: Feature engineering
-        # Incremental by default: it recomputes only the rows that can still
-        # change (~500 instead of ~59 000) and escalates to a full rebuild when
-        # that cannot be proven safe. The weekly cron and `full: true` force it.
-        if: needs.resolve.outputs.features == '1'
-        run: python -m pipeline.features ${{ needs.resolve.outputs.full == '1' && '--full' || '' }}
+        # Runs incrementally on hourly inference too so freshly ingested
+        # observations are reflected in weather_features before scoring.
+        # The weekly cron and manual `full: true` pass --full.
+        if: needs.resolve.outputs.features == '1' || needs.resolve.outputs.inference == '1'
+        env:
+          FULL_REBUILD: ${{ needs.resolve.outputs.full }}
+        run: |
+          if [ "${FULL_REBUILD}" = "1" ]; then
+            python scripts/run_timed_step.py \
+              --name "Feature engineering (--full)" \
+              --metrics-file "${RUNNER_TEMP:-/tmp}/ml-step-metrics.tsv" \
+              -- python -m pipeline.features --full
+          else
+            python scripts/run_timed_step.py \
+              --name "Feature engineering (incremental)" \
+              --metrics-file "${RUNNER_TEMP:-/tmp}/ml-step-metrics.tsv" \
+              -- python -m pipeline.features
+          fi
 
       - name: Pipeline summary (features)
         if: ${{ always() && needs.resolve.outputs.features == '1' }}
@@ -182,14 +194,22 @@ jobs:
 
       - name: Train models
         if: needs.resolve.outputs.train == '1'
-        run: python -m pipeline.train
+        run: |
+          python scripts/run_timed_step.py \
+            --name "Train models" \
+            --metrics-file "${RUNNER_TEMP:-/tmp}/ml-step-metrics.tsv" \
+            -- python -m pipeline.train
 
       - name: Prune old model artifacts
         # Always prune once the train stage was selected: a failed/partial
         # training run still leaves artifacts (and matching registry rows) that
-        # the next run would otherwise accumulate. Stage gating is unchanged.
+        # the next run would otherwise accumulate.
         if: ${{ always() && needs.resolve.outputs.train == '1' }}
-        run: python scripts/prune_models.py
+        run: |
+          python scripts/run_timed_step.py \
+            --name "Prune old model artifacts" \
+            --metrics-file "${RUNNER_TEMP:-/tmp}/ml-step-metrics.tsv" \
+            -- python scripts/prune_models.py
 
       - name: Pipeline summary (train)
         if: ${{ always() && needs.resolve.outputs.train == '1' }}
@@ -197,21 +217,30 @@ jobs:
 
       - name: Score latest features
         if: needs.resolve.outputs.inference == '1'
-        run: python -m pipeline.inference
+        run: |
+          python scripts/run_timed_step.py \
+            --name "Score latest features" \
+            --metrics-file "${RUNNER_TEMP:-/tmp}/ml-step-metrics.tsv" \
+            -- python -m pipeline.inference
 
       - name: Verify served predictions against observations
-        # The rolling production MAE is the only external-accuracy signal this
-        # project has, and it only exists if something runs the verifier after
-        # inference. Non-fatal: an observation gap must not fail the scoring
-        # run, and the stage already reports what it could not match.
+        # Non-fatal via continue-on-error so a failure still surfaces visibly
+        # in the Actions UI without blocking summary publication.
         if: ${{ always() && needs.resolve.outputs.inference == '1' }}
-        run: python -m pipeline.verify || true
+        continue-on-error: true
+        run: |
+          python scripts/run_timed_step.py \
+            --name "Verify served predictions" \
+            --metrics-file "${RUNNER_TEMP:-/tmp}/ml-step-metrics.tsv" \
+            -- python -m pipeline.verify
 
       - name: Pipeline summary (inference)
-        # Surfaces prediction coverage (rows/cities per horizon, oldest source
-        # timestamp) and the non-blocking ::warning the hourly run emits. A
-        # shrunken prediction set used to be invisible: 14 of 15 cities were
-        # dropped by the assembler on 2026-10-30 and only a stale row was
-        # written.
         if: ${{ always() && needs.resolve.outputs.inference == '1' }}
         run: python scripts/pipeline_summary.py >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Step timing & peak RSS summary
+        if: always()
+        run: |
+          python scripts/run_timed_step.py \
+            --render-summary "${RUNNER_TEMP:-/tmp}/ml-step-metrics.tsv" \
+            >> "$GITHUB_STEP_SUMMARY" || true

@@ -4,5 +4,9 @@ __pycache__/
 .ruff_cache/
 .venv/
 tests/
+scripts/
+openapi.json
+pyproject.toml
+requirements.txt
 .env
 .env.*

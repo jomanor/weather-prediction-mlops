@@ -1,5 +1,4 @@
 services:
-  
   # MongoDB
   mongodb:
     image: mongo:6.0
@@ -8,9 +7,15 @@ services:
     ports:
       - "127.0.0.1:27017:27017"
     environment:
-      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USERNAME}
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD}
-      MONGO_INITDB_DATABASE: ${MONGO_DB}
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USERNAME:?set MONGO_USERNAME in .env}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?set MONGO_PASSWORD in .env}
+      MONGO_INITDB_DATABASE: ${MONGO_DB:-weather_db}
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
     volumes:
       - mongo-data:/data/db
     networks:
@@ -21,21 +26,26 @@ services:
     build: ./backend
     container_name: weather-api
     ports:
-      - 8000:8000
+      - "127.0.0.1:8000:8000"
     environment:
-      MONGO_URI: mongodb://${MONGO_USERNAME}:${MONGO_PASSWORD}@mongodb:27017/weather_db?authSource=admin
+      MONGO_URI: mongodb://${MONGO_USERNAME:?set MONGO_USERNAME in .env}:${MONGO_PASSWORD:?set MONGO_PASSWORD in .env}@mongodb:27017/${MONGO_DB:-weather_db}?authSource=admin
+      MONGO_DB: ${MONGO_DB:-weather_db}
       CORS_ORIGINS: http://localhost:8080,http://localhost:5173
-      AEMET_API_KEY: ${AEMET_API_KEY}
+      AEMET_API_KEY: ${AEMET_API_KEY:-}
+      CITY_WRITES_TOKEN: ${CITY_WRITES_TOKEN:-}
     depends_on:
-      - mongodb
+      mongodb:
+        condition: service_healthy
     restart: unless-stopped
     networks:
       - weather-network
 
-  # MLflow Tracking Server
+  # Optional MLflow tracking side-channel: start with `docker compose --profile mlops up -d`
   mlflow:
     image: ghcr.io/mlflow/mlflow:v2.19.0
     container_name: weather-mlflow
+    profiles:
+      - mlops
     command: >
       mlflow server
         --backend-store-uri /mlflow/experiments
@@ -43,21 +53,34 @@ services:
         --host 0.0.0.0
         --port 5000
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
     volumes:
       - mlflow-data:/mlflow
     networks:
       - weather-network
     restart: unless-stopped
 
-  # React frontend (built static assets served by nginx, proxies /api)
+  # React frontend (built static assets served by unprivileged nginx on :8080, proxies /api)
   weather-frontend:
     build: ./frontend
     container_name: weather-frontend
     ports:
-      - "8080:80"
+      - "8080:8080"
     depends_on:
-      - weather-api
+      weather-api:
+        condition: service_healthy
     networks:
       - weather-network
     restart: unless-stopped

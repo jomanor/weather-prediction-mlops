@@ -20,13 +20,14 @@
 
 services:
   - type: web
+    # Live production deployment runs at https://weather-prediction-mlops.onrender.com
     name: meteoml-api
     runtime: docker
     dockerfilePath: ./backend/Dockerfile
     dockerContext: ./backend
     plan: free
     branch: main
-    healthCheckPath: /api/health
+    healthCheckPath: /api/v1/health
     autoDeployTrigger: commit
     buildFilter:
       paths:
@@ -43,11 +44,19 @@ services:
       # AEMET OpenData bearer key; get a fresh one at aemet.es if needed.
       - key: AEMET_API_KEY
         sync: false
+      # Optional bearer secret enabling POST/DELETE /api/v1/cities writes.
+      - key: CITY_WRITES_TOKEN
+        sync: false
       # The SPA reaches the API through the Netlify edge proxy, so the
       # browser only ever talks to its own origin; the Netlify domain is
       # listed anyway so direct browser calls to Render also pass CORS.
       - key: CORS_ORIGINS
         value: https://meteoml.netlify.app,http://localhost:5173,http://localhost:8080
+      # Production traffic crosses Netlify Edge -> Render LB (2 trusted proxies),
+      # so select XFF[-2] to isolate each visitor's rate-limit bucket instead of
+      # collapsing everyone on a Netlify PoP into one bucket.
+      - key: TRUSTED_PROXY_HOPS
+        value: "2"
       - key: AEMET_TIMEOUT_SECONDS
         value: "8"
       - key: AEMET_RETRIES

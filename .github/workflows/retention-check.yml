@@ -1,15 +1,21 @@
 name: Retention check
 
-# Manual only (no schedule): measure whether training on a shorter history
-# changes model quality, before deciding the 120-vs-180-day retention cut.
-# The script filters the training read per window; nothing is pruned and no
-# model_registry row or GridFS artifact is written. See
-# docs/runbook-storage-retention.md.
+# Manual only (no schedule): compare model accuracy across training history
+# windows on the same fixed test slice under the tuned 54-city Atlas M0
+# retention policy:
+#   - raw_weather         : 30d TTL (compact ~632 B docs)
+#   - weather_features    : 180d rolling prune (compact ~493 B base docs)
+#   - weather_predictions : 14d TTL (2x max 7d benchmark window)
+#   - prediction_errors   : 30d TTL (compact ~360 B docs)
+#   - weather_data        : 30d TTL (retired legacy collection)
+#
+# Nothing is pruned and no model_registry row or GridFS artifact is written.
+# See docs/runbook-storage-retention.md.
 on:
   workflow_dispatch:
     inputs:
       windows:
-        description: Comma-separated training windows in days (0 = whole table)
+        description: Comma-separated weather_features training windows in days (0 = whole table; policy is 180d)
         default: "180,120"
 
 concurrency:
@@ -23,10 +29,14 @@ jobs:
   compare:
     name: Compare training windows
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 120
     env:
       MONGO_URI: ${{ secrets.MONGO_URI }}
       PYTHONUNBUFFERED: "1"
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+      NUMEXPR_NUM_THREADS: "2"
     steps:
       - uses: actions/checkout@v4
 
@@ -44,15 +54,33 @@ jobs:
           cache-dependency-path: pipeline/requirements.txt
 
       - name: Install pipeline dependencies
+        run: pip install -r pipeline/requirements.txt
+
+      - name: Document tuned Atlas M0 TTL policy
         run: |
-          python -m pip install --upgrade pip
-          pip install -r pipeline/requirements.txt
+          cat <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          ### Atlas M0 Tuned Retention Policy (54 Spanish stations)
+
+          | Collection | Retention | Mechanism | Compact Avg BSON |
+          | --- | --- | --- | ---: |
+          | `raw_weather` | **30 days** | TTL on `timestamp` | ~632 B |
+          | `weather_features` | **180 days** | Rolling prune on `timestamp` | ~493 B |
+          | `weather_predictions` | **14 days** | TTL on `prediction_timestamp` | ~497 B |
+          | `prediction_errors` | **30 days** | TTL on `target_timestamp` | ~360 B |
+          | `weather_data` | **30 days** | TTL on `timestamp` (retired) | -- |
+
+          EOF
 
       - name: Compare windows
         # In-process training against the same fixed test slice for every
-        # window. The table only is appended to the job summary; the full
-        # per-model output stays in the step log.
+        # window. The comparison table and step timing/RSS are appended to
+        # the job summary; full per-model output stays in the step log.
+        env:
+          WINDOWS: ${{ inputs.windows }}
         run: |
-          python scripts/compare_train_windows.py \
-            --windows "${{ inputs.windows }}" \
-            --summary-out "$GITHUB_STEP_SUMMARY"
+          python scripts/run_timed_step.py \
+            --name "Compare training windows" \
+            --summary-file "$GITHUB_STEP_SUMMARY" \
+            -- python scripts/compare_train_windows.py \
+              --windows "$WINDOWS" \
+              --summary-out "$GITHUB_STEP_SUMMARY"

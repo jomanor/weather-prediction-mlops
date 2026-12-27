@@ -17,7 +17,11 @@ line-length = 100
 target-version = ["py311"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "backend/tests"]
+# Keep bare root `pytest` scoped to `tests/` so `tests/conftest.py` and
+# `backend/tests/conftest.py` do not collide with ImportPathMismatchError.
+# Backend tests remain runnable via `pytest backend/tests` (or `make test-api`).
+testpaths = ["tests"]
 python_files = ["test_*.py"]
+pythonpath = ["."]
 asyncio_mode = "auto"
-
+asyncio_default_fixture_loop_scope = "function"

@@ -9,7 +9,9 @@ name: Uptime
 # error): investigate the monitor, not the API.
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    # Every 12 min, offset from :00/:15/:30/:45 GitHub Actions queue spikes,
+    # keeping Render Free awake before its 15-min idle sleep threshold.
+    - cron: "2,14,26,38,50 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -24,9 +26,9 @@ jobs:
   probe:
     name: Probe readiness and data reads
     runs-on: ubuntu-latest
-    # 2 endpoints x 2 attempts x 60 s curl + 10 s sleeps fits well inside this;
+    # 3 endpoints x 2 attempts x 60 s curl + 10 s sleeps fits well inside this;
     # the GitHub issue calls add <= 3 x 30 s each.
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 

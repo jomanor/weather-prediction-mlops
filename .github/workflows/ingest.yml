@@ -1,8 +1,8 @@
 name: Ingest
 
-# Nothing outside the Ingest cron writes fresh observations, so every
-# now-relative view (history, stats, benchmark) has nothing to show without it.
-# This fills raw_weather hourly.
+# Hourly batched Open-Meteo live ingest for the 54-city Spanish station network.
+# Fetches all stations in 1 multi-coordinate GET (~0.26 s) and writes compact
+# ~632 B documents into raw_weather via one unordered bulk_write.
 on:
   schedule:
     # Runs before the ML workflow's hourly inference (":05"), so each
@@ -20,10 +20,12 @@ permissions:
 jobs:
   ingest:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     env:
       MONGO_URI: ${{ secrets.MONGO_URI }}
       PYTHONUNBUFFERED: "1"
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
     steps:
       - uses: actions/checkout@v4
 
@@ -37,11 +39,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+          cache: pip
+          cache-dependency-path: scripts/requirements.txt
 
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r scripts/requirements.txt
+        run: pip install -r scripts/requirements.txt
 
       - name: Ingest current observations
-        run: python scripts/ingest_weather.py
+        run: |
+          python scripts/run_timed_step.py \
+            --name "Ingest current observations (batched)" \
+            --summary-file "$GITHUB_STEP_SUMMARY" \
+            -- python scripts/ingest_weather.py
