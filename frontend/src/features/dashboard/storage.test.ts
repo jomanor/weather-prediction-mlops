@@ -10,16 +10,12 @@ import {
 import {
   DASHBOARD_KEY,
   DASHBOARD_VERSION,
+  appendWidgetToDashboard,
   parseDashboard,
   readDashboard,
   writeDashboard,
 } from '@/features/dashboard/storage'
 
-/**
- * The dashboard layout is the only state the app keeps in the browser that the
- * user builds by hand, so the parser is the trust boundary: a stale blob, a
- * hand-edited type or a duplicated id must degrade to something renderable.
- */
 function blob(widgets: unknown[], version: unknown = DASHBOARD_VERSION): string {
   return JSON.stringify({ version, widgets })
 }
@@ -38,17 +34,22 @@ afterEach(() => {
 })
 
 describe('dashboard storage round-trip', () => {
-  it('reads back exactly what it wrote, ids included', () => {
+  it('reads back exactly what it wrote, including cities, span, and all new widget types', () => {
     const layout: DashboardWidget[] = [
-      { id: 'a', type: 'diurnal', days: 30 },
-      { id: 'b', type: 'wind-rose', city: 'Vigo', days: 180 },
-      { id: 'c', type: 'series', city: 'Madrid', hours: 168 },
+      { id: 'a', type: 'diurnal', days: 14, cities: ['Madrid', 'Barcelona'], span: 2 },
+      { id: 'b', type: 'wind-rose', city: 'Vigo', days: 180, span: 1 },
+      { id: 'c', type: 'meteogram', city: 'Madrid', hours: 48, span: 2 },
+      { id: 'd', type: 'range-bars', cities: ['Madrid', 'Sevilla', 'Bilbao'], span: 2 },
+      { id: 'e', type: 'comfort', city: 'Valencia', hours: 72, span: 1 },
+      { id: 'f', type: 'barometer', city: 'Bilbao', hours: 48, span: 1 },
+      { id: 'g', type: 'solar', city: 'Madrid', span: 1 },
+      { id: 'h', type: 'ml-accuracy', days: 30, span: 2 },
+      { id: 'i', type: 'series', city: 'Madrid', hours: 168 },
     ]
 
     writeDashboard(layout)
 
     expect(readDashboard()).toEqual(layout)
-    /* The stored blob is the documented shape, version included. */
     expect(JSON.parse(localStorage.getItem(DASHBOARD_KEY) as string)).toEqual({
       version: 1,
       widgets: layout,
@@ -67,6 +68,19 @@ describe('dashboard storage round-trip', () => {
   it('reads an absent key as an empty dashboard', () => {
     expect(localStorage.getItem(DASHBOARD_KEY)).toBeNull()
     expect(readDashboard()).toEqual([])
+  })
+
+  it('appends widgets via appendWidgetToDashboard and respects MAX_WIDGETS', () => {
+    const r1 = appendWidgetToDashboard({ type: 'meteogram', city: 'Madrid', hours: 48, span: 2 })
+    expect(r1).toEqual({ added: true, count: 1 })
+    expect(readDashboard()[0].type).toBe('meteogram')
+
+    /* Fill to cap and verify extra append is rejected cleanly. */
+    writeDashboard(
+      Array.from({ length: MAX_WIDGETS }, (_, i) => ({ id: `w${i}`, type: 'solar' })),
+    )
+    const full = appendWidgetToDashboard({ type: 'barometer', city: 'Bilbao' })
+    expect(full).toEqual({ added: false, count: MAX_WIDGETS })
   })
 })
 
@@ -107,7 +121,7 @@ describe('dashboard storage is defensive', () => {
     expect(readDashboard()).toEqual([{ id: 'b', type: 'diurnal', days: 90 }])
   })
 
-  it('drops unknown keys and an option that is not one of the offered ones', () => {
+  it('drops unknown keys, invalid span/options, and sanitises cities arrays', () => {
     localStorage.setItem(
       DASHBOARD_KEY,
       blob([
@@ -115,17 +129,19 @@ describe('dashboard storage is defensive', () => {
           id: 'a',
           type: 'wind-rose',
           city: '  Vigo  ',
+          cities: [' Madrid ', '', 'Madrid', 'Bilbao', 42],
           days: 45,
           hours: 12,
+          span: 3,
           bogus: 'x',
           onClick: 'alert(1)',
         },
       ]),
     )
 
-    /* `bogus`/`onClick` never reach the rendered object, an invalid `days` falls
-       back to the widget default and a valid city is trimmed. */
-    expect(readDashboard()).toEqual([{ id: 'a', type: 'wind-rose', city: 'Vigo' }])
+    expect(readDashboard()).toEqual([
+      { id: 'a', type: 'wind-rose', city: 'Vigo', cities: ['Madrid', 'Bilbao'] },
+    ])
   })
 
   it('rejects a city that is not a non-empty string', () => {
@@ -164,8 +180,6 @@ describe('dashboard storage ids', () => {
     expect(first).toHaveLength(1)
     expect(first[0].id).not.toBe('')
 
-    /* The page writes the hydrated layout straight back, which is what makes the
-       generated id survive a reload (and the up/down focus stay put). */
     writeDashboard(first)
     expect(readDashboard()).toEqual(first)
   })
@@ -203,7 +217,6 @@ describe('dashboard storage cap', () => {
     const layout = readDashboard()
 
     expect(layout).toHaveLength(MAX_WIDGETS)
-    /* The cap truncates the tail; it never reshuffles what the user had. */
     expect(layout.map((widget) => widget.id)).toEqual(
       stored.slice(0, MAX_WIDGETS).map((widget) => widget.id),
     )
@@ -222,7 +235,6 @@ describe('dashboard storage cap', () => {
 
     const layout = readDashboard()
 
-    /* The dropped types must not eat a slot the user could fill. */
     expect(layout).toHaveLength(MAX_WIDGETS)
     expect(layout.at(-1)).toEqual({ id: 'last', type: 'series' })
   })
@@ -248,7 +260,7 @@ describe('dashboard storage never throws', () => {
 })
 
 describe('dashboard offers', () => {
-  it('accepts every documented window and no other number', () => {
+  it('accepts every documented window and rejects invalid numbers', () => {
     for (const days of DAY_OPTIONS) {
       expect(parseDashboard(blob([{ id: 'a', type: 'diurnal', days }]))).toEqual([
         { id: 'a', type: 'diurnal', days },
@@ -259,7 +271,7 @@ describe('dashboard offers', () => {
         { id: 'a', type: 'series', hours },
       ])
     }
-    expect(parseDashboard(blob([{ id: 'a', type: 'diurnal', days: 7 }]))).toEqual([
+    expect(parseDashboard(blob([{ id: 'a', type: 'diurnal', days: 45 }]))).toEqual([
       { id: 'a', type: 'diurnal' },
     ])
     expect(parseDashboard(blob([{ id: 'a', type: 'series', hours: 999 }]))).toEqual([

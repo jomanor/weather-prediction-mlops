@@ -22,7 +22,12 @@ const mocks = vi.hoisted(() => ({
   series: { data: undefined, isLoading: true, isError: false, error: null } as MockSeries,
   /* Every `useStationSeries(city, hours)` call, so the window switch is provable. */
   seriesArgs: [] as Array<{ city: string; hours: number }>,
-  chart: { points: [] as WeatherPoint[] },
+  chart: {
+    points: [] as WeatherPoint[],
+    predictions: [] as Prediction[],
+    compareCity: '' as string,
+    comparePoints: [] as WeatherPoint[],
+  },
   predictions: { data: [] as Prediction[], isLoading: true },
 }))
 
@@ -46,12 +51,26 @@ vi.mock('@/features/station/queries', () => ({
 }))
 
 /* The chart's own rendering is covered by HistoryChart.test.tsx; here the
-   contract that matters is *what the page hands it* — one series, ascending. */
+   contract that matters is *what the page hands it* — ascending points,
+   latest prediction run (including rain predictions) and peer comparison. */
 vi.mock('@/components/charts/HistoryChart', () => ({
-  HistoryChart: ({ points }: { points: WeatherPoint[] }) => {
+  HistoryChart: ({
+    points,
+    predictions = [],
+    compareCity = '',
+    comparePoints = [],
+  }: {
+    points: WeatherPoint[]
+    predictions?: Prediction[]
+    compareCity?: string
+    comparePoints?: WeatherPoint[]
+  }) => {
     mocks.chart.points = points
+    mocks.chart.predictions = predictions
+    mocks.chart.compareCity = compareCity
+    mocks.chart.comparePoints = comparePoints
     return (
-      <div data-testid="history-chart">
+      <div data-testid="history-chart" data-compare-city={compareCity}>
         {points.map((point) => point.observed_at).join('|')}
       </div>
     )
@@ -100,13 +119,13 @@ const OLDEST = '2026-09-25T08:00:00Z'
 const MIDDLE = '2026-09-25T09:00:00Z'
 const NEWEST = '2026-09-25T10:00:00Z'
 
-function seriesResponse(points: WeatherPoint[]): SeriesResponse {
+function seriesResponse(points: WeatherPoint[], city = 'Madrid'): SeriesResponse {
   return {
     hours: 48,
     count: 1,
     cities: [
       {
-        city: 'Madrid',
+        city,
         count: points.length,
         latest_timestamp: points.at(-1)?.observed_at ?? null,
         points,
@@ -120,7 +139,12 @@ function loadStationData() {
     data: seriesResponse([
       point(OLDEST, { temperature: 18 }),
       point(MIDDLE, { temperature: 20 }),
-      point(NEWEST, { temperature: 22, apparent_temperature: 21.5, cloud_cover: 20 }),
+      point(NEWEST, {
+        temperature: 22,
+        apparent_temperature: 21.5,
+        precipitation: 1.6,
+        cloud_cover: 20,
+      }),
     ]),
     isLoading: false,
     isError: false,
@@ -135,12 +159,30 @@ function loadStationData() {
         horizon_hours: 1,
         predicted_temperature: 22.4,
         observed_temperature: 22,
-        predicted_rain: 0.1,
+        predicted_rain: 0.12,
         temp_lower: 21.2,
         temp_upper: 23.6,
         interval_level: 0.8,
         temp_model_name: 'temp_1h_gbt',
         temp_model_version: '20260925093000',
+        rain_model_name: 'rain_prediction_1h_HistGradientBoostingClassifier',
+        rain_model_version: '20260925093100',
+      }),
+      predictionSchema.parse({
+        city: 'Madrid',
+        source_timestamp: '2026-09-25T09:00:00Z',
+        prediction_timestamp: '2026-09-25T10:00:00Z',
+        horizon_hours: 6,
+        predicted_temperature: 24.8,
+        observed_temperature: 22,
+        predicted_rain: 0.76,
+        temp_lower: 23.0,
+        temp_upper: 26.6,
+        interval_level: 0.8,
+        temp_model_name: 'temp_6h_gbt',
+        temp_model_version: '20260925093000',
+        rain_model_name: 'rain_prediction_6h_LogisticRegression',
+        rain_model_version: '20260925093200',
       }),
     ],
     isLoading: false,
@@ -151,6 +193,9 @@ beforeEach(() => {
   mocks.series = { data: undefined, isLoading: true, isError: false, error: null }
   mocks.seriesArgs.length = 0
   mocks.chart.points = []
+  mocks.chart.predictions = []
+  mocks.chart.compareCity = ''
+  mocks.chart.comparePoints = []
   mocks.predictions = { data: [], isLoading: true }
 })
 
@@ -174,19 +219,32 @@ describe('StationPage city validation', () => {
   })
 })
 
-describe('StationPage content', () => {
-  it('keeps the observed chart and the single prediction card with age and interval', () => {
+describe('StationPage unified experience', () => {
+  it('deletes the Temp | Lluvia | Viento toggle completely and shows the unified chart + co-equal predictions', () => {
     loadStationData()
     renderPage('?city=Madrid')
 
     expect(screen.getByRole('heading', { level: 1, name: 'Madrid' })).toBeInTheDocument()
-    expect(screen.getByText('Evolución observada')).toBeInTheDocument()
+    expect(screen.getByText('Evolución y predicción')).toBeInTheDocument()
     expect(screen.getByText('Predicción')).toBeInTheDocument()
     expect(screen.getByText('Intervalo')).toBeInTheDocument()
     expect(screen.getByText('Nivel')).toBeInTheDocument()
 
-    /* The +h selector lives with the numbers it changes, not in the page
-       header; the card repeats neither the chip's horizon nor the range. */
+    /* The Temp | Lluvia | Viento segmented control must never return. */
+    expect(screen.queryByRole('radiogroup', { name: 'Variable' })).toBeNull()
+    expect(screen.queryByRole('radio', { name: 'Temp' })).toBeNull()
+    expect(screen.queryByRole('radio', { name: 'Lluvia' })).toBeNull()
+    expect(screen.queryByRole('radio', { name: 'Viento' })).toBeNull()
+
+    /* Co-equal rain prediction block sits prominently alongside temperature. */
+    expect(screen.getByTestId('prediction-temp-block')).toBeInTheDocument()
+    expect(screen.getByTestId('prediction-rain-block')).toBeInTheDocument()
+    expect(screen.getByTestId('predicted-temp-value')).toHaveTextContent('22,4°')
+    expect(screen.getByTestId('predicted-rain-value')).toHaveTextContent('12%')
+    expect(screen.getByTestId('rain-regime-badge')).toHaveTextContent('Seco')
+    expect(screen.getByTestId('observed-rain-context')).toHaveTextContent('1,6 mm')
+
+    /* The +h selector lives with the numbers it changes, not in the page header. */
     const card = screen.getByRole('heading', { level: 2, name: 'Predicción' }).closest('section')
     expect(card).not.toBeNull()
     expect(within(card as HTMLElement).getByRole('radio', { name: '+1 h' })).toHaveAttribute(
@@ -196,6 +254,22 @@ describe('StationPage content', () => {
     expect(screen.queryByText('Últimas 48 horas · modelo a +1 h')).not.toBeInTheDocument()
   })
 
+  it('switches both temperature and rain predictions simultaneously when changing horizon', async () => {
+    loadStationData()
+    renderPage('?city=Madrid')
+
+    expect(screen.getByTestId('predicted-temp-value')).toHaveTextContent('22,4°')
+    expect(screen.getByTestId('predicted-rain-value')).toHaveTextContent('12%')
+    expect(screen.getByTestId('rain-regime-badge')).toHaveTextContent('Seco')
+
+    await userEvent.click(screen.getByRole('radio', { name: '+6 h' }))
+
+    expect(screen.getByTestId('predicted-temp-value')).toHaveTextContent('24,8°')
+    expect(screen.getByTestId('predicted-rain-value')).toHaveTextContent('76%')
+    expect(screen.getByTestId('rain-regime-badge')).toHaveTextContent('Alta')
+    expect(screen.getByText('LogisticRegression')).toBeInTheDocument()
+  })
+
   it('drops the derived-quantities panel', () => {
     loadStationData()
     renderPage('?city=Madrid')
@@ -203,13 +277,52 @@ describe('StationPage content', () => {
     expect(screen.queryByText('Punto de rocío')).not.toBeInTheDocument()
   })
 
-  it('keeps model lineage out of the station surface', () => {
+  it('keeps raw model lineage collapsed by default and reveals both temp and rain lineage on demand', async () => {
     loadStationData()
     renderPage('?city=Madrid')
     expect(screen.queryByText(/temp_1h_gbt/)).not.toBeInTheDocument()
     expect(screen.queryByText(/20260925093000/)).not.toBeInTheDocument()
     expect(screen.queryByText('Últimas ejecuciones')).not.toBeInTheDocument()
-    expect(screen.queryByText('Versión')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: /Linaje del modelo/ }))
+    expect(screen.getByText('temp_1h_gbt')).toBeInTheDocument()
+    expect(screen.getByText('20260925093000')).toBeInTheDocument()
+    expect(screen.getByText('rain_prediction_1h_HistGradientBoostingClassifier')).toBeInTheDocument()
+    expect(screen.getByText('20260925093100')).toBeInTheDocument()
+  })
+
+  it('constrains the station select on narrow phones and supports prev/next station stepping', async () => {
+    loadStationData()
+    renderPage('?city=Madrid')
+    const select = screen.getByLabelText('Estación')
+    expect(select.className).toContain('min-w-0')
+    expect(select.className).toContain('max-w-full')
+
+    /* On narrow phones (<sm), the stepper wrapper spans row 1 full-width so the city name never squishes behind range pills. */
+    const picker = select.closest('[data-station-picker]') as HTMLElement
+    expect(picker).not.toBeNull()
+    expect(picker.className).toContain('basis-full')
+    expect(picker.className).toContain('sm:basis-auto')
+    expect(picker.className).not.toMatch(/(?:^|\s)flex-1(?:\s|$)/)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Siguiente estación' }))
+    expect(screen.getByLabelText('Estación')).toHaveValue('Sevilla')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Estación anterior' }))
+    expect(screen.getByLabelText('Estación')).toHaveValue('Madrid')
+  })
+
+  it('opens opt-in station-to-station comparison and forwards compareCity to HistoryChart without adding mount requests', async () => {
+    loadStationData()
+    renderPage('?city=Madrid')
+    expect(new Set(mocks.seriesArgs.map((entry) => entry.city))).toEqual(new Set(['Madrid']))
+    expect(mocks.chart.compareCity).toBe('')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Comparar' }))
+    expect(screen.getByText('Comparar Madrid frente a otra estación')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Sevilla' }))
+    expect(mocks.seriesArgs.at(-1)).toEqual({ city: 'Sevilla', hours: 48 })
+    expect(mocks.chart.compareCity).toBe('Sevilla')
   })
 })
 
@@ -231,7 +344,7 @@ describe('StationPage derives hero and chart from one series', () => {
     expect(screen.queryByText(formatDateTime(OLDEST))).not.toBeInTheDocument()
   })
 
-  it('hands the chart the series oldest -> newest', () => {
+  it('hands the chart the series oldest -> newest plus the latest prediction run', () => {
     loadStationData()
     renderPage('?city=Madrid')
 
@@ -243,6 +356,7 @@ describe('StationPage derives hero and chart from one series', () => {
       MIDDLE,
       NEWEST,
     ])
+    expect(mocks.chart.predictions.map((entry) => entry.predicted_rain)).toEqual([0.12, 0.76])
   })
 
   it('asks for the series with the selected window and refetches when it changes', async () => {

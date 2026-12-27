@@ -1,51 +1,110 @@
-import { PageHeader } from '@/components/ui/PageHeader'
-import { Segmented } from '@/components/ui/Segmented'
-import { BenchmarkPanel } from '@/features/system/components/BenchmarkPanel'
-import { ModelsPanel } from '@/features/system/components/ModelsPanel'
-import { DataQualityMeter } from '@/features/system/components/DataQualityMeter'
-import { WhatIfPanel } from '@/features/system/components/WhatIfPanel'
-import { urlOption, useUrlState, type UrlCodec } from '@/hooks/useUrlState'
+import { lazy, Suspense, useCallback } from 'react'
+import { useSearchParams } from 'react-router-dom'
 
-export const SYSTEM_TABS = ['calidad', 'modelos', 'benchmark', 'simulador'] as const
+import { ChartSkeleton, Skeleton, TableSkeleton } from '@/components/ui/Feedback'
+import { PageHeader } from '@/components/ui/PageHeader'
+import { Panel } from '@/components/ui/Panel'
+import { Segmented } from '@/components/ui/Segmented'
+import { ModelsPanel } from '@/features/system/components/ModelsPanel'
+import { useUrlState, type UrlCodec } from '@/hooks/useUrlState'
+
+/* Heavy observability and benchmark tabs stay out of the default Modelos chunk. */
+const ObservabilityPanel = lazy(() =>
+  import('@/features/system/components/ObservabilityPanel').then((module) => ({
+    default: module.ObservabilityPanel,
+  })),
+)
+const BenchmarkPanel = lazy(() =>
+  import('@/features/system/components/BenchmarkPanel').then((module) => ({
+    default: module.BenchmarkPanel,
+  })),
+)
+
+export const SYSTEM_TABS = ['modelos', 'observabilidad', 'benchmark'] as const
 export type SystemTab = (typeof SYSTEM_TABS)[number]
 
 const TABS: ReadonlyArray<{ value: SystemTab; label: string }> = [
-  { value: 'calidad', label: 'Calidad' },
   { value: 'modelos', label: 'Modelos' },
+  { value: 'observabilidad', label: 'Observabilidad' },
   { value: 'benchmark', label: 'Benchmark' },
-  { value: 'simulador', label: 'Qué pasaría' },
 ]
 
-/* Stable module-scope schema: `tab` is the only Sistema state. */
-const TAB_SCHEMA: { tab: UrlCodec<SystemTab> } = { tab: urlOption(SYSTEM_TABS, 'calidad') }
+const LEGACY_TAB_ALIASES: Record<string, SystemTab> = {
+  calidad: 'observabilidad',
+  simulador: 'modelos',
+}
 
-const DESCRIPTION: Record<SystemTab, string> = {
-  calidad: 'Cobertura y antigüedad de los datos que alimentan al modelo.',
-  modelos: 'Artefactos entrenados: skill frente al baseline, cobertura y deriva.',
-  benchmark: 'El modelo frente a la observación y frente a AEMET sobre la misma ventana.',
-  simulador: 'Comparación de los modelos registrados para un objetivo y horizonte, sin entrenar nada.',
+/** Custom URL codec preserving legacy bookmarks (`?tab=calidad`, `?tab=simulador`). */
+const systemTabCodec: UrlCodec<SystemTab> = {
+  fallback: 'modelos',
+  parse(raw) {
+    if (!raw) return 'modelos'
+    if (raw in LEGACY_TAB_ALIASES) return LEGACY_TAB_ALIASES[raw]
+    return SYSTEM_TABS.find((value) => value === raw) ?? 'modelos'
+  },
+  format(value) {
+    return value
+  },
+}
+
+const TAB_SCHEMA: { tab: UrlCodec<SystemTab> } = { tab: systemTabCodec }
+
+function SystemTabSkeleton({ kind }: { kind: 'observabilidad' | 'benchmark' }) {
+  return (
+    <div
+      role="status"
+      aria-label="Cargando sección de Sistema"
+      className="space-y-4 px-4 sm:px-6"
+    >
+      <div className="flex flex-wrap gap-3">
+        <Skeleton className="h-8 w-36" />
+        <Skeleton className="h-8 w-52" />
+        <Skeleton className="h-8 w-36" />
+      </div>
+      {kind === 'benchmark' ? (
+        <div className="grid gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+          <Panel flush>
+            <ChartSkeleton height={260} />
+          </Panel>
+          <Panel flush>
+            <TableSkeleton rows={4} />
+          </Panel>
+        </div>
+      ) : (
+        <Panel flush>
+          <TableSkeleton rows={6} />
+        </Panel>
+      )}
+    </div>
+  )
 }
 
 /**
- * Sistema: the MLOps trust surface. Four tabs on one URL (`?tab=`): Calidad
- * (data quality), Modelos (registry), Benchmark (model vs AEMET) and
- * Simulador (read-only what-if over the same registry). The old `/benchmark`
- * and `/models` paths redirect here.
- *
- * The old Analítica tab (audit 16) is gone: the diurnal heatmap and the wind
- * rose are the only views it carried that anyone opened, and they now live
- * behind the station page header (`ClimateViewsDialog`), so the legacy
- * `/analytics` path redirects to `/estaciones`. A stale `?tab=analitica` link is
- * not a dead end either: `urlOption` resolves it to Calidad, like any other
- * unknown tab.
+ * Sistema: the 3-tab MLOps Workbench (`?tab=modelos|observabilidad|benchmark`).
+ * Gracefully aliases legacy `?tab=calidad -> observabilidad` and
+ * `?tab=simulador -> modelos`.
  */
 export function SystemPage() {
   const [state, setState] = useUrlState(TAB_SCHEMA)
+  const [searchParams, setSearchParams] = useSearchParams()
   const tab = state.tab
+  const autoCompare = searchParams.get('compare') === 'auto'
+
+  const handleOpenArena = useCallback(() => {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        next.delete('tab')
+        next.set('compare', 'auto')
+        return next
+      },
+      { replace: false },
+    )
+  }, [setSearchParams])
 
   return (
-    <div className="space-y-4 pb-8">
-      <PageHeader title="Sistema" description={DESCRIPTION[tab]} />
+    <div className="space-y-3.5 pb-8">
+      <PageHeader compact title="Sistema" />
 
       <div className="px-4 sm:px-6">
         <Segmented
@@ -53,22 +112,20 @@ export function SystemPage() {
           onChange={(value) => setState({ tab: value }, { replace: false })}
           options={TABS}
           label="Sección de Sistema"
-          /* Wraps instead of overflowing if a translation or a larger font
-             makes the labels wider than a 320 px phone. */
-          className="grid w-full grid-cols-2 sm:inline-flex sm:w-auto"
+          className="grid w-full grid-cols-3 sm:inline-flex sm:w-auto"
         />
       </div>
 
-      {tab === 'calidad' ? (
-        <div className="px-4 sm:px-6">
-          <DataQualityMeter />
-        </div>
-      ) : tab === 'modelos' ? (
-        <ModelsPanel />
-      ) : tab === 'benchmark' ? (
-        <BenchmarkPanel />
+      {tab === 'modelos' ? (
+        <ModelsPanel autoCompare={autoCompare} />
+      ) : tab === 'observabilidad' ? (
+        <Suspense fallback={<SystemTabSkeleton kind="observabilidad" />}>
+          <ObservabilityPanel onOpenArena={handleOpenArena} />
+        </Suspense>
       ) : (
-        <WhatIfPanel />
+        <Suspense fallback={<SystemTabSkeleton kind="benchmark" />}>
+          <BenchmarkPanel />
+        </Suspense>
       )}
     </div>
   )

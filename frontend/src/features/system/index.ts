@@ -4,11 +4,12 @@ import { lazy } from 'react'
 import type { FeatureManifest } from '@/app/nav'
 
 /**
- * Sistema: the MLOps trust surface. Data quality, model registry and the
- * benchmark against AEMET used to be three top-level pages; they are tabs of
- * one URL (`?tab=`) and the two old paths redirect here. The fourth tab is the
- * read-only what-if explorer. Climate analytics is no longer a tab: it lives in
- * `ClimateViewsDialog` on the station page, so `/analytics` redirects there.
+ * Sistema: the 3-tab MLOps workbench (`?tab=modelos|observabilidad|benchmark`).
+ * Modelos hosts the champion matrix, Champion-vs-Challenger Diff Arena, horizon
+ * decay curve and draggable model registry; Observabilidad hosts the 7-node
+ * pipeline DAG, calibration/conformal diagnostics, drift, diurnal errors, API
+ * performance and station data quality; Benchmark compares both temperature
+ * (vs AEMET) and probabilistic rain forecasts.
  */
 const load = () =>
   import('@/features/system/SystemPage').then((module) => ({ default: module.SystemPage }))

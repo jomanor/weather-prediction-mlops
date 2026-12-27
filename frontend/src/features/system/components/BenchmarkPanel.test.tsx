@@ -9,12 +9,6 @@ import { PreferencesProvider } from '@/app/preferences'
 import { BenchmarkPanel } from '@/features/system/components/BenchmarkPanel'
 import { StationSelectionProvider } from '@/hooks/useStationSelection'
 
-/**
- * Benchmark is a Sistema tab, so it follows the same coverage rule as Calidad:
- * AEMET only covers Spain, and the US station must not be offered or selected
- * here even through a `?city=Pasadena` deep link. The station itself stays on
- * Resumen and Estación.
- */
 const REGISTRY: City[] = [
   { name: 'Madrid', country: 'ES', latitude: 40.42, longitude: -3.7 },
   { name: 'Sevilla', country: 'ES', latitude: 37.39, longitude: -5.98 },
@@ -24,6 +18,7 @@ const REGISTRY: City[] = [
 const SUMMARY = {
   generated_at: '2026-09-25T12:00:00Z',
   aemet_configured: true,
+  horizon_hours: 1,
   cities: [
     { city: 'Madrid', n: 24, model: { mae: 1.1, n: 24 }, aemet: { mae: 1.4, n: 24 } },
     { city: 'Pasadena', n: 24, model: { mae: 2.0, n: 24 }, aemet: { mae: null, n: 0 } },
@@ -33,16 +28,48 @@ const SUMMARY = {
 const BENCHMARK = {
   city: 'Madrid',
   hours: 24,
+  horizon_hours: 1,
   generated_at: '2026-09-25T12:00:00Z',
   aemet: { available: true, error: null, issued_at: null },
   series: [],
-  metrics: { model: { mae: 1.1, n: 24 }, aemet: { mae: 1.4, n: 24 } },
+  metrics: {
+    model: { mae: 1.1, rmse: 1.3, bias: -0.1, n: 24 },
+    aemet: { mae: 1.4, rmse: 1.7, bias: 0.2, n: 24 },
+  },
+}
+
+const CHAMPIONS = {
+  count: 2,
+  models: [
+    {
+      name: 'temp_prediction_1h_ElasticNet',
+      version: 'v1',
+      target: 'temperature',
+      horizon_hours: 1,
+      stage: 'production',
+      metrics: { skill_score: 0.45 },
+      diagnostics: { by_city: [], by_hour_of_day: [], by_rain_bucket: [], drift_psi: {} },
+    },
+    {
+      name: 'temp_prediction_6h_RandomForestRegressor',
+      version: 'v2',
+      target: 'temperature',
+      horizon_hours: 6,
+      stage: 'production',
+      metrics: { skill_score: 0.38 },
+      diagnostics: { by_city: [], by_hour_of_day: [], by_rain_bucket: [], drift_psi: {} },
+    },
+  ],
 }
 
 const mocks = vi.hoisted(() => ({
-  requested: [] as string[],
-  /* A test that needs more than one AEMET-covered station sets this. */
+  requested: [] as Array<{ city: string; hours: number; horizon: number }>,
+  summaryHorizons: [] as number[],
   summary: null as typeof SUMMARY | null,
+  benchmarkError: false,
+  summaryError: false,
+  refetchBenchmark: vi.fn(),
+  refetchSummary: vi.fn(),
 }))
 
 vi.mock('@/api/queries', async (importOriginal) => {
@@ -50,23 +77,56 @@ vi.mock('@/api/queries', async (importOriginal) => {
   return {
     ...actual,
     useCities: () => ({ data: REGISTRY, isError: false, error: null }),
-    useBenchmarkSummary: () => ({
-      data: mocks.summary ?? SUMMARY,
-      isLoading: false,
-      isError: false,
-      error: null,
-    }),
   }
 })
 
-vi.mock('@/features/system/queries', () => ({
-  useBenchmark: (city: string) => {
-    mocks.requested.push(city)
-    return { data: BENCHMARK, isLoading: false, isError: false, error: null }
-  },
-}))
+vi.mock('@/features/system/queries', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/features/system/queries')>()
+  return {
+    ...actual,
+    useModels: () => ({ data: CHAMPIONS, isLoading: false, isError: false, error: null }),
+    useModelsVerification: () => ({ data: null, isLoading: false, isError: false, error: null }),
+    useBenchmark: (city: string, hours = 24, horizon = 1) => {
+      mocks.requested.push({ city, hours, horizon })
+      if (mocks.benchmarkError) {
+        return {
+          data: undefined,
+          isLoading: false,
+          isError: true,
+          error: new Error('fallo benchmark'),
+          refetch: mocks.refetchBenchmark,
+        }
+      }
+      return {
+        data: { ...BENCHMARK, city, hours, horizon_hours: horizon },
+        isLoading: false,
+        isError: false,
+        error: null,
+        refetch: mocks.refetchBenchmark,
+      }
+    },
+    useBenchmarkSummaryByHorizon: (horizon = 1) => {
+      mocks.summaryHorizons.push(horizon)
+      if (mocks.summaryError) {
+        return {
+          data: undefined,
+          isLoading: false,
+          isError: true,
+          error: new Error('fallo resumen'),
+          refetch: mocks.refetchSummary,
+        }
+      }
+      return {
+        data: mocks.summary ?? SUMMARY,
+        isLoading: false,
+        isError: false,
+        error: null,
+        refetch: mocks.refetchSummary,
+      }
+    },
+  }
+})
 
-/* Recharts needs a sized container; the assertion is the wiring, not the SVG. */
 vi.mock('@/components/charts/BenchmarkChart', () => ({
   BenchmarkChart: () => <p>grafico benchmark</p>,
 }))
@@ -89,15 +149,19 @@ function renderPanel(entry = '/sistema?tab=benchmark') {
   )
 }
 
-const options = () =>
-  screen.getAllByRole('option').map((option) => option.textContent)
+const options = () => screen.getAllByRole('option').map((option) => option.textContent)
 
 beforeEach(() => {
   mocks.requested.length = 0
+  mocks.summaryHorizons.length = 0
   mocks.summary = null
+  mocks.benchmarkError = false
+  mocks.summaryError = false
+  mocks.refetchBenchmark.mockReset()
+  mocks.refetchSummary.mockReset()
 })
 
-describe('BenchmarkPanel city coverage', () => {
+describe('BenchmarkPanel city coverage and horizon switcher', () => {
   it('offers only AEMET-covered stations in the city selector', () => {
     renderPanel()
     expect(screen.getByLabelText('Estación')).toBeInTheDocument()
@@ -108,30 +172,62 @@ describe('BenchmarkPanel city coverage', () => {
   it('falls back to a Spanish station for a Pasadena deep link', () => {
     renderPanel('/sistema?tab=benchmark&city=Pasadena')
     expect(screen.getByLabelText('Estación')).toHaveValue('Madrid')
-    expect(mocks.requested).toContain('Madrid')
-    expect(mocks.requested).not.toContain('Pasadena')
+    expect(mocks.requested.map((r) => r.city)).toContain('Madrid')
+    expect(mocks.requested.map((r) => r.city)).not.toContain('Pasadena')
   })
 
   it('keeps a covered deep link and drops Pasadena from the national table', () => {
     renderPanel('/sistema?tab=benchmark&city=Sevilla')
     expect(screen.getByLabelText('Estación')).toHaveValue('Sevilla')
-    expect(mocks.requested).toContain('Sevilla')
-    /* The summary endpoint still lists the US station; Sistema hides it. */
-    const table = screen.getByText('GBT MAE').closest('table') as HTMLElement
+    expect(mocks.requested.map((r) => r.city)).toContain('Sevilla')
+    const table = screen.getByRole('grid', { name: 'MAE por estación' })
     expect(within(table).getByText('Madrid')).toBeInTheDocument()
     expect(within(table).queryByText('Pasadena')).not.toBeInTheDocument()
   })
-})
 
-describe('BenchmarkPanel national table semantics', () => {
-  it('publishes the selected station as a selected row of a grid', () => {
+  it('switches forecast horizon (+1 h .. +24 h) and wires it to both queries with real champion names', async () => {
+    const user = userEvent.setup()
     renderPanel()
 
-    /* `aria-selected` on a bare <tr> is dropped by screen readers: the table is
-       a single-select grid, so the state is announced. The interaction is
-       unchanged — tab to the row, Enter or Space selects. */
+    expect(screen.getByText('Campeón +1 h: ElasticNet')).toBeInTheDocument()
+    expect(screen.getByText('Modelo (ElasticNet)')).toBeInTheDocument()
+    expect(screen.queryByText(/\bGBT\b/)).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('radio', { name: '+6 h' }))
+
+    expect(mocks.requested.some((call) => call.horizon === 6)).toBe(true)
+    expect(mocks.summaryHorizons).toContain(6)
+    expect(screen.getByText('Campeón +6 h: RandomForest')).toBeInTheDocument()
+    expect(screen.getByText('Modelo (RandomForest)')).toBeInTheDocument()
+  })
+})
+
+describe('BenchmarkPanel residual copy, error recovery, and national table semantics', () => {
+  it('describes diverging Predicción − observado bars accurately without red/blue contradiction', () => {
+    renderPanel()
+    expect(
+      screen.getByText(/Predicción − observado, por hora\. Barras cálidas por encima de cero/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Rojo: el modelo se pasa/)).not.toBeInTheDocument()
+  })
+
+  it('provides working Reintentar buttons on both benchmark and national summary errors', async () => {
+    const user = userEvent.setup()
+    mocks.benchmarkError = true
+    mocks.summaryError = true
+    renderPanel()
+
+    const retryButtons = screen.getAllByRole('button', { name: 'Reintentar' })
+    expect(retryButtons).toHaveLength(2)
+    await user.click(retryButtons[0])
+    await user.click(retryButtons[1])
+    expect(mocks.refetchBenchmark).toHaveBeenCalledTimes(1)
+    expect(mocks.refetchSummary).toHaveBeenCalledTimes(1)
+  })
+
+  it('publishes the selected station as a selected row of a grid and prints 2 dp MAE', () => {
+    renderPanel()
     const grid = screen.getByRole('grid', { name: 'MAE por estación' })
-    /* The filter row sits in `thead`; body rows are the selectable ones. */
     const body = within(grid)
       .getAllByRole('row')
       .filter((row) => row.hasAttribute('aria-selected'))
@@ -140,21 +236,13 @@ describe('BenchmarkPanel national table semantics', () => {
     expect(body[0]).toHaveAttribute('aria-selected', 'true')
     expect(body[0]).toHaveTextContent('Madrid')
     expect(body[0]).toHaveAttribute('tabindex', '0')
-  })
-
-  it('prints MAE at the same 2 dp as the registry tab', () => {
-    renderPanel()
-    const grid = screen.getByRole('grid', { name: 'MAE por estación' })
-
-    /* PRECISION.error: the row, the verdict and ModelsPanel agree on digits. */
     expect(within(grid).getByText('1,10')).toBeInTheDocument()
     expect(within(grid).getByText('1,40')).toBeInTheDocument()
+    expect(within(grid).getByText('−0,30')).toBeInTheDocument()
     expect(screen.queryByText('1,100')).not.toBeInTheDocument()
   })
 })
 
-/* A second AEMET-covered station, so "the selected row" is a choice and not the
- * only row in the table. */
 const TWO_CITIES = {
   ...SUMMARY,
   cities: [
@@ -165,56 +253,46 @@ const TWO_CITIES = {
 
 function gridRows(): HTMLElement[] {
   const grid = screen.getByRole('grid', { name: 'MAE por estación' })
-  /* `thead` also holds the filter row; the selectable rows are the body ones. */
   return within(grid)
     .getAllByRole('row')
     .filter((row) => row.hasAttribute('aria-selected'))
 }
 
-describe('BenchmarkPanel national table selection', () => {
-  it('marks the chosen station and leaves the other rows unselected', () => {
+describe('BenchmarkPanel national table selection and verdict', () => {
+  it('marks the chosen station and selects via Enter or Space', async () => {
     mocks.summary = TWO_CITIES
     renderPanel()
 
-    /* Madrid is the resolved city, so exactly one row is selected. Hardcoding
-       `aria-selected` to true would make the grid claim two selections. */
     expect(gridRows().map((row) => row.getAttribute('aria-selected'))).toEqual(['true', 'false'])
-    expect(gridRows()[0]).toHaveTextContent('Madrid')
-    expect(gridRows()[1]).toHaveTextContent('Sevilla')
-  })
 
-  it('selects the row it was tabbed to on Enter', async () => {
-    mocks.summary = TWO_CITIES
-    renderPanel()
     const sevilla = gridRows()[1]
-
     sevilla.focus()
-    expect(sevilla).toHaveFocus()
     await userEvent.keyboard('{Enter}')
-
     expect(screen.getByLabelText('Estación')).toHaveValue('Sevilla')
-    expect(mocks.requested).toContain('Sevilla')
     expect(gridRows()[1]).toHaveAttribute('aria-selected', 'true')
-    expect(gridRows()[0]).toHaveAttribute('aria-selected', 'false')
-  })
 
-  it('selects on Space as well, without scrolling or navigating away', async () => {
-    mocks.summary = TWO_CITIES
-    renderPanel()
-
-    gridRows()[1].focus()
+    gridRows()[0].focus()
     await userEvent.keyboard(' ')
-
-    expect(screen.getByLabelText('Estación')).toHaveValue('Sevilla')
+    expect(screen.getByLabelText('Estación')).toHaveValue('Madrid')
   })
 
-  it('prints the verdict difference at the same 2 dp as the table', () => {
+  it('prints the verdict difference with the active champion algorithm at 2 dp', () => {
+    renderPanel()
+    expect(
+      screen.getByText('El modelo ElasticNet reduce el MAE en 0,30 °C frente a AEMET.'),
+    ).toBeInTheDocument()
+  })
+
+  it('switches cleanly between Temperatura (vs AEMET), Lluvia (probabilidad) and Ambos modes', async () => {
+    const user = userEvent.setup()
     renderPanel()
 
-    /* Model 1,10 vs AEMET 1,40: the gap is 0,3 and it is printed as 0,30, the
-       same PRECISION.error the two MAE columns use. */
-    expect(
-      screen.getByText('El modelo GBT reduce el MAE en 0,30 °C frente a AEMET.'),
-    ).toBeInTheDocument()
+    await user.click(screen.getByRole('radio', { name: 'Lluvia (probabilidad)' }))
+    expect(screen.getByText('Benchmark de lluvia (probabilidad)')).toBeInTheDocument()
+    expect(screen.queryByRole('grid', { name: 'MAE por estación' })).toBeNull()
+
+    await user.click(screen.getByRole('radio', { name: 'Ambos' }))
+    expect(screen.getByText('Benchmark de lluvia (probabilidad)')).toBeInTheDocument()
+    expect(screen.getByRole('grid', { name: 'MAE por estación' })).toBeInTheDocument()
   })
 })

@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useWeatherQuality } from '@/api/queries'
@@ -87,28 +88,37 @@ const DATA = {
 describe('DataQualityMeter', () => {
   beforeEach(() => {
     mocked.mockReset()
+    localStorage.clear()
   })
 
-  it('pairs every status colour with a text label and an icon', () => {
+  it('uses plain Spanish labels ("Datos completos", "Último dato") with zero banned jargon', () => {
     mockQuery({ data: DATA })
     const { container } = render(<DataQualityMeter />)
 
     expect(screen.getByText('Calidad de datos')).toBeInTheDocument()
+    expect(screen.getByText('Datos completos (red)')).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: /^Datos completos/ })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: /^Último dato/ })).toBeInTheDocument()
+    expect(screen.queryByText(/frescura/i)).toBeNull()
+    expect(screen.queryByText(/completitud/i)).toBeNull()
+    expect(screen.queryByText(/completeness/i)).toBeNull()
     expect(screen.getByText('Madrid')).toBeInTheDocument()
     expect(screen.getByText('Correcto')).toBeInTheDocument()
     expect(screen.getByText('Aviso')).toBeInTheDocument()
-    // "Crítico" is the worst-status header badge and the Sevilla row.
     expect(screen.getAllByText('Crítico').length).toBeGreaterThanOrEqual(2)
-    // Status is never encoded by colour alone: labels exist as text.
     expect(container.querySelectorAll('svg.lucide').length).toBeGreaterThanOrEqual(3)
+    expect(screen.getByText('datos faltantes o sin actualización')).toBeInTheDocument()
   })
 
   it('sorts the worst stations first and shows the national coverage', () => {
     mockQuery({ data: DATA })
     render(<DataQualityMeter />)
-    const cities = screen.getAllByText(/Madrid|Vigo|Sevilla/).map((node) => node.textContent)
-    expect(cities[0]).toBe('Sevilla')
-    // 345 observed / 504 expected -> 68.5 %
+    const table = screen.getByRole('table')
+    const cities = within(table)
+      .getAllByText(/Madrid|Vigo|Sevilla/)
+      .map((node) => node.textContent)
+    expect(cities).toEqual(['Sevilla', 'Vigo', 'Madrid'])
+    // 345 observed / 504 expected -> 68.5%
     expect(screen.getByText('68,5%')).toBeInTheDocument()
   })
 
@@ -116,17 +126,16 @@ describe('DataQualityMeter', () => {
     mockQuery({ data: DATA })
     render(<DataQualityMeter />)
 
-    /* Outside AEMET coverage: no row, and it cannot become the worst status. */
     expect(screen.queryByText('Pasadena')).not.toBeInTheDocument()
-    /* Aggregates are computed over the three Spanish rows only. */
     expect(screen.getByText('68,5%')).toBeInTheDocument()
     const readout = (label: string) => screen.getByText(label).parentElement?.textContent ?? ''
     expect(readout('Estaciones')).toContain('3')
     expect(readout('Con aviso')).toContain('2')
-    expect(screen.getByText('Solo estaciones con cobertura AEMET.')).toBeInTheDocument()
+    expect(screen.getByText(/estaciones con cobertura AEMET/)).toBeInTheDocument()
   })
 
-  it('drops the per-station table when every station is in range', () => {
+  it('keeps the station matrix inspectable when flagged === 0 and supports Todas | Con aviso toggle', async () => {
+    const user = userEvent.setup()
     const healthy = {
       ...DATA,
       cities: DATA.cities
@@ -136,15 +145,31 @@ describe('DataQualityMeter', () => {
     mockQuery({ data: healthy })
     render(<DataQualityMeter />)
 
-    /* A row per station saying "Correcto" said nothing the summary did not. */
-    expect(screen.queryByRole('table')).toBeNull()
-    expect(screen.queryByRole('columnheader', { name: 'Estación' })).toBeNull()
+    /* Default view shows all stations even when every station is healthy. */
+    const table = screen.getByRole('table')
+    expect(within(table).getByText('Madrid')).toBeInTheDocument()
+    expect(within(table).getByText('99,0%')).toBeInTheDocument()
 
-    /* The accessible status text stays: the counts, the hint and the worst badge. */
-    expect(screen.getByText('Con aviso')).toBeInTheDocument()
-    expect(screen.getByText('todo en rango')).toBeInTheDocument()
-    expect(screen.getByText('Correcto')).toBeInTheDocument()
-    expect(screen.getByText('Solo estaciones con cobertura AEMET.')).toBeInTheDocument()
+    /* Switching to Con aviso shows an explicit all-clear message. */
+    await user.click(screen.getByRole('radio', { name: 'Con aviso (0)' }))
+    expect(screen.queryByRole('table')).toBeNull()
+    expect(screen.getByText(/Ninguna estación tiene aviso activo/)).toBeInTheDocument()
+
+    /* Switching back to Todas restores the full matrix. */
+    await user.click(screen.getByRole('radio', { name: 'Todas (1)' }))
+    expect(screen.getByRole('table')).toBeInTheDocument()
+  })
+
+  it('filters to only flagged stations when Con aviso is selected', async () => {
+    const user = userEvent.setup()
+    mockQuery({ data: DATA })
+    render(<DataQualityMeter />)
+
+    await user.click(screen.getByRole('radio', { name: 'Con aviso (2)' }))
+    const table = screen.getByRole('table')
+    expect(within(table).getByText('Sevilla')).toBeInTheDocument()
+    expect(within(table).getByText('Vigo')).toBeInTheDocument()
+    expect(within(table).queryByText('Madrid')).not.toBeInTheDocument()
   })
 
   it('renders a retry action on error', () => {

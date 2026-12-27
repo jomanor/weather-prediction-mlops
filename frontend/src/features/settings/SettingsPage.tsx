@@ -1,8 +1,8 @@
-import { ArrowDown, ArrowUp, Check, Plus, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 
-import { usePreferences } from '@/app/preferences'
+import { usePreferences, type NavLayout } from '@/app/preferences'
 import {
   LAYER_CATALOG,
   defaultLayerPrefs,
@@ -17,14 +17,15 @@ import { Segmented } from '@/components/ui/Segmented'
 import { TableColumnsMenu } from '@/components/ui/TableControls'
 import {
   MAX_WIDGETS,
+  WIDGET_LABELS,
   WIDGET_TYPES,
   createWidgetId,
   readDashboard,
   writeDashboard,
   type DashboardWidget,
-  type WidgetType,
 } from '@/lib/dashboard-layout'
 import { useTableColumns } from '@/hooks/useTableColumns'
+import { dispatchSpatialReset } from '@/lib/spatial'
 import {
   ACCENTS,
   CHART_HORIZONS,
@@ -48,8 +49,8 @@ import {
 import { SETTINGS_TABLES, tableStorageKeys, type SettingsTable } from './table-catalog'
 
 const ACCENT_COLOURS: Record<AccentId, { light: string; dark: string }> = {
-  cielo: { light: '#0b76b8', dark: '#48b7f3' },
-  oceano: { light: '#087f8c', dark: '#55d6e6' },
+  cielo: { light: '#0969a6', dark: '#48b7f3' },
+  oceano: { light: '#06707c', dark: '#55d6e6' },
   teja: { light: '#a43d27', dark: '#ff9a7a' },
 }
 
@@ -59,16 +60,11 @@ const ACCENT_LABELS: Record<AccentId, string> = {
   teja: 'Teja',
 }
 
-const WIDGET_LABELS: Record<WidgetType, string> = {
-  diurnal: 'Mapa diurno',
-  'wind-rose': 'Rosa de los vientos',
-  series: 'Serie de observación',
-}
-
 const BASEMAPS = [
-  { value: 'positron' as const, label: 'Positron', hint: 'Claro y neutro' },
-  { value: 'dark' as const, label: 'Oscuro', hint: 'Para tema oscuro' },
-  { value: 'topo' as const, label: 'Topográfico', hint: 'Relieve y curvas' },
+  { value: 'positron' as const, label: 'Claro', hint: 'Positron claro' },
+  { value: 'dark' as const, label: 'Oscuro', hint: 'Mapa oscuro' },
+  { value: 'voyager' as const, label: 'Voyager', hint: 'Color y vías' },
+  { value: 'topo' as const, label: 'Relieve', hint: 'Curvas de nivel' },
 ]
 
 interface ToastState {
@@ -89,6 +85,8 @@ export function SettingsPage() {
     setAccent,
     density,
     setDensity,
+    navLayout,
+    setNavLayout,
     units,
     setUnits,
     motion,
@@ -160,6 +158,8 @@ export function SettingsPage() {
     setTheme('system')
     setAccent('cielo')
     setDensity('comfortable')
+    setNavLayout('sidebar')
+    dispatchSpatialReset()
     resetUnits()
     setUnits('metric')
     resetMotion()
@@ -177,8 +177,8 @@ export function SettingsPage() {
   return (
     <div className="space-y-4 pb-8">
       <PageHeader
+        compact
         title="Ajustes"
-        description="Preferencias de este dispositivo: se guardan en el navegador y se aplican al instante."
         actions={
           <GroupReset
             trigger="Restablecer todo"
@@ -189,25 +189,26 @@ export function SettingsPage() {
       />
 
       <div className="grid grid-cols-1 items-start gap-4 px-4 sm:px-6 xl:grid-cols-2">
-        <Panel>
+        <Panel flush className="min-w-0">
           <PanelHeader
+            compact
             title="Apariencia"
-            subtitle="Tema, acento y densidad."
             actions={
               <GroupReset
                 onReset={() => {
                   setTheme('system')
                   setAccent('cielo')
                   setDensity('comfortable')
+                  setNavLayout('sidebar')
+                  dispatchSpatialReset()
                   notify('Preferencias restablecidas')
                 }}
               />
             }
           />
-          <div className="divide-y divide-line">
+          <div className="density-panel divide-y divide-line">
             <Setting
               label="Tema"
-              description="Sigue al sistema o fija claro u oscuro."
               control={
                 <Segmented
                   label="Tema"
@@ -223,7 +224,7 @@ export function SettingsPage() {
             />
             <Setting
               label="Acento"
-              description="Foco, enlaces y estado activo. Nunca cambia los colores de datos."
+              description="Solo interacción; los colores de datos no cambian."
               control={
                 <div role="group" aria-label="Acento" className="flex flex-wrap gap-2">
                   {ACCENTS.map((id) => (
@@ -234,14 +235,21 @@ export function SettingsPage() {
                       onClick={() => setAccent(id)}
                       className={
                         accent === id
-                          ? 'flex min-h-11 items-center gap-2 rounded-control border border-accent bg-accent-soft px-3 text-label text-fg'
-                          : 'flex min-h-11 items-center gap-2 rounded-control border border-line px-3 text-label text-fg-2 hover:text-fg'
+                          ? 'motion-ui flex min-h-11 items-center gap-2 rounded-control border border-accent bg-accent-soft px-3 text-label text-fg active:scale-[0.97] md:min-h-8 pointer-coarse:min-h-11'
+                          : 'motion-ui flex min-h-11 items-center gap-2 rounded-control border border-line px-3 text-label text-fg-2 hover:text-fg active:scale-[0.97] md:min-h-8 pointer-coarse:min-h-11'
                       }
                     >
                       <span
                         aria-hidden
                         className="h-3.5 w-3.5 rounded-full border border-line-strong"
-                        style={{ background: isDark ? ACCENT_COLOURS[id].dark : ACCENT_COLOURS[id].light }}
+                        style={{
+                          background:
+                            accent === id
+                              ? 'var(--accent)'
+                              : isDark
+                                ? ACCENT_COLOURS[id].dark
+                                : ACCENT_COLOURS[id].light,
+                        }}
                       />
                       {ACCENT_LABELS[id]}
                       {accent === id ? <Check aria-hidden className="h-3.5 w-3.5 text-accent" /> : null}
@@ -252,7 +260,6 @@ export function SettingsPage() {
             />
             <Setting
               label="Densidad"
-              description="Padding de panel 20/16 px y filas 44/36 px en escritorio."
               control={
                 <Segmented<Density>
                   label="Densidad"
@@ -265,84 +272,111 @@ export function SettingsPage() {
                 />
               }
             />
-          </div>
-          <Saved />
-        </Panel>
-
-        <div className="contents xl:block xl:space-y-4">
-        <Panel>
-          <PanelHeader
-            title="Unidades"
-            subtitle="Cifras, ejes, pins y exportaciones visibles."
-            actions={
-              <GroupReset
-                onReset={() => {
-                  resetUnits()
-                  setUnits('metric')
-                  notify('Preferencias restablecidas')
-                }}
-              />
-            }
-          />
-          <div className="divide-y divide-line">
             <Setting
-              label="Sistema de unidades"
-              description="Afecta a cifras, ejes, pins, tooltips y exportaciones visibles."
+              label="Distribución de navegación"
               control={
-                <Segmented
-                  label="Unidades"
-                  value={units}
-                  onChange={setUnits}
+                <Segmented<NavLayout>
+                  label="Distribución de navegación"
+                  value={navLayout}
+                  onChange={setNavLayout}
                   options={[
-                    { value: 'metric' as const, label: 'Métrico' },
-                    { value: 'imperial' as const, label: 'Imperial' },
+                    { value: 'sidebar', label: 'Barra lateral' },
+                    { value: 'topbar', label: 'Barra superior' },
+                    { value: 'compact', label: 'Barra compacta' },
                   ]}
                 />
               }
             />
-          </div>
-          <Saved />
-        </Panel>
-
-        <Panel>
-          <PanelHeader
-            title="Movimiento"
-            subtitle="Intensidad de las transiciones en toda la aplicación."
-            actions={
-              <GroupReset
-                onReset={() => {
-                  resetMotion()
-                  setMotion('system')
-                  notify('Preferencias restablecidas')
-                }}
-              />
-            }
-          />
-          <div className="divide-y divide-line">
             <Setting
-              label="Intensidad del movimiento"
-              description="Sistema sigue al SO; Sutil retira desplazamientos; Ninguna desactiva las transiciones. Si el SO pide reducción, no se puede reactivar."
+              label="Ventanas flotantes"
+              description="Restaura el inspector, la escala de color y las ventanas."
               control={
-                <Segmented<MotionPreference>
-                  label="Movimiento"
-                  value={motion}
-                  onChange={setMotion}
-                  options={MOTION_PREFERENCES.map((value) => ({
-                    value,
-                    label: value === 'system' ? 'Sistema' : value === 'subtle' ? 'Sutil' : 'Ninguna',
-                  }))}
-                />
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    dispatchSpatialReset()
+                    notify('Ventanas flotantes restauradas')
+                  }}
+                >
+                  <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
+                  Restaurar ventanas flotantes
+                </Button>
               }
             />
           </div>
-          <Saved />
         </Panel>
+
+        <div className="contents xl:block xl:min-w-0 xl:space-y-4">
+          <Panel flush className="min-w-0">
+            <PanelHeader
+              compact
+              title="Unidades"
+              actions={
+                <GroupReset
+                  onReset={() => {
+                    resetUnits()
+                    setUnits('metric')
+                    notify('Preferencias restablecidas')
+                  }}
+                />
+              }
+            />
+            <div className="density-panel divide-y divide-line">
+              <Setting
+                label="Sistema de unidades"
+                control={
+                  <Segmented
+                    label="Unidades"
+                    value={units}
+                    onChange={setUnits}
+                    options={[
+                      { value: 'metric' as const, label: 'Métrico (°C)' },
+                      { value: 'imperial' as const, label: 'Imperial (°F)' },
+                    ]}
+                  />
+                }
+              />
+            </div>
+          </Panel>
+
+          <Panel flush className="min-w-0">
+            <PanelHeader
+              compact
+              title="Movimiento"
+              actions={
+                <GroupReset
+                  onReset={() => {
+                    resetMotion()
+                    setMotion('system')
+                    notify('Preferencias restablecidas')
+                  }}
+                />
+              }
+            />
+            <div className="density-panel divide-y divide-line">
+              <Setting
+                label="Intensidad del movimiento"
+                description="Respeta la reducción de movimiento del sistema."
+                control={
+                  <Segmented<MotionPreference>
+                    label="Movimiento"
+                    value={motion}
+                    onChange={setMotion}
+                    options={MOTION_PREFERENCES.map((value) => ({
+                      value,
+                      label: value === 'system' ? 'Sistema' : value === 'subtle' ? 'Sutil' : 'Ninguna',
+                    }))}
+                  />
+                }
+              />
+            </div>
+          </Panel>
         </div>
 
-        <Panel className="xl:col-span-2">
+        <Panel flush className="min-w-0 xl:col-span-2">
           <PanelHeader
+            compact
             title="Mapa"
-            subtitle="Mapa base, capas, orden y opacidad."
             actions={
               <GroupReset
                 onReset={() => {
@@ -354,10 +388,14 @@ export function SettingsPage() {
               />
             }
           />
-          <div className="space-y-4">
+          <div className="density-panel space-y-4">
             <div>
               <div className="label">Mapa base</div>
-              <div role="group" aria-label="Mapa base" className="mt-2 grid gap-2 sm:grid-cols-3">
+              <div
+                role="group"
+                aria-label="Mapa base"
+                className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4"
+              >
                 {BASEMAPS.map((option) => (
                   <button
                     key={option.value}
@@ -366,8 +404,8 @@ export function SettingsPage() {
                     onClick={() => setBasemap(option.value)}
                     className={
                       basemap === option.value
-                        ? 'flex min-h-11 flex-col items-start rounded-control border border-accent bg-accent-soft px-3 py-2 text-left'
-                        : 'flex min-h-11 flex-col items-start rounded-control border border-line px-3 py-2 text-left hover:border-line-strong'
+                        ? 'motion-ui flex min-h-11 flex-col items-start rounded-control border border-accent bg-accent-soft px-3 py-2 text-left active:scale-[0.97]'
+                        : 'motion-ui flex min-h-11 flex-col items-start rounded-control border border-line px-3 py-2 text-left hover:border-line-strong active:scale-[0.97]'
                     }
                   >
                     <span className="flex items-center gap-1.5 text-label font-semibold text-fg">
@@ -386,7 +424,7 @@ export function SettingsPage() {
               <div className="label">Capas</div>
               <ul
                 aria-label="Capas del mapa"
-                className="mt-2 space-y-1 xl:grid xl:grid-cols-3 xl:gap-x-6 xl:space-y-0"
+                className="mt-2 grid gap-2 sm:grid-cols-2 xl:grid-cols-3"
               >
                 {[...togglableLayers(LAYER_CATALOG)]
                   .reverse()
@@ -395,7 +433,10 @@ export function SettingsPage() {
                     if (!pref) return null
                     const unavailable = spec.id === 'buildings' && basemap === 'topo'
                     return (
-                      <li key={spec.id} className="border-b border-line py-3 last:border-0">
+                      <li
+                        key={spec.id}
+                        className="min-w-0 rounded-control border border-line bg-panel px-3 py-2.5"
+                      >
                         <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2">
                           <Switch
                             label={spec.label}
@@ -403,7 +444,7 @@ export function SettingsPage() {
                             disabled={unavailable}
                             onChange={(visible) => layers.setVisible(spec.id, visible)}
                           />
-                          <span className="min-w-0 text-body text-fg">{spec.label}</span>
+                          <span className="min-w-0 truncate text-body text-fg">{spec.label}</span>
                           <div className="flex items-center">
                             <Button
                               size="icon"
@@ -433,7 +474,7 @@ export function SettingsPage() {
                           />
                           {unavailable ? (
                             <p className="mt-1 text-caption text-fg-3">
-                              Disponible con Positron u Oscuro.
+                              Disponible con Claro, Oscuro o Voyager.
                             </p>
                           ) : spec.note ? (
                             <p className="mt-1 text-caption text-fg-3">{spec.note}</p>
@@ -445,13 +486,12 @@ export function SettingsPage() {
               </ul>
             </div>
           </div>
-          <Saved />
         </Panel>
 
-        <Panel>
+        <Panel flush className="min-w-0">
           <PanelHeader
+            compact
             title="Gráficas"
-            subtitle="Valores iniciales de la estación y de las nuevas vistas."
             actions={
               <GroupReset
                 onReset={() => {
@@ -462,10 +502,9 @@ export function SettingsPage() {
               />
             }
           />
-          <div className="divide-y divide-line">
+          <div className="density-panel divide-y divide-line">
             <Setting
               label="Variable inicial"
-              description="Se aplica al abrir una estación sin una variable en el enlace."
               control={
                 <Segmented<ChartVariable>
                   label="Variable inicial"
@@ -480,13 +519,12 @@ export function SettingsPage() {
             />
             <Setting
               label="Ventana inicial"
-              description="Se aplica si el enlace no fija una ventana; también en nuevas vistas."
               control={
                 <select
                   aria-label="Ventana inicial"
                   value={chartDefaults.hours}
                   onChange={(event) => replaceChart({ hours: Number(event.target.value) as ChartHours })}
-                  className="h-11 rounded-control border border-line bg-panel px-3 text-body text-fg focus:border-accent focus:outline-none md:h-9 pointer-coarse:h-11"
+                  className="h-11 rounded-control border border-line bg-panel px-3 text-body text-fg focus:border-accent focus:outline-none md:h-8 md:text-label pointer-coarse:h-11"
                 >
                   {CHART_HOURS.map((hours) => (
                     <option key={hours} value={hours}>
@@ -498,7 +536,6 @@ export function SettingsPage() {
             />
             <Setting
               label="Horizonte inicial"
-              description="Se aplica si el enlace no fija un horizonte."
               control={
                 <Segmented<ChartHorizon>
                   label="Horizonte inicial"
@@ -510,7 +547,6 @@ export function SettingsPage() {
             />
             <Setting
               label="Intervalo del modelo"
-              description="Muestra el intervalo cuando el modelo lo incluye."
               control={
                 <Switch
                   label="Intervalo del modelo"
@@ -520,113 +556,110 @@ export function SettingsPage() {
               }
             />
           </div>
-          <Saved />
         </Panel>
 
-        <div className="contents xl:block xl:space-y-4">
-        <Panel>
-          <PanelHeader
-            title="Tablas"
-            subtitle="Visibilidad, orden y ancho por tabla."
-            actions={
-              <GroupReset
-                onReset={() => {
-                  resetTables()
-                  notify('Preferencias restablecidas')
-                }}
-              />
-            }
-          />
-          <TableGroup tableKey={tableKey} />
-          <Saved />
-        </Panel>
-
-        <Panel>
-          <PanelHeader
-            title="Panel personal"
-            subtitle="Vistas de Mi panel y su orden."
-            actions={
-              <Link
-                to="/panel"
-                className="flex min-h-11 items-center rounded-control px-2 text-label text-accent underline-offset-2 hover:underline"
-              >
-                Abrir Mi panel
-              </Link>
-            }
-          />
-          <div className="space-y-3">
-            {widgets.length === 0 ? (
-              <p className="text-body text-fg-3">
-                No hay vistas. Añade una para empezar tu panel.
-              </p>
-            ) : (
-              <ol aria-label="Vistas del panel" className="space-y-1">
-                {widgets.map((widget, index) => (
-                  <li key={widget.id} className="flex items-center gap-1 border-b border-line py-1 last:border-0">
-                    <span className="min-w-0 flex-1 truncate text-body text-fg">
-                      {WIDGET_LABELS[widget.type]}
-                    </span>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      aria-label={`Mover ${WIDGET_LABELS[widget.type]} arriba`}
-                      disabled={index === 0}
-                      onClick={() => setWidgets((current) => moveWidget(current, widget.id, -1))}
-                    >
-                      <ArrowUp aria-hidden className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      aria-label={`Mover ${WIDGET_LABELS[widget.type]} abajo`}
-                      disabled={index === widgets.length - 1}
-                      onClick={() => setWidgets((current) => moveWidget(current, widget.id, 1))}
-                    >
-                      <ArrowDown aria-hidden className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      aria-label={`Quitar ${WIDGET_LABELS[widget.type]}`}
-                      onClick={() =>
-                        setWidgets((current) => current.filter((entry) => entry.id !== widget.id))
-                      }
-                    >
-                      <Trash2 aria-hidden className="h-3.5 w-3.5" />
-                    </Button>
-                  </li>
-                ))}
-              </ol>
-            )}
-            <div className="flex flex-wrap gap-2">
-              {WIDGET_TYPES.map((type) => (
-                <Button
-                  key={type}
-                  size="sm"
-                  disabled={widgets.length >= MAX_WIDGETS}
-                  onClick={() =>
-                    setWidgets((current) =>
-                      current.length >= MAX_WIDGETS
-                        ? current
-                        : [
-                            ...current,
-                            {
-                              id: createWidgetId(),
-                              type,
-                              ...(type === 'series' ? { hours: chartDefaults.hours } : {}),
-                            },
-                          ],
-                    )
-                  }
-                >
-                  <Plus aria-hidden className="h-3.5 w-3.5" />
-                  {WIDGET_LABELS[type]}
-                </Button>
-              ))}
+        <div className="contents xl:block xl:min-w-0 xl:space-y-4">
+          <Panel flush className="min-w-0">
+            <PanelHeader
+              compact
+              title="Tablas"
+              actions={
+                <GroupReset
+                  onReset={() => {
+                    resetTables()
+                    notify('Preferencias restablecidas')
+                  }}
+                />
+              }
+            />
+            <div className="density-panel">
+              <TableGroup tableKey={tableKey} />
             </div>
-          </div>
-          <Saved />
-        </Panel>
+          </Panel>
+
+          <Panel flush className="min-w-0">
+            <PanelHeader
+              compact
+              title="Panel personal"
+              actions={
+                <Link
+                  to="/panel"
+                  className="flex min-h-11 items-center rounded-control px-2 text-label text-accent underline-offset-2 hover:underline md:min-h-8 pointer-coarse:min-h-11"
+                >
+                  Abrir Mi panel
+                </Link>
+              }
+            />
+            <div className="density-panel space-y-3">
+              {widgets.length === 0 ? (
+                <p className="text-body text-fg-3">Sin vistas configuradas.</p>
+              ) : (
+                <ol aria-label="Vistas del panel" className="space-y-1">
+                  {widgets.map((widget, index) => (
+                    <li key={widget.id} className="flex items-center gap-1 border-b border-line py-1 last:border-0">
+                      <span className="min-w-0 flex-1 truncate text-body text-fg">
+                        {WIDGET_LABELS[widget.type]}
+                      </span>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        aria-label={`Mover ${WIDGET_LABELS[widget.type]} arriba`}
+                        disabled={index === 0}
+                        onClick={() => setWidgets((current) => moveWidget(current, widget.id, -1))}
+                      >
+                        <ArrowUp aria-hidden className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        aria-label={`Mover ${WIDGET_LABELS[widget.type]} abajo`}
+                        disabled={index === widgets.length - 1}
+                        onClick={() => setWidgets((current) => moveWidget(current, widget.id, 1))}
+                      >
+                        <ArrowDown aria-hidden className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        aria-label={`Quitar ${WIDGET_LABELS[widget.type]}`}
+                        onClick={() =>
+                          setWidgets((current) => current.filter((entry) => entry.id !== widget.id))
+                        }
+                      >
+                        <Trash2 aria-hidden className="h-3.5 w-3.5" />
+                      </Button>
+                    </li>
+                  ))}
+                </ol>
+              )}
+              <div className="flex flex-wrap gap-2">
+                {WIDGET_TYPES.map((type) => (
+                  <Button
+                    key={type}
+                    size="sm"
+                    disabled={widgets.length >= MAX_WIDGETS}
+                    onClick={() =>
+                      setWidgets((current) =>
+                        current.length >= MAX_WIDGETS
+                          ? current
+                          : [
+                              ...current,
+                              {
+                                id: createWidgetId(),
+                                type,
+                                ...(type === 'series' ? { hours: chartDefaults.hours } : {}),
+                              },
+                            ],
+                      )
+                    }
+                  >
+                    <Plus aria-hidden className="h-3.5 w-3.5" />
+                    {WIDGET_LABELS[type]}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          </Panel>
         </div>
       </div>
 
@@ -666,18 +699,14 @@ function Setting({
   control: ReactNode
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+    <div className="flex flex-wrap items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
       <div className="min-w-0">
         <div className="text-body font-medium text-fg">{label}</div>
         {description ? <p className="text-caption text-fg-3">{description}</p> : null}
       </div>
-      <div className="shrink-0">{control}</div>
+      <div className="max-w-full shrink-0">{control}</div>
     </div>
   )
-}
-
-function Saved() {
-  return <p className="mt-3 text-caption text-fg-3">Se guarda en este navegador.</p>
 }
 
 function GroupReset({
@@ -745,7 +774,7 @@ function Switch({
       disabled={disabled}
       data-state={checked ? 'on' : 'off'}
       onClick={() => onChange(!checked)}
-      className="inline-flex h-11 w-11 shrink-0 items-center justify-center disabled:opacity-40"
+      className="motion-ui inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-control focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40"
     >
       <span
         aria-hidden
@@ -755,16 +784,23 @@ function Switch({
             : 'relative inline-flex h-6 w-10 items-center rounded-full bg-panel-2 px-1 ring-1 ring-line-strong ring-inset'
         }
       >
+        {/* Check sits on the left half of the coloured track revealed once the
+            thumb slides 16 px right, keeping full accent-fg contrast without
+            ever painting white-on-white over the thumb. */}
+        {checked ? (
+          <Check
+            data-testid="switch-check"
+            strokeWidth={2.5}
+            className="layer-check pointer-events-none absolute left-1.5 h-3 w-3 text-accent-fg"
+          />
+        ) : null}
         <span
           className={
             checked
-              ? 'layer-thumb h-4 w-4 rounded-full bg-accent-fg'
-              : 'layer-thumb h-4 w-4 rounded-full bg-fg-3'
+              ? 'layer-thumb relative z-10 h-4 w-4 rounded-full bg-accent-fg'
+              : 'layer-thumb relative z-10 h-4 w-4 rounded-full bg-fg-3'
           }
         />
-        {checked ? (
-          <Check className="layer-check absolute right-1.5 h-3 w-3 text-accent-fg" />
-        ) : null}
       </span>
     </button>
   )
@@ -814,7 +850,7 @@ function TableGroup({ tableKey }: { tableKey: number }) {
           id="settings-table"
           value={tableId}
           onChange={(event) => setTableId(event.target.value)}
-          className="h-11 min-w-0 flex-1 rounded-control border border-line bg-panel px-3 text-body text-fg focus:border-accent focus:outline-none md:h-9 pointer-coarse:h-11"
+          className="h-11 min-w-0 flex-1 rounded-control border border-line bg-panel px-3 text-body text-fg focus:border-accent focus:outline-none md:h-8 md:text-label pointer-coarse:h-11"
         >
           {SETTINGS_TABLES.map((entry) => (
             <option key={entry.id} value={entry.id}>
@@ -839,9 +875,6 @@ function TableEditor({ table }: { table: SettingsTable }) {
         onResize={columns.resize}
         onReset={columns.reset}
       />
-      <span className="text-caption text-fg-3">
-        Visibilidad, orden y ancho de la tabla seleccionada.
-      </span>
     </div>
   )
 }

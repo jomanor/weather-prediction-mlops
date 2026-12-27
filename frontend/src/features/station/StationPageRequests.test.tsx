@@ -133,6 +133,7 @@ describe('station observation request budget', () => {
 
     /* Hero painted from the newest series point: the request has landed. */
     expect(await screen.findByText('22,0')).toBeInTheDocument()
+    expect(screen.queryByRole('radiogroup', { name: 'Variable' })).toBeNull()
 
     expect(seriesCalls()).toHaveLength(1)
     expect(mocks.paths.filter((path) => path.startsWith('/weather/current'))).toEqual([])

@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CurrentWeather } from '@/api/schemas'
 import { PreferencesProvider } from '@/app/preferences'
-import { CurrentConditions } from '@/features/station/CurrentConditions'
+import {
+  CurrentConditions,
+  formatStationCoordinates,
+} from '@/features/station/CurrentConditions'
 
 const NOW = new Date('2026-09-25T12:00:00Z').getTime()
 
@@ -104,6 +107,12 @@ describe('CurrentConditions density', () => {
       expect(screen.getByText(label)).toBeInTheDocument()
     }
   })
+
+  it('uses a compact editorial masthead with a single text-display protagonist', () => {
+    const { container } = renderConditions()
+    expect(container.querySelectorAll('.text-display')).toHaveLength(1)
+    expect(container.querySelector('.lucide-cloud-sun')?.getAttribute('class')).toContain('h-5 w-5')
+  })
 })
 
 describe('CurrentConditions freshness is one line of text', () => {
@@ -128,5 +137,35 @@ describe('CurrentConditions freshness is one line of text', () => {
     /* Day + month + clock, whatever the runner's timezone: the fact is that the
        timestamp is still there and still text. */
     expect(screen.getByText(/^\d{2} \w+, \d{2}:\d{2}$/)).toBeInTheDocument()
+  })
+})
+
+describe('CurrentConditions coordinates and wind compass', () => {
+  it('formats negative longitude cleanly as Spanish West (O) with comma decimals in mono', () => {
+    renderConditions()
+    const coords = screen.getByText('40,42°N · 3,70°O')
+    expect(coords).toBeInTheDocument()
+    expect(coords.className).toContain('font-mono')
+    expect(coords.className).toContain('tabular-nums')
+    expect(screen.queryByText(/-3\.70°E/)).not.toBeInTheDocument()
+  })
+
+  it('handles all four geographic hemispheres cleanly', () => {
+    expect(formatStationCoordinates(41.3874, 2.1686)).toBe('41,39°N · 2,17°E')
+    expect(formatStationCoordinates(-34.6037, -58.3816)).toBe('34,60°S · 58,38°O')
+    expect(formatStationCoordinates(null, -3.7)).toBe('— · 3,70°O')
+  })
+
+  it('renders a directional SVG wind compass arrow rotated by wind_direction', () => {
+    renderConditions({ ...freshStation(), wind_direction: 200 })
+    const arrow = screen.getByTestId('wind-compass-arrow')
+    expect(arrow).toHaveAttribute('aria-hidden', 'true')
+    expect(arrow).toHaveAttribute('data-wind-direction', '200')
+    expect(arrow.style.transform).toBe('rotate(200deg)')
+  })
+
+  it('omits the wind compass arrow when wind_direction is null', () => {
+    renderConditions({ ...freshStation(), wind_direction: null })
+    expect(screen.queryByTestId('wind-compass-arrow')).not.toBeInTheDocument()
   })
 })

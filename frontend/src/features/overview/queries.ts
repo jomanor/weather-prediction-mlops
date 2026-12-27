@@ -16,6 +16,7 @@ export const useStations = () =>
     /* The one surface that must stay live: the observation table and its
        freshness line poll at the ingest cadence while Resumen is mounted. */
     refetchInterval: FRESHNESS.currentWeather,
+    snapshotKey: 'stations',
   })
 
 /** Bulk GeoJSON for the clustered map layer (Batch 2 endpoint). */
@@ -23,4 +24,5 @@ export const useMapStations = () =>
   useApiQuery(queryKeys.mapStations, '/map/stations', stationCollectionSchema, {
     staleTime: FRESHNESS.currentWeather,
     refetchInterval: FRESHNESS.currentWeather,
+    snapshotKey: 'map-stations',
   })

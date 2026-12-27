@@ -130,10 +130,8 @@ describe('settings storage', () => {
       'meteoml.table.estaciones.v1',
       'meteoml.table.modelos.v1',
       'meteoml.table.benchmark.v1',
-      'meteoml.table.whatif-ciudad-temp.v1',
-      'meteoml.table.whatif-ciudad-rain.v1',
-      'meteoml.table.whatif-candidatos-temp.v1',
-      'meteoml.table.whatif-candidatos-rain.v1',
+      'meteoml.table.rain-benchmark.v1',
+      'meteoml.table.calidad.v1',
     ])
   })
 })

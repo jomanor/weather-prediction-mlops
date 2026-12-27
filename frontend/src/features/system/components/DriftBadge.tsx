@@ -4,7 +4,11 @@ import { formatNumber, PRECISION } from '@/lib/format'
 import { driftLabel, driftTone, modelDriftPsi } from '@/lib/models'
 
 /** Contract 3 drift badge: an absent state (`—`) when the registry has no PSI. */
-export function DriftBadge({ model }: { model: RegistryModel }) {
+export function DriftBadge({
+  model,
+}: {
+  model: Pick<RegistryModel, 'drift_psi_max' | 'diagnostics'>
+}) {
   const psi = modelDriftPsi(model)
   const label = driftLabel(psi)
   if (psi === null || label === null) {
@@ -17,11 +21,7 @@ export function DriftBadge({ model }: { model: RegistryModel }) {
   return (
     <Badge
       tone={driftTone(psi)}
-      title={
-        `PSI máx. ${formatNumber(psi, PRECISION.skill)} — mide cuánto cambió la distribución de una ` +
-        'entrada entre entrenamiento y test, no la calidad del modelo. La señal accionable es ' +
-        'Skill ≤ 0 (el modelo no supera a su referencia).'
-      }
+      title={`PSI máx. ${formatNumber(psi, PRECISION.skill)}`}
     >
       {label}
     </Badge>
