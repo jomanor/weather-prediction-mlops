@@ -9,9 +9,16 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { animateSpring, type SpringAnimation } from '@/lib/spring'
 
-import { LayerSettings, motionEnabled, type MapLayersControlProps } from './MapLayersControl'
+import {
+  SPRING_PRESETS,
+  animateSpring,
+  projectMomentum,
+  rubberband,
+  type SpringAnimation,
+} from '@/lib/spring'
+
+import { LayerStudioContent, motionEnabled, type MapLayersControlProps } from './MapLayersControl'
 
 export const SHEET_ID = 'map-layers-sheet'
 
@@ -21,7 +28,6 @@ export interface MobileMapLayersProps extends MapLayersControlProps {
 }
 
 const PEEK_HEIGHT = 144
-const VELOCITY_STEP = 0.65
 const DISMISS_VELOCITY = 0.7
 const DISMISS_DISTANCE = 64
 const DETENT_TEXT = ['Reducida', 'Media', 'Completa'] as const
@@ -63,9 +69,10 @@ function nearestDetent(value: number, geometry: SheetGeometry): number {
 }
 
 /**
- * Phone (`< sm`): a non-modal, draggable bottom sheet with three detents
- * (v3 §5). It keeps the map usable — no backdrop, no `aria-modal` — and the
- * detents are `translateY` on a fixed-height box, never an animated `height`.
+ * Phone (`< sm`): non-modal, 1:1 direct-manipulation bottom sheet with three
+ * detents, symmetric spring enter/exit, Apple momentum projection and
+ * asymptotic rubber-banding. Writes `style.top` and `style.transform` directly
+ * (never mutating inherited CSS custom properties on descendants).
  */
 export function MobileMapLayers({ map, ...settings }: MobileMapLayersProps) {
   const [open, setOpen] = useState(false)
@@ -86,6 +93,8 @@ export function MobileMapLayers({ map, ...settings }: MobileMapLayersProps) {
   const listenersRef = useRef<(() => void) | null>(null)
   const frameRef = useRef<number | null>(null)
   const returnFocus = useRef(false)
+  const enteringRef = useRef(false)
+  const closingRef = useRef(false)
 
   const applyTranslate = useCallback((value: number) => {
     translateRef.current = value
@@ -94,50 +103,90 @@ export function MobileMapLayers({ map, ...settings }: MobileMapLayersProps) {
     }
   }, [])
 
-  /* One measure per open/resize, never per pointermove. `top` and `bottom`
-     define the full box; the detents are only a displacement. */
-  const measure = useCallback(() => {
-    const sheet = sheetRef.current
-    if (!sheet) return
-    const mapTop =
-      map && typeof map.getContainer === 'function'
-        ? map.getContainer().getBoundingClientRect().top
-        : 0
-    /* Keep the map's own controls (top 12-56 px) visible, but never let the
-       page's header position squeeze the sheet into a single usable detent:
-       with the map low on the page, `mapTop + 144` left 248 px in an 844 px
-       viewport, so "Media" and "Completa" were the same height. */
-    const navHeight = 64
-    const usable = window.innerHeight - navHeight
-    const top = Math.max(
-      PEEK_HEIGHT,
-      Math.min(mapTop + PEEK_HEIGHT, usable - PEEK_HEIGHT - 240),
-    )
-    sheet.style.setProperty('--map-sheet-top', `${top}px`)
-    const full = Math.max(PEEK_HEIGHT + 240, usable - top)
-    /* Three distinct detents, always: half stays below full by at least 80 px. */
-    const half = Math.min(Math.max(320, Math.min(window.innerHeight * 0.5, 480)), full - 80)
-    geometryRef.current = { full, half, peek: Math.min(PEEK_HEIGHT, full), top }
-    applyTranslate(translateFor(detentRef.current, geometryRef.current))
-  }, [applyTranslate, map])
+  const animateTo = useCallback(
+    (to: number, velocity: number, done?: () => void) => {
+      springRef.current?.cancel()
+      if (!motionEnabled()) {
+        applyTranslate(to)
+        done?.()
+        return
+      }
+      /* Only momentum-carrying flicks get subtle under-damping; button snaps are critically damped. */
+      const preset =
+        Math.abs(velocity) > 0.4 ? SPRING_PRESETS.sheetFlick : SPRING_PRESETS.sheetSnap
+      springRef.current = animateSpring({
+        from: translateRef.current,
+        to,
+        velocity,
+        stiffness: preset.stiffness,
+        damping: preset.damping,
+        onUpdate: applyTranslate,
+        onSettled: () => {
+          springRef.current = null
+          done?.()
+        },
+      })
+    },
+    [applyTranslate],
+  )
+
+  /* One measure per open/resize, writing direct `style.top` instead of an
+     inherited CSS variable so descendant list rows never trigger style recalc. */
+  const measure = useCallback(
+    (shouldAnimateEnter = false) => {
+      const sheet = sheetRef.current
+      if (!sheet) return
+      const mapTop =
+        map && typeof map.getContainer === 'function'
+          ? map.getContainer().getBoundingClientRect().top
+          : 0
+      const navHeight = 64
+      const usable = window.innerHeight - navHeight
+      const top = Math.max(
+        PEEK_HEIGHT,
+        Math.min(mapTop + PEEK_HEIGHT, usable - PEEK_HEIGHT - 240),
+      )
+      sheet.style.top = `${top}px`
+      const full = Math.max(PEEK_HEIGHT + 240, usable - top)
+      const half = Math.min(Math.max(320, Math.min(window.innerHeight * 0.5, 480)), full - 80)
+      geometryRef.current = { full, half, peek: Math.min(PEEK_HEIGHT, full), top }
+
+      const target = translateFor(detentRef.current, geometryRef.current)
+      if (shouldAnimateEnter && motionEnabled()) {
+        applyTranslate(full)
+        animateTo(target, 0)
+      } else {
+        applyTranslate(target)
+      }
+    },
+    [animateTo, applyTranslate, map],
+  )
 
   useLayoutEffect(() => {
     if (!open) return
-    measure()
+    const animateEnter = enteringRef.current
+    enteringRef.current = false
+    measure(animateEnter)
   }, [open, measure])
 
-  const requestClose = useCallback(() => {
-    springRef.current?.cancel()
-    springRef.current = null
-    listenersRef.current?.()
-    listenersRef.current = null
-    dragRef.current = null
+  const finishClose = useCallback(() => {
+    closingRef.current = false
     returnFocus.current = true
     setOpen(false)
   }, [])
 
-  /* Escape closes from anywhere while the sheet is open. Non-modal: focus is
-     not trapped, and Escape returns to the trigger. */
+  const requestClose = useCallback(() => {
+    if (closingRef.current) return
+    listenersRef.current?.()
+    listenersRef.current = null
+    dragRef.current = null
+    closingRef.current = true
+    animateTo(geometryRef.current.full, 0, finishClose)
+  }, [animateTo, finishClose])
+
+  /* Escape closes from anywhere while the sheet is open. StationPopup listens
+     in capture phase and stops immediate propagation when open, so Escape always
+     dismisses the topmost surface first. */
   useEffect(() => {
     if (!open) return
     const onKeyDown = (event: KeyboardEvent) => {
@@ -146,13 +195,11 @@ export function MobileMapLayers({ map, ...settings }: MobileMapLayersProps) {
       requestClose()
     }
     window.addEventListener('keydown', onKeyDown)
-    /* `preventScroll`: a fixed sheet inside the animated route container used
-       to scroll the page when its close button took focus. */
     closeRef.current?.focus({ preventScroll: true })
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [open, requestClose])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (open) return
     if (!returnFocus.current) return
     returnFocus.current = false
@@ -173,7 +220,7 @@ export function MobileMapLayers({ map, ...settings }: MobileMapLayersProps) {
       if (frameRef.current !== null) return
       frameRef.current = requestAnimationFrame(() => {
         frameRef.current = null
-        if (!dragRef.current) measure()
+        if (!dragRef.current && !closingRef.current) measure(false)
       })
     }
     window.addEventListener('resize', schedule)
@@ -186,58 +233,43 @@ export function MobileMapLayers({ map, ...settings }: MobileMapLayersProps) {
     }
   }, [open, measure])
 
-  const animateTo = useCallback(
-    (to: number, velocity: number, done?: () => void) => {
-      springRef.current?.cancel()
-      if (!motionEnabled()) {
-        applyTranslate(to)
-        done?.()
-        return
-      }
-      springRef.current = animateSpring({
-        from: translateRef.current,
-        to,
-        velocity,
-        onUpdate: applyTranslate,
-        onSettled: () => {
-          springRef.current = null
-          done?.()
-        },
-      })
-    },
-    [applyTranslate],
-  )
-
   const settle = useCallback(
     (translate: number, velocity: number) => {
       const geometry = geometryRef.current
       const current = detentRef.current
-      if (
+      const peekTranslate = translateFor(0, geometry)
+      const projected = translate + projectMomentum(velocity, 0.996)
+
+      /* Dismiss on distance from peek, velocity flick from peek, or strong
+         momentum projection past the dismissal threshold from any detent. */
+      const dismissFromPeek =
         current === 0 &&
-        (translate > translateFor(0, geometry) + DISMISS_DISTANCE ||
-          velocity > DISMISS_VELOCITY)
-      ) {
-        animateTo(geometry.full, velocity, () => {
-          returnFocus.current = true
-          setOpen(false)
-        })
+        (translate > peekTranslate + DISMISS_DISTANCE || velocity > DISMISS_VELOCITY)
+      const dismissByMomentum =
+        velocity > 0.35 && projected > peekTranslate + DISMISS_DISTANCE * 1.4
+
+      if (dismissFromPeek || dismissByMomentum) {
+        closingRef.current = true
+        animateTo(geometry.full, velocity, finishClose)
         return
       }
-      let next = current
-      if (velocity > VELOCITY_STEP) next = Math.max(0, current - 1)
-      else if (velocity < -VELOCITY_STEP) next = Math.min(2, current + 1)
-      else next = nearestDetent(translate, geometry)
+
+      const next = nearestDetent(projected, geometry)
       detentRef.current = next
       setDetent(next)
       animateTo(translateFor(next, geometry), velocity)
     },
-    [animateTo],
+    [animateTo, finishClose],
   )
 
-  const onHandlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+  const onDragStart = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || event.isPrimary === false) return
+    /* Allow tapping the X button inside the draggable header without hijacking it. */
+    if ((event.target as Element | null)?.closest('button')) return
     event.preventDefault()
     event.stopPropagation()
+    /* Interruptibility: catching the sheet mid-close cancels the exit seamlessly. */
+    closingRef.current = false
     springRef.current?.cancel()
     springRef.current = null
     event.currentTarget.setPointerCapture?.(event.pointerId)
@@ -272,8 +304,9 @@ export function MobileMapLayers({ map, ...settings }: MobileMapLayersProps) {
     const geometry = geometryRef.current
     let value = state.startTranslate + (event.clientY - state.startY)
     const maximum = geometry.full - geometry.peek
-    if (value < 0) value = -Math.min(32, -value * 0.35)
-    else if (value > maximum) value = maximum + Math.min(48, (value - maximum) * 0.35)
+    /* Asymptotic rubber-banding: progressive resistance, never a hard brick wall. */
+    if (value < 0) value = rubberband(value, 140, 0.55)
+    else if (value > maximum) value = maximum + rubberband(value - maximum, 180, 0.55)
     state.last = value
     state.moved = true
     applyTranslate(value)
@@ -318,7 +351,9 @@ export function MobileMapLayers({ map, ...settings }: MobileMapLayersProps) {
   }
 
   const openSheet = () => {
+    closingRef.current = false
     returnFocus.current = false
+    enteringRef.current = true
     detentRef.current = 1
     setDetent(1)
     translateRef.current = 4096
@@ -335,7 +370,7 @@ export function MobileMapLayers({ map, ...settings }: MobileMapLayersProps) {
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-controls={open ? SHEET_ID : undefined}
-        className="absolute left-3 top-3 z-10 inline-flex h-11 w-11 items-center justify-center rounded-control border border-line bg-panel text-fg shadow-ui hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:hidden"
+        className="absolute left-3 top-3 z-20 inline-flex h-11 w-11 items-center justify-center rounded-control border border-line bg-panel text-fg shadow-ui transition-transform duration-[120ms] ease-[var(--ease-ui)] hover:text-fg active:scale-[0.97] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none md:hidden"
       >
         <Layers aria-hidden className="h-4 w-4" />
       </button>
@@ -349,11 +384,11 @@ export function MobileMapLayers({ map, ...settings }: MobileMapLayersProps) {
               aria-label="Capas del mapa"
               data-detent={detent}
               style={{
-                top: 'var(--map-sheet-top, 144px)',
+                top: `${PEEK_HEIGHT}px`,
                 bottom: 'calc(var(--nav-h) + var(--safe-bottom))',
                 transform: `translate3d(0, ${translateRef.current}px, 0)`,
               }}
-              className="map-sheet fixed inset-x-0 z-40 flex select-none flex-col overflow-hidden rounded-t-[4px] border-t border-line bg-panel shadow-sheet sm:hidden"
+              className="map-sheet fixed inset-x-0 z-40 flex select-none flex-col overflow-hidden rounded-t-panel border-t border-line bg-panel shadow-sheet md:hidden"
             >
               <div
                 role="slider"
@@ -364,28 +399,31 @@ export function MobileMapLayers({ map, ...settings }: MobileMapLayersProps) {
                 aria-valuemax={2}
                 aria-valuenow={detent}
                 aria-valuetext={DETENT_TEXT[detent]}
-                onPointerDown={onHandlePointerDown}
+                onPointerDown={onDragStart}
                 onKeyDown={onHandleKeyDown}
                 className="flex h-11 shrink-0 cursor-ns-resize touch-none items-center justify-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
               >
                 <span aria-hidden="true" className="h-1 w-9 rounded-full bg-line-strong" />
               </div>
 
-              <div className="flex shrink-0 items-center justify-between gap-2 px-4 pb-1">
+              <div
+                onPointerDown={onDragStart}
+                className="flex shrink-0 cursor-ns-resize touch-none items-center justify-between gap-2 px-4 pb-1"
+              >
                 <h2 className="text-h2 font-semibold text-fg">Capas</h2>
                 <button
                   ref={closeRef}
                   type="button"
                   onClick={requestClose}
                   aria-label="Cerrar capas"
-                  className="-mr-2 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-control text-fg-3 hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                  className="-mr-2 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-control text-fg-3 transition-transform duration-[120ms] ease-[var(--ease-ui)] hover:text-fg active:scale-[0.97] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none"
                 >
                   <X aria-hidden className="h-4 w-4" />
                 </button>
               </div>
 
               <div className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain px-4 pb-3">
-                <LayerSettings idPrefix="layers-sheet" touch {...settings} />
+                <LayerStudioContent idPrefix="layers-sheet" touch {...settings} />
               </div>
             </div>,
             document.body,

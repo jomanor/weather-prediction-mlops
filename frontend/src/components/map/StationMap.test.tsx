@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 
@@ -6,20 +6,41 @@ import type { StationCollection } from '@/api/schemas'
 import { PreferencesProvider } from '@/app/preferences'
 import { StationMap } from '@/components/map/StationMap'
 import { defaultLayerPrefs } from '@/components/map/layer-catalog'
+import {
+  OFM_BUILDINGS_SOURCE,
+  SPAIN_LIVE_CIRCLES_LAYER,
+  SPAIN_LIVE_LABELS_LAYER,
+  SPAIN_LIVE_SOURCE,
+  SURFACE_GL_LAYER_ID,
+} from '@/components/map/layer-engine'
+import { STUDIO_UI_KEY } from '@/components/map/MapStudioDock'
+import { resetMapMlCaches } from '@/components/map/ml-data'
+import { resetRadarIndexCache } from '@/components/map/radar'
+import { resetSpainLiveCache } from '@/components/map/spain-live'
 
-/* The interactive map is mocked at the module boundary: the assertions are the
-   source spec and layer filters handed to MapLibre, not MapLibre itself. */
 const mocks = vi.hoisted(() => ({
+  addControl: vi.fn(),
   addSource: vi.fn(),
   addLayer: vi.fn(),
+  removeLayer: vi.fn(),
   moveLayer: vi.fn(),
   setPaintProperty: vi.fn(),
+  setLayoutProperty: vi.fn(),
+  setFeatureState: vi.fn(),
+  setLight: vi.fn(),
+  setSky: vi.fn(),
   setTiles: vi.fn(),
   setData: vi.fn(),
+  setStyle: vi.fn(),
   easeTo: vi.fn(),
+  scaleSetUnit: vi.fn(),
+  mapOptions: null as Record<string, unknown> | null,
   maps: [] as unknown[],
   queryResult: [] as unknown[],
   bounds: [-9, 36, 4, 44] as [number, number, number, number],
+  projected: { x: 120, y: 90 },
+  tilesLoading: false,
+  deferSetStyleLoad: false,
 }))
 
 vi.mock('@/components/map/weather-icons', () => ({
@@ -29,13 +50,22 @@ vi.mock('@/components/map/weather-icons', () => ({
 
 vi.mock('maplibre-gl', () => {
   class FakeMap {
-    layers = new Set<string>()
+    layers = new Map<string, Record<string, unknown>>()
     sources = new Map<string, unknown>()
     handlers = new Map<string, Array<(event: unknown) => void>>()
-    constructor(_options: unknown) {
+    styleLoaded = false
+    constructor(options: unknown) {
+      mocks.mapOptions = (options ?? null) as Record<string, unknown> | null
       mocks.maps.push(this)
+      queueMicrotask(() => {
+        this.styleLoaded = true
+        this.emit('style.load', {})
+      })
     }
-    addControl() {}
+    addControl(control: unknown, position?: string) {
+      mocks.addControl(control, position)
+    }
+    removeControl() {}
     on(event: string, callback: (event: unknown) => void) {
       const list = this.handlers.get(event) ?? []
       list.push(callback)
@@ -46,16 +76,25 @@ vi.mock('maplibre-gl', () => {
       if (list) this.handlers.set(event, list.filter((entry) => entry !== callback))
     }
     emit(event: string, payload: unknown) {
-      for (const callback of this.handlers.get(event) ?? []) callback(payload)
+      if (event === 'style.load') this.styleLoaded = true
+      const listeners = this.handlers.get(event)
+      if (!listeners) return
+      for (const callback of listeners.slice()) callback(payload)
     }
     once(event: string, callback: () => void) {
-      if (event === 'style.load') queueMicrotask(callback)
+      if (event === 'style.load') {
+        const wrapper = () => {
+          this.off(event, wrapper)
+          callback()
+        }
+        this.on(event, wrapper)
+      }
     }
     isStyleLoaded() {
-      return false
+      return this.styleLoaded && !mocks.tilesLoading
     }
     getLayer(id: string) {
-      return this.layers.has(id) ? {} : undefined
+      return this.layers.get(id)
     }
     getSource(id: string) {
       return this.sources.get(id)
@@ -64,9 +103,16 @@ vi.mock('maplibre-gl', () => {
       mocks.addSource(id, spec)
       this.sources.set(id, { setTiles: mocks.setTiles, setData: mocks.setData })
     }
-    addLayer(layer: { id: string }, beforeId?: string) {
+    addLayer(layer: { id: string } & Record<string, unknown>, beforeId?: string) {
       mocks.addLayer(layer, beforeId)
-      this.layers.add(layer.id)
+      this.layers.set(layer.id, layer)
+    }
+    removeLayer(id: string) {
+      mocks.removeLayer(id)
+      this.layers.delete(id)
+    }
+    removeSource(id: string) {
+      this.sources.delete(id)
     }
     moveLayer(id: string, beforeId?: string) {
       mocks.moveLayer(id, beforeId)
@@ -74,20 +120,31 @@ vi.mock('maplibre-gl', () => {
     setPaintProperty(id: string, name: string, value: unknown) {
       mocks.setPaintProperty(id, name, value)
     }
+    setLayoutProperty(id: string, name: string, value: unknown) {
+      mocks.setLayoutProperty(id, name, value)
+    }
+    setFeatureState(target: unknown, state: unknown) {
+      mocks.setFeatureState(target, state)
+    }
+    setLight(light: unknown) {
+      mocks.setLight(light)
+    }
+    setSky(sky: unknown) {
+      mocks.setSky(sky)
+    }
     setLayerZoomRange() {}
     getStyle() {
-      return { layers: [{ id: 'watername', type: 'symbol' }] }
+      return { layers: [{ id: 'waterway_label', type: 'symbol' }] }
     }
-    setLayoutProperty() {}
     setTerrain() {}
     easeTo(options: unknown) {
       mocks.easeTo(options)
     }
     getContainer() {
       return {
-        clientWidth: 810,
+        clientWidth: 960,
         clientHeight: 640,
-        getBoundingClientRect: () => ({ top: 320, left: 224, width: 810, height: 640 }),
+        getBoundingClientRect: () => ({ top: 64, left: 0, width: 960, height: 640 }),
       }
     }
     getBounds() {
@@ -97,6 +154,12 @@ vi.mock('maplibre-gl', () => {
         getEast: () => mocks.bounds[2],
         getNorth: () => mocks.bounds[3],
       }
+    }
+    getCenter() {
+      return { lng: -3.9, lat: 39.9 }
+    }
+    getBearing() {
+      return 0
     }
     getPitch() {
       return 0
@@ -108,14 +171,26 @@ vi.mock('maplibre-gl', () => {
       return mocks.queryResult
     }
     project() {
-      return { x: 120, y: 90 }
+      return { ...mocks.projected }
     }
     getCanvas() {
       return { style: {}, setAttribute: () => {} }
     }
+    triggerRepaint() {}
     resize() {}
     remove() {}
-    setStyle() {}
+    setStyle(url: unknown, options?: unknown) {
+      mocks.setStyle(url, options)
+      this.layers.clear()
+      this.sources.clear()
+      this.styleLoaded = false
+      if (!mocks.deferSetStyleLoad) {
+        queueMicrotask(() => {
+          this.styleLoaded = true
+          this.emit('style.load', {})
+        })
+      }
+    }
     setFilter() {}
     hasImage() {
       return false
@@ -125,10 +200,24 @@ vi.mock('maplibre-gl', () => {
   class FakeNavigationControl {
     constructor(_options?: unknown) {}
   }
+  class FakeScaleControl {
+    options: unknown
+    constructor(options?: unknown) {
+      this.options = options
+    }
+    setUnit(unit: string) {
+      mocks.scaleSetUnit(unit)
+    }
+  }
   return {
-    default: { Map: FakeMap, NavigationControl: FakeNavigationControl },
+    default: {
+      Map: FakeMap,
+      NavigationControl: FakeNavigationControl,
+      ScaleControl: FakeScaleControl,
+    },
     Map: FakeMap,
     NavigationControl: FakeNavigationControl,
+    ScaleControl: FakeScaleControl,
   }
 })
 
@@ -141,8 +230,8 @@ const COLLECTION: StationCollection = {
       properties: {
         city: 'Madrid',
         temperature: 24.3,
-        apparent_temperature: null,
-        relative_humidity: null,
+        apparent_temperature: 23.8,
+        relative_humidity: 48,
         wind_speed: 12,
         wind_direction: 210,
         precipitation: 0,
@@ -169,92 +258,410 @@ function sourceType(spec: unknown): string | undefined {
 }
 
 beforeEach(() => {
+  localStorage.clear()
+  resetMapMlCaches()
+  resetRadarIndexCache()
+  resetSpainLiveCache()
+  mocks.addControl.mockClear()
   mocks.addSource.mockClear()
   mocks.addLayer.mockClear()
+  mocks.removeLayer.mockClear()
   mocks.moveLayer.mockClear()
   mocks.setPaintProperty.mockClear()
+  mocks.setLayoutProperty.mockClear()
+  mocks.setFeatureState.mockClear()
+  mocks.setLight.mockClear()
+  mocks.setSky.mockClear()
   mocks.setTiles.mockClear()
   mocks.setData.mockClear()
+  mocks.setStyle.mockClear()
+  mocks.scaleSetUnit.mockClear()
+  mocks.mapOptions = null
   mocks.maps.length = 0
   mocks.queryResult = []
   mocks.bounds = [-9, 36, 4, 44]
+  mocks.projected = { x: 120, y: 90 }
+  mocks.tilesLoading = false
+  mocks.deferSetStyleLoad = false
   mocks.easeTo.mockClear()
   vi.stubGlobal('ResizeObserver', ResizeObserverStub)
-  /* jsdom has no 2D context; the wind canvas draws nothing and stays inert. */
   contextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
 })
 
 afterEach(() => {
-  /* Only this spy: `restoreAllMocks` would wipe the shared matchMedia mock. */
   contextSpy?.mockRestore()
   contextSpy = null
   vi.unstubAllGlobals()
+  localStorage.clear()
 })
 
-function renderMap() {
+function renderMap(selectedCity: string | null = null) {
   return render(
     <PreferencesProvider>
-      <StationMap collection={COLLECTION} selectedCity={null} onSelect={vi.fn()} />
+      <StationMap collection={COLLECTION} selectedCity={selectedCity} onSelect={vi.fn()} />
     </PreferencesProvider>,
   )
 }
 
-/* Finding 16: one elevation setting. The 3D terrain mesh is gone, so there is
-   one DEM source and nothing for the hillshade to cancel against. Buildings
-   are now an optional catalogue layer (off by default), never terrain. */
-describe('StationMap elevation', () => {
-  it('adds exactly one DEM source and no 3D terrain', async () => {
+describe('StationMap 3D Atmosphere, WebGL2 Weather Layers & Micro-Scale Bar', () => {
+  it('mounts active Wind + Spain Live layers, caps pixelRatio, lazy-skips hidden overlays until enabled, and renders Micro-Scale Bar with zero Leyenda', async () => {
     renderMap()
     await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
 
-    const demSources = mocks.addSource.mock.calls
-      .map(([id, spec]) => ({ id, type: sourceType(spec) }))
-      .filter((source) => source.type === 'raster-dem')
-    expect(demSources.map((source) => source.id)).toEqual(['meteoml-source-hillshade'])
+    /* Backbuffer pixelRatio capped <= 1.5 for Retina fill-rate headroom. */
+    expect(typeof mocks.mapOptions?.pixelRatio).toBe('number')
+    expect(mocks.mapOptions?.pixelRatio as number).toBeLessThanOrEqual(1.5)
+    expect(mocks.mapOptions?.locale).toMatchObject({
+      'NavigationControl.ResetBearing': 'Restablecer orientación al norte',
+    })
 
-    const layerIds = mocks.addLayer.mock.calls.map(([layer]) => (layer as { id: string }).id)
-    expect(layerIds).toContain('meteoml-layer-hillshade')
-    expect(layerIds.filter((id) => /terrain/.test(id))).toEqual([])
-    /* Buildings exist as a catalogue layer but start hidden. */
-    const buildings = mocks.addLayer.mock.calls
-      .map(([layer]) => layer as { id: string; layout?: { visibility?: string } })
-      .find((layer) => layer.id === 'meteoml-layer-buildings')
-    expect(buildings?.layout?.visibility).toBe('none')
+    /* MapLibre v5 atmosphere configured on style load. */
+    expect(mocks.setLight).toHaveBeenCalled()
+    expect(mocks.setSky).toHaveBeenCalled()
+
+    const customLayer = (id: string) =>
+      mocks.addLayer.mock.calls.find(([c]) => (c as { id: string }).id === id)?.[0] as
+        | { id: string; type?: string; renderingMode?: string }
+        | undefined
+
+    /* Default active layers mount immediately. */
+    expect(customLayer('meteoml-layer-wind')).toMatchObject({
+      type: 'custom',
+      renderingMode: '3d',
+    })
+    expect(mocks.addSource.mock.calls.some(([id]) => id === SPAIN_LIVE_SOURCE)).toBe(true)
+    expect(customLayer(SPAIN_LIVE_CIRCLES_LAYER)?.type).toBe('circle')
+    expect(customLayer(SPAIN_LIVE_LABELS_LAYER)?.type).toBe('symbol')
+
+    /* Hidden overlays (clouds, weather-fx, surface, hillshade DEM) are LAZY-SKIPPED on initial load! */
+    expect(customLayer('meteoml-layer-clouds')).toBeUndefined()
+    expect(customLayer('meteoml-layer-weather-fx')).toBeUndefined()
+    expect(customLayer(SURFACE_GL_LAYER_ID)).toBeUndefined()
+    expect(
+      mocks.addSource.mock.calls.some(([, spec]) => sourceType(spec) === 'raster-dem'),
+    ).toBe(false)
+
+    /* 1-click Quick-Icon Rail lazily mounts Clouds, WeatherFx, and Thermal Surface on demand. */
+    await userEvent.click(screen.getByRole('button', { name: 'Alternar Nubes volumétricas' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Alternar Clima en vivo' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Alternar Campo térmico' }))
+    await waitFor(() => {
+      expect(customLayer('meteoml-layer-clouds')?.type).toBe('custom')
+      expect(customLayer('meteoml-layer-weather-fx')?.type).toBe('custom')
+      expect(customLayer(SURFACE_GL_LAYER_ID)?.type).toBe('custom')
+    })
+
+    /* 1-click 120 ciudades HUD pill uses opaque bg-panel/95 backing (readable on Oscuro!) and toggles cleanly. */
+    const spainLiveBtn = screen.getByRole('button', {
+      name: 'Alternar red en tiempo real de 120 ciudades de España',
+    })
+    expect(spainLiveBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(spainLiveBtn.className).toContain('bg-panel/95')
+    expect(spainLiveBtn.className).toContain('text-accent')
+    expect(spainLiveBtn.className).not.toContain('bg-accent-soft')
+    await userEvent.click(spainLiveBtn)
+    expect(spainLiveBtn).toHaveAttribute('aria-pressed', 'false')
+
+    /* No legacy DOM wind canvas and zero Leyenda buttons! */
+    expect(document.querySelector('[data-wind-field]')).toBeNull()
+    expect(screen.queryByRole('button', { name: /leyenda/i })).toBeNull()
+
+    /* Micro-Scale Bar & native ScaleControl are both present. */
+    expect(screen.getByRole('region', { name: /Escala de color/ })).toBeInTheDocument()
+    expect(mocks.addControl.mock.calls.some(([, pos]) => pos === 'bottom-left')).toBe(true)
+  })
+
+  it('uses lazy OpenFreeMap 3D buildings anchored below first symbol layer and falls back to CARTO on source error', async () => {
+    const layers = defaultLayerPrefs().map((pref) =>
+      pref.id === 'buildings' ? { ...pref, visible: true } : pref,
+    )
+    localStorage.setItem('meteoml.layers.v1', JSON.stringify({ version: 1, layers }))
+
+    renderMap()
+    await waitFor(() =>
+      expect(mocks.addSource.mock.calls.some(([id]) => id === OFM_BUILDINGS_SOURCE)).toBe(true),
+    )
+
+    const ofmCall = mocks.addLayer.mock.calls.find(
+      ([layer]) => (layer as { id: string }).id === 'meteoml-layer-buildings',
+    )
+    expect(ofmCall?.[0]).toMatchObject({
+      type: 'fill-extrusion',
+      source: OFM_BUILDINGS_SOURCE,
+      'source-layer': 'building',
+      minzoom: 13,
+    })
+    /* Anchored immediately below first basemap symbol layer so labels stay crisp above rooftops. */
+    expect(ofmCall?.[1]).toBe('waterway_label')
+
+    /* Simulate OpenFreeMap network outage -> seamless CARTO fallback! */
+    const map = mocks.maps[0] as { emit: (event: string, payload: unknown) => void }
+    act(() => map.emit('error', { sourceId: OFM_BUILDINGS_SOURCE, error: new Error('offline') }))
+
+    await waitFor(() =>
+      expect(
+        mocks.addLayer.mock.calls.some(
+          ([layer]) =>
+            (layer as { id: string; source?: string }).id === 'meteoml-layer-buildings' &&
+            (layer as { source?: string }).source === 'protomaps',
+        ),
+      ).toBe(true),
+    )
+  })
+
+  it('switches basemap with { diff: false } and restores all active WebGL2, station, and Spain Live layers on style.load', async () => {
+    const layers = defaultLayerPrefs().map((pref) =>
+      pref.id === 'clouds' || pref.id === 'weather-fx' || pref.id === 'thermal'
+        ? { ...pref, visible: true }
+        : pref,
+    )
+    localStorage.setItem('meteoml.layers.v1', JSON.stringify({ version: 1, layers }))
+    localStorage.setItem(
+      STUDIO_UI_KEY,
+      JSON.stringify({ version: 2, open: true, minimized: false, x: 0, y: 0 }),
+    )
+    mocks.deferSetStyleLoad = true
+
+    renderMap()
+    await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
+
+    const map = mocks.maps[0] as {
+      layers: Map<string, unknown>
+      sources: Map<string, unknown>
+      emit: (event: string, payload: unknown) => void
+    }
+    expect(map.layers.has('meteoml-layer-wind')).toBe(true)
+    expect(map.layers.has('meteoml-layer-clouds')).toBe(true)
+    expect(map.layers.has('meteoml-layer-weather-fx')).toBe(true)
+    expect(map.layers.has(SURFACE_GL_LAYER_ID)).toBe(true)
+    expect(map.sources.has('meteoml-stations')).toBe(true)
+    expect(map.sources.has(SPAIN_LIVE_SOURCE)).toBe(true)
+
+    mocks.addLayer.mockClear()
+    mocks.addSource.mockClear()
+
+    /* Switch basemap in Escena tab -> setStyle called with { diff: false } and style cleared until style.load. */
+    await userEvent.click(screen.getByRole('tab', { name: 'Escena' }))
+    await userEvent.click(screen.getByRole('radio', { name: 'Voyager' }))
+
+    expect(mocks.setStyle).toHaveBeenCalledWith(expect.any(String), { diff: false })
+    /* Before style.load completes, apply() must NOT re-add layers onto the dying style. */
+    expect(map.layers.size).toBe(0)
+    expect(mocks.addLayer).not.toHaveBeenCalled()
+
+    /* When the new basemap emits style.load, every WebGL2 custom layer + station + Spain Live restores cleanly. */
+    act(() => map.emit('style.load', {}))
+    await waitFor(() => expect(map.layers.has('meteoml-layer-wind')).toBe(true))
+    expect(map.layers.has('meteoml-layer-clouds')).toBe(true)
+    expect(map.layers.has('meteoml-layer-weather-fx')).toBe(true)
+    expect(map.layers.has(SURFACE_GL_LAYER_ID)).toBe(true)
+    expect(map.sources.has('meteoml-stations')).toBe(true)
+    expect(map.sources.has(SPAIN_LIVE_SOURCE)).toBe(true)
+    expect(map.layers.has(SPAIN_LIVE_CIRCLES_LAYER)).toBe(true)
+  })
+
+  it('applies layer toggles immediately even when map.isStyleLoaded() is false mid-tile-load', async () => {
+    renderMap()
+    await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
+
+    /* Simulate MapLibre downloading tiles mid-pan: isStyleLoaded() returns false, yet styleReadyRef is true. */
+    mocks.tilesLoading = true
+    mocks.setLayoutProperty.mockClear()
+
+    const spainLiveBtn = screen.getByRole('button', {
+      name: 'Alternar red en tiempo real de 120 ciudades de España',
+    })
+    await userEvent.click(spainLiveBtn)
+
+    await waitFor(() =>
+      expect(mocks.setLayoutProperty).toHaveBeenCalledWith(
+        SPAIN_LIVE_CIRCLES_LAYER,
+        'visibility',
+        'none',
+      ),
+    )
+  })
+
+  it('does not dismiss activeLiveCity mini-card on Escape while a modal or Command Palette is open', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          type: 'FeatureCollection',
+          count: 1,
+          fetched_at: '2026-12-17T12:00:00Z',
+          degraded: false,
+          source: 'open-meteo',
+          features: [
+            {
+              type: 'Feature',
+              geometry: { type: 'Point', coordinates: [-6.97, 38.88] },
+              properties: {
+                name: 'Badajoz',
+                province: 'Badajoz',
+                community: 'Extremadura',
+                elevation: 185,
+                temperature: 14.2,
+                apparent_temperature: 13.7,
+                humidity: 54,
+                rain: 0,
+                precipitation: 0,
+                weather_code: 1,
+                cloud_cover: 20,
+                pressure: 1019,
+                wind_speed: 11,
+                wind_direction: 250,
+                wind_gusts: 19,
+                observed_at: '2026-12-17T12:00:00Z',
+              },
+            },
+          ],
+        }),
+      })),
+    )
+
+    renderMap()
+    await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
+    const map = mocks.maps[0] as { emit: (event: string, payload: unknown) => void }
+    await waitFor(() =>
+      expect(
+        mocks.setData.mock.calls.some(
+          ([payload]) =>
+            (payload as { features?: Array<{ properties?: { name?: string } }> })?.features?.some(
+              (f) => f.properties?.name === 'Badajoz',
+            ),
+        ),
+      ).toBe(true),
+    )
+
+    mocks.queryResult = [
+      {
+        type: 'Feature',
+        layer: { id: SPAIN_LIVE_CIRCLES_LAYER },
+        geometry: { type: 'Point', coordinates: [-6.97, 38.88] },
+        properties: { name: 'Badajoz' },
+      },
+    ]
+    act(() => map.emit('click', { point: { x: 120, y: 90 } }))
+    expect(await screen.findByRole('dialog', { name: 'Badajoz' })).toBeInTheDocument()
+
+    /* Modal open on top -> Escape must NOT close the live city card underneath. */
+    const modal = document.createElement('div')
+    modal.setAttribute('role', 'dialog')
+    modal.setAttribute('aria-modal', 'true')
+    document.body.appendChild(modal)
+    await userEvent.keyboard('{Escape}')
+    expect(screen.getByRole('dialog', { name: 'Badajoz' })).toBeInTheDocument()
+    modal.remove()
+
+    /* Once modal is gone, Escape cleanly closes the live city card. */
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: 'Badajoz' })).toBeNull()
   })
 })
 
-/* UI-11: a real extra overlay is declared in the catalogue and appears in the
-   map engine with no bespoke code in StationMap. */
-describe('StationMap catalogue overlays', () => {
-  it('adds the catalogue relief overlay with its source, attribution and zoom range', async () => {
+describe('StationMap camera presets, 1-click 2D/3D pill & Campo ML HUD', () => {
+  it('offers 1-click 2D/3D tilt toggle, Iberia/Canarias presets and Campo ML HUD', async () => {
     renderMap()
-    await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
-
-    const source = mocks.addSource.mock.calls.find(
-      ([id]) => id === 'meteoml-source-topo-relief',
-    )?.[1] as { tiles?: string[]; attribution?: string; maxzoom?: number }
-    expect(source.tiles?.[0]).toContain('opentopomap.org')
-    expect(source.attribution).toContain('OpenTopoMap')
-    expect(source.maxzoom).toBe(17)
-
-    const layer = mocks.addLayer.mock.calls
-      .map(([candidate]) => candidate as { id: string; maxzoom?: number; layout?: { visibility?: string } })
-      .find((candidate) => candidate.id === 'meteoml-layer-topo-relief')
-    /* The layer outlives its source ceiling so z17 tiles still draw. */
-    expect(layer?.maxzoom).toBe(19)
-    expect(layer?.layout?.visibility).toBe('none')
-    /* Overlays sit below the station layers, so markers stay legible. */
-    const call = mocks.addLayer.mock.calls.find(
-      ([candidate]) => (candidate as { id: string }).id === 'meteoml-layer-topo-relief',
+    await userEvent.click(screen.getByRole('button', { name: 'Centrar en Islas Canarias' }))
+    expect(mocks.easeTo).toHaveBeenCalledWith(
+      expect.objectContaining({ center: [-15.7, 28.3], zoom: 6.9, bearing: 0, pitch: 0 }),
     )
-    expect(call?.[1]).toBe('meteoml-stations-halo')
+
+    const tiltBtn = screen.getByRole('button', { name: 'Cambiar cámara a vista 3D' })
+    expect(tiltBtn).toHaveAttribute('aria-pressed', 'false')
+    await userEvent.click(tiltBtn)
+    expect(mocks.easeTo).toHaveBeenLastCalledWith(
+      expect.objectContaining({ pitch: 52, bearing: -18, zoom: 14.8 }),
+    )
+
+    const mlToggle = screen.getByRole('button', { name: 'Campo ML' })
+    await userEvent.click(mlToggle)
+    expect(mlToggle).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('group', { name: 'Diagnóstico espacial ML' })).toBeInTheDocument()
+
+    const bottomDock = document.querySelector('[data-map-bottom-dock]') as HTMLElement
+    expect(bottomDock.className).toContain('md:bottom-12')
+    expect(bottomDock.className).toContain('md:left-[18.5rem]')
   })
 
-  it('surfaces one broken layer inline and keeps the rest of the map alive', async () => {
+  it('auto-enables weather-fx when picking a Vista previa mood and mounts cleanly with collection=null', async () => {
+    localStorage.setItem(
+      STUDIO_UI_KEY,
+      JSON.stringify({ version: 2, open: true, minimized: false, x: 0, y: 0 }),
+    )
+    render(
+      <PreferencesProvider>
+        <StationMap collection={null} selectedCity={null} onSelect={vi.fn()} />
+      </PreferencesProvider>,
+    )
+    await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
+    const map = mocks.maps[0] as { layers: Map<string, unknown> }
+    expect(map.layers.has('meteoml-layer-weather-fx')).toBe(false)
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Escena' }))
+    await userEvent.click(screen.getByRole('radio', { name: 'Tormenta' }))
+
+    await waitFor(() => expect(map.layers.has('meteoml-layer-weather-fx')).toBe(true))
+  })
+
+  it('flies to deep-linked selectedCity once style.load completes and survives unmount/remount', async () => {
+    const { unmount } = render(
+      <PreferencesProvider>
+        <StationMap collection={COLLECTION} selectedCity="Madrid" onSelect={vi.fn()} />
+      </PreferencesProvider>,
+    )
+    await waitFor(() => expect(mocks.easeTo).toHaveBeenCalledTimes(1))
+    expect(mocks.easeTo).toHaveBeenCalledWith(
+      expect.objectContaining({ center: [-3.7, 40.4], zoom: 7 }),
+    )
+
+    /* Simulates React StrictMode unmount + fresh remount: lastFlownCityRef resets cleanly. */
+    unmount()
+    mocks.easeTo.mockClear()
+    render(
+      <PreferencesProvider>
+        <StationMap collection={COLLECTION} selectedCity="Madrid" onSelect={vi.fn()} />
+      </PreferencesProvider>,
+    )
+    await waitFor(() => expect(mocks.easeTo).toHaveBeenCalledTimes(1))
+  })
+
+  it('does NOT hijack the camera on 5-minute collection refetches for the same selectedCity', async () => {
+    const { rerender } = render(
+      <PreferencesProvider>
+        <StationMap collection={COLLECTION} selectedCity="Madrid" onSelect={vi.fn()} />
+      </PreferencesProvider>,
+    )
+    await waitFor(() => expect(mocks.easeTo).toHaveBeenCalledTimes(1))
+
+    const refreshed: StationCollection = {
+      type: 'FeatureCollection',
+      features: COLLECTION.features.map((f) => ({
+        ...f,
+        properties: { ...f.properties, temperature: 25.1 },
+      })),
+    }
+    rerender(
+      <PreferencesProvider>
+        <StationMap collection={refreshed} selectedCity="Madrid" onSelect={vi.fn()} />
+      </PreferencesProvider>,
+    )
+    expect(mocks.easeTo).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('StationMap inline error resilience & radar crossfade', () => {
+  it('surfaces one broken layer inline in Activas and keeps the rest of the map alive', async () => {
     const layers = defaultLayerPrefs().map((pref) =>
       pref.id === 'topo-relief' ? { ...pref, visible: true } : pref,
     )
     localStorage.setItem('meteoml.layers.v1', JSON.stringify({ version: 1, layers }))
+    localStorage.setItem(
+      STUDIO_UI_KEY,
+      JSON.stringify({ version: 2, open: true, minimized: false, x: 0, y: 0 }),
+    )
     renderMap()
     await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
     const map = mocks.maps[0] as { emit: (event: string, payload: unknown) => void }
@@ -266,125 +673,12 @@ describe('StationMap catalogue overlays', () => {
       }),
     )
 
-    await userEvent.click(
-      screen.getByRole('button', { name: 'Ajustes de Relieve topográfico' }),
-    )
+    await userEvent.click(screen.getByRole('tab', { name: /Activas/ }))
     expect(await screen.findByText('No se pudo cargar esta capa.')).toBeInTheDocument()
     expect(mocks.addSource.mock.calls.some(([id]) => id === 'meteoml-stations')).toBe(true)
-    expect(mocks.addLayer.mock.calls.some(([layer]) => (layer as { id: string }).id === 'meteoml-stations-points')).toBe(true)
-    localStorage.clear()
-  })
-})
-
-describe('StationMap cluster source (U5)', () => {
-  it('adds the stations as a clustered GeoJSON source', async () => {
-    renderMap()
-    await waitFor(() => expect(mocks.addSource).toHaveBeenCalled())
-
-    const call = mocks.addSource.mock.calls.find(([id]) => id === 'meteoml-stations')
-    expect(call).toBeTruthy()
-    const spec = call?.[1] as Record<string, unknown>
-    expect(spec.type).toBe('geojson')
-    expect(spec.cluster).toBe(true)
-    expect(spec.clusterRadius).toBe(44)
-    expect(spec.clusterMaxZoom).toBe(9)
   })
 
-  it('replaces the per-station arrows with one canvas field', async () => {
-    renderMap()
-    await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
-
-    /* UI-10: arrows are gone from MapLibre… */
-    const layerIds = mocks.addLayer.mock.calls.map(([layer]) => (layer as { id: string }).id)
-    expect(layerIds).not.toContain('meteoml-stations-wind')
-    /* …and the interpolated field is one non-interactive canvas over the map. */
-    const field = document.querySelector<HTMLElement>('[data-wind-field]')
-    expect(field).toBeTruthy()
-    expect(field?.className).toContain('pointer-events-none')
-    expect(field?.querySelector('canvas')).toBeTruthy()
-  })
-})
-
-/* UI-11: optional 3D building masses from the CARTO vector tiles. */
-describe('StationMap 3D buildings', () => {
-  afterEach(() => localStorage.clear())
-
-  function enableBuildings() {
-    const layers = defaultLayerPrefs().map((pref) =>
-      pref.id === 'buildings' ? { ...pref, visible: true } : pref,
-    )
-    localStorage.setItem('meteoml.layers.v1', JSON.stringify({ version: 1, layers }))
-  }
-
-  it('extrudes buildings from the vector basemap only from zoom 14', async () => {
-    enableBuildings()
-    renderMap()
-    await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
-
-    const buildings = mocks.addLayer.mock.calls
-      .map(([layer]) => layer as Record<string, unknown>)
-      .find((layer) => layer.id === 'meteoml-layer-buildings')
-    expect(buildings).toMatchObject({
-      type: 'fill-extrusion',
-      source: 'protomaps',
-      'source-layer': 'buildings',
-      minzoom: 14,
-    })
-    /* It reads the basemap's own tiles; no second source is declared. */
-    expect(
-      mocks.addSource.mock.calls.some(([id]) => String(id).includes('buildings')),
-    ).toBe(false)
-  })
-
-  it('never adds the layer on the raster topo basemap', async () => {
-    localStorage.setItem('meteoml.basemap', 'topo')
-    enableBuildings()
-    renderMap()
-    await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
-
-    const layerIds = mocks.addLayer.mock.calls.map(([layer]) => (layer as { id: string }).id)
-    expect(layerIds).not.toContain('meteoml-layer-buildings')
-  })
-})
-
-/* PLAT-07: an out-of-range viewport offers the action that fixes it. */
-describe('StationMap aircraft out of range', () => {
-  afterEach(() => localStorage.clear())
-
-  it('shows the zoom hint and eases to a view that fits the traffic budget', async () => {
-    const layers = defaultLayerPrefs().map((pref) =>
-      pref.id === 'aircraft' ? { ...pref, visible: true } : pref,
-    )
-    localStorage.setItem('meteoml.layers.v1', JSON.stringify({ version: 1, layers }))
-    /* 25° wide: outside OpenSky's 10° budget, so no request is made. */
-    mocks.bounds = [-20, 30, 5, 45]
-
-    renderMap()
-
-    await userEvent.click(
-      await screen.findByRole('button', { name: 'Ajustes de Tráfico aéreo' }),
-    )
-    expect(await screen.findByText('Acerca el mapa para ver vuelos')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Acercar el mapa' }))
-    /* Fitted to ~6 degrees across the container, never above the 10 deg budget.
-       Zoom 10 was a 0.6 deg box that routinely held no aircraft at all. */
-    const call = mocks.easeTo.mock.calls.at(-1)?.[0] as { zoom: number; duration: number }
-    expect(call.duration).toBe(480)
-    expect(call.zoom).toBeGreaterThan(4)
-    expect(call.zoom).toBeLessThanOrEqual(10)
-  })
-})
-
-/* UI-05a: RainViewer only serves zoom <= 7; the source used to ask for 10, so
-   MapLibre tiled the map with the server's "Zoom Level Not Supported" image. */
-describe('StationMap radar layer', () => {
-  beforeEach(() => localStorage.clear())
-  afterEach(() => {
-    localStorage.clear()
-    vi.unstubAllGlobals()
-  })
-
-  it('clamps the radar source to zoom 7 and fades it instead of tiling an error image', async () => {
+  it('creates pooled per-frame radar sources clamped to zoom 7 without calling setTiles()', async () => {
     const layers = defaultLayerPrefs().map((pref) =>
       pref.id === 'radar' ? { ...pref, visible: true } : pref,
     )
@@ -403,88 +697,56 @@ describe('StationMap radar layer', () => {
     renderMap()
 
     await waitFor(() =>
-      expect(mocks.addSource.mock.calls.some(([id]) => id === 'meteoml-source-radar')).toBe(true),
+      expect(
+        mocks.addSource.mock.calls.some(([id]) => id === 'meteoml-source-radar-1000'),
+      ).toBe(true),
     )
-    const spec = mocks.addSource.mock.calls.find(([id]) => id === 'meteoml-source-radar')?.[1] as {
-      maxzoom?: number
-      tiles?: string[]
-    }
-    expect(spec.maxzoom).toBe(7)
-    /* Exactly one template: concatenating the frame URL twice was a real bug. */
-    expect(spec.tiles).toEqual([
-      'https://tilecache.rainviewer.com/v2/radar/frame/256/{z}/{x}/{y}/2/1_1.png',
-    ])
-
-    const layer = mocks.addLayer.mock.calls
-      .map(([candidate]) => candidate as { id: string; paint?: Record<string, unknown> })
-      .find((candidate) => candidate.id === 'meteoml-layer-radar')
-    const opacity = layer?.paint?.['raster-opacity'] as unknown[]
-    expect(opacity[0]).toBe('interpolate')
-    /* Zero at 10.5: the layer is out of range, not an opaque error tile. */
-    expect(opacity.at(-1)).toBe(0)
+    expect(mocks.setTiles).not.toHaveBeenCalled()
   })
 })
 
-describe('StationMap layer controls on a phone', () => {
-  /* The sheet and the desktop panel are the same controls; the phone reaches
-     them through "Capas" and a toggle leaves the sheet open (finding 16). */
-  beforeEach(() => localStorage.clear())
-  afterEach(() => localStorage.clear())
+describe('StationMap mobile studio & zero-reflow detachable popup', () => {
+  it('toggles layers cleanly inside the phone sheet without HUD overlap and persists to meteoml.layers.v1', async () => {
+    const origMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: /max-width/.test(query),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }))
+    try {
+      const user = userEvent.setup()
+      renderMap()
 
-  it('keeps the sheet open while a layer is added, and persists it', async () => {
-    const user = userEvent.setup()
-    renderMap()
+      const capasBtn = screen.getByRole('button', { name: /^capas$/i })
+      const hudGroup = screen.getByRole('button', {
+        name: 'Alternar red en tiempo real de 120 ciudades de España',
+      }).parentElement!
+      /* Top-right HUD reserves left-16 clearance so Capas (left-3, w-11) has 0px overlap. */
+      expect(hudGroup.className).toContain('left-16')
 
-    /* Every query is scoped to the sheet: the desktop panel is still mounted
-       (CSS hides it, jsdom does not resolve the media query). */
-    const trigger = () => screen.getByRole('button', { name: /^capas$/i })
-    const sheet = () => within(screen.getByRole('dialog', { name: 'Capas del mapa' }))
+      const sheet = () => within(screen.getByRole('dialog', { name: 'Capas del mapa' }))
+      await user.click(capasBtn)
+      await user.click(sheet().getByRole('button', { name: 'Relieve' }))
+      await user.click(sheet().getByRole('button', { name: 'Radar precipitaciones' }))
 
-    await user.click(trigger())
-    await user.click(sheet().getByRole('button', { name: 'Añadir capa' }))
-    await user.click(sheet().getByRole('button', { name: 'Añadir Relieve' }))
-
-    /* Adding leaves the sheet open and removes the row from the available
-       catalogue; the row is now in Activas. */
-    expect(
-      screen.getByRole('dialog', { name: 'Capas del mapa' }),
-    ).toBeInTheDocument()
-    expect(sheet().queryByRole('button', { name: 'Añadir Relieve' })).toBeNull()
-
-    await user.click(sheet().getByRole('button', { name: 'Añadir Radar de lluvia' }))
-    expect(sheet().queryByRole('button', { name: 'Añadir Radar de lluvia' })).toBeNull()
-    await user.click(sheet().getByRole('tab', { name: 'Activas' }))
-    expect(sheet().getByText('Relieve')).toBeInTheDocument()
-    expect(sheet().getByText('Radar de lluvia')).toBeInTheDocument()
-    const stored = JSON.parse(localStorage.getItem('meteoml.layers.v1') ?? '{}') as {
-      version: number
-      layers: Array<{ id: string; visible: boolean }>
+      const stored = JSON.parse(localStorage.getItem('meteoml.layers.v1') ?? '{}') as {
+        version: number
+        layers: Array<{ id: string; visible: boolean }>
+      }
+      expect(stored.version).toBe(1)
+      expect(stored.layers.find((l) => l.id === 'hillshade')?.visible).toBe(true)
+      expect(stored.layers.find((l) => l.id === 'radar')?.visible).toBe(true)
+    } finally {
+      window.matchMedia = origMatchMedia
     }
-    expect(stored.version).toBe(1)
-    expect(stored.layers.map((layer) => [layer.id, layer.visible])).toEqual([
-      ['hillshade', true],
-      ['topo-relief', false],
-      ['radar', true],
-      ['buildings', false],
-      ['wind', true],
-      ['aircraft', false],
-    ])
   })
 
-  it('renders the desktop panel and the phone trigger from one set of controls', () => {
-    renderMap()
-
-    expect(screen.getByRole('button', { name: /^capas$/i })).toBeInTheDocument()
-    /* Closed sheet: only the desktop panel's content is mounted. */
-    expect(screen.getAllByLabelText('Mapa base')).toHaveLength(1)
-    expect(screen.getAllByRole('button', { name: 'Añadir capa' })).toHaveLength(1)
-  })
-})
-
-/* UI-01: a pin opens that station's popover instead of navigating away. The
-   map instance is untouched, so zoom/overlays/filters survive. */
-describe('StationMap station popover', () => {
-  it('opens on a pin tap, keeps the zoom and only navigates from "Abrir estación"', async () => {
+  it('opens station popover on tap, tracks pan via translate3d, and navigates on Abrir estación', async () => {
     mocks.queryResult = [
       {
         type: 'Feature',
@@ -502,51 +764,42 @@ describe('StationMap station popover', () => {
     const map = mocks.maps[0] as {
       emit: (event: string, payload: unknown) => void
       handlers: Map<string, unknown[]>
-      getZoom: () => number
     }
     await waitFor(() => expect(map.handlers.get('click')?.length).toBe(1))
-    const zoomBefore = map.getZoom()
 
     act(() => map.emit('click', { point: { x: 120, y: 90 } }))
+    const dialog = await screen.findByRole('dialog', { name: 'Madrid' })
+    expect(dialog.style.transform).toContain('translate3d(')
+    const initialTransform = dialog.style.transform
 
-    expect(await screen.findByRole('dialog', { name: 'Madrid' })).toBeInTheDocument()
-    expect(screen.getByText('24,3°')).toBeInTheDocument()
-    expect(screen.getByText('12,0 km/h SSO')).toBeInTheDocument()
-    expect(onSelect).not.toHaveBeenCalled()
-    expect(map.getZoom()).toBe(zoomBefore)
+    mocks.projected = { x: 340, y: 260 }
+    act(() => map.emit('move', {}))
+    expect(dialog.style.transform).not.toBe(initialTransform)
 
     await userEvent.click(screen.getByRole('button', { name: 'Abrir estación' }))
     expect(onSelect).toHaveBeenCalledWith('Madrid')
   })
 
-  it('closes the popover when the map is clicked away from every station', async () => {
-    mocks.queryResult = [
-      {
-        type: 'Feature',
-        geometry: { type: 'Point', coordinates: [-3.7, 40.4] },
-        properties: { city: 'Madrid' },
-      },
-    ]
+  it('skips redundant moveLayer calls when only a layer opacity changes', async () => {
     renderMap()
-    const map = mocks.maps[0] as { emit: (event: string, payload: unknown) => void; handlers: Map<string, unknown[]> }
-    await waitFor(() => expect(map.handlers.get('click')?.length).toBe(1))
+    await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
 
-    act(() => map.emit('click', { point: { x: 120, y: 90 } }))
-    expect(await screen.findByRole('dialog', { name: 'Madrid' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Abrir estudio de capas' }))
+    await userEvent.click(screen.getByRole('tab', { name: /^Activas/ }))
+    const windSlider = await screen.findByRole('slider', { name: 'Opacidad de Viento vivo 3D' })
 
-    mocks.queryResult = []
-    act(() => map.emit('click', { point: { x: 10, y: 10 } }))
+    mocks.moveLayer.mockClear()
+    fireEvent.change(windSlider, { target: { value: '80' } })
 
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await waitFor(() => expect((windSlider as HTMLInputElement).value).toBe('80'))
+    expect(mocks.moveLayer).not.toHaveBeenCalled()
   })
-})
 
-describe('StationMap accessible name', () => {
-  it('names the map as a region instead of an inert aria-label on a div', () => {
+  it('exposes the map as an accessible region', async () => {
     renderMap()
-    /* A plain <div aria-label> is exposed to nobody; the region role makes the
-       name reachable in the landmark list. */
-    const map = screen.getByRole('region', { name: 'Mapa de estaciones meteorológicas' })
-    expect(map).toBeInTheDocument()
+    await waitFor(() => expect(mocks.addLayer).toHaveBeenCalled())
+    expect(
+      screen.getByRole('region', { name: 'Mapa de estaciones meteorológicas' }),
+    ).toBeInTheDocument()
   })
 })

@@ -67,7 +67,7 @@ describe('fetchAircraft', () => {
     const result = await fetchAircraft('-4.2,39.4,-3.8,39.9')
 
     expect(fetchMock).toHaveBeenCalledWith(
-      '/api/map/aircraft?bbox=-4.2%2C39.4%2C-3.8%2C39.9',
+      '/api/v1/map/aircraft?bbox=-4.2%2C39.4%2C-3.8%2C39.9',
       expect.objectContaining({ headers: { Accept: 'application/json' } }),
     )
     expect(result.aircraft[0].callsign).toBe('IBE123')

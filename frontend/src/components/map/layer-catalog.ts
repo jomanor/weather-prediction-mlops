@@ -1,37 +1,73 @@
-import type { RampName } from '@/lib/ramps'
+import {
+  BAROMETRIC_DOMAIN,
+  HUMIDITY_DOMAIN,
+  ML_DELTA_DOMAIN,
+  ML_RAIN_DOMAIN,
+  barometricHexStops,
+  humidityHexStops,
+  mlDeltaHexStops,
+  mlRainHexStops,
+  type RampName,
+} from '@/lib/ramps'
 
 /**
- * UI-11: the map's layers, declared once.
+ * Single source of truth for all 16 real-data map overlays plus the fixed
+ * station layer.
  *
- * The control renders whatever is in this catalogue (`userToggle`), and the map
- * engine builds sources/layers from the same entries, so adding an overlay is
- * one object here — no new JSX, no second source spec. Each entry carries its
- * own kind, source tiles, attribution, zoom range, default visibility/opacity
- * and optional legend/notice, which is also what the inline error handler keys
- * off (source id → layer id).
+ * Every entry declares its category, icon key, optional `exclusiveGroup`
+ * (`'surface'` guarantees at most one continuous scalar surface fill is active
+ * at a time so the map stays legible, while atmosphere/synoptic/3D layers stack
+ * freely), zoom range, default visibility/opacity, and attribution.
  *
- * The array is ordered bottom → top in MapLibre's stack; the control reverses
- * it so the user sees the topmost layer first.
+ * Array order is bottom -> top in MapLibre's render stack; UI lists reverse it
+ * so the topmost layer appears first.
  */
 
 export type LayerKind = 'raster' | 'vector'
+
+export type LayerCategory = 'atmosphere' | 'surface' | 'synoptic' | 'mlops' | 'context'
+
+export type LayerIconKey =
+  | 'wind'
+  | 'cloud-rain'
+  | 'cloud'
+  | 'building'
+  | 'thermometer'
+  | 'flame'
+  | 'droplets'
+  | 'gauge'
+  | 'activity'
+  | 'umbrella'
+  | 'radar'
+  | 'sun-moon'
+  | 'waves'
+  | 'mountain'
+  | 'map'
+  | 'plane'
+  | 'globe'
+  | 'pin'
+
 export type LayerRenderer =
   | 'raster'
   | 'hillshade'
   | 'stations'
+  | 'spain-live'
   | 'aircraft'
   | 'wind'
+  | 'clouds'
+  | 'weather-fx'
   | 'buildings'
+  | 'thermal'
+  | 'apparent'
+  | 'humidity'
+  | 'barometric'
+  | 'isobars'
+  | 'terminator'
+  | 'ml-skill'
+  | 'ml-rain'
 
 export interface LayerSourceSpec {
-  /* `basemap` is a layer drawn from the active vector basemap's own source
-     (`protomaps`); there is no source of our own to add or attribute. */
   type: 'raster' | 'raster-dem' | 'geojson' | 'basemap'
-  /**
-   * Tile templates. `{radar}` is filled with the live RainViewer frame; a
-   * layer whose template is unresolved is not added yet (the index may still
-   * be loading), rather than added with a broken URL.
-   */
   tiles?: readonly string[]
   tileSize?: number
   maxzoom?: number
@@ -44,46 +80,62 @@ export interface LayerLegendSpec {
   title: string
   hint: string
   domain?: readonly [number, number]
-  format: 'temperature' | 'wind'
+  format: 'temperature' | 'wind' | 'ml-delta' | 'percent' | 'barometric'
+  colors?: readonly string[]
 }
 
 export interface MapLayerSpec {
   id: string
   label: string
+  /** Concise label for compact scale chips and 2-col studio cards. */
+  shortLabel?: string
+  category?: LayerCategory
+  icon?: LayerIconKey
+  /** Layers sharing an exclusive group auto-swap when toggled ON. */
+  exclusiveGroup?: 'surface'
   kind: LayerKind
   renderer: LayerRenderer
   source: LayerSourceSpec
-  /** Layer visibility range; `maxzoom` is also where a `fade` ends. */
   minzoom: number
   maxzoom: number
   defaultVisible: boolean
-  /** 0–1. Hillshade maps it onto `hillshade-exaggeration`. */
   defaultOpacity: number
-  /** Raster opacity ramp: full at `from`, zero at `to`. */
   fade?: { from: number; to: number }
-  /** Gets visibility/opacity/order controls. The station layer never does. */
   userToggle: boolean
   legend?: readonly LayerLegendSpec[]
-  /** One plain sentence, shown in the catalogue while the layer is available. */
   description?: string
-  /** Non-blocking sentence shown under the row while the layer is on. */
   note?: string
-  /** Buildings only exist in the CARTO vector basemaps, not the raster topo one. */
   vectorBasemapOnly?: boolean
 }
 
-/**
- * The interpolated wind field encodes the range the network actually reports.
- * The shared 0–60 km/h token domain put every observation (1.8–12.2 km/h on
- * the live API) in its first step, so all streamlets came out the same flat
- * grey. The field colour and its legend share this domain, so they cannot drift.
- */
+/** Shared domain for the interpolated wind field and Micro-Scale Bar. */
 export const MAP_WIND_DOMAIN: readonly [number, number] = [0, 20]
+
+/**
+ * Aliases accepted by global Command Palette `meteoml:layer-toggle` events and
+ * legacy stored ids so cross-surface commands always resolve cleanly.
+ */
+const LAYER_ID_ALIASES: Readonly<Record<string, string>> = {
+  'buildings-3d': 'buildings',
+  relief: 'hillshade',
+  topo: 'topo-relief',
+  'rain-prob': 'ml-rain',
+  gusts: 'apparent',
+  'red-espana': 'spain-live',
+  '120-ciudades': 'spain-live',
+}
+
+export function resolveLayerId(id: string): string {
+  return LAYER_ID_ALIASES[id] ?? id
+}
 
 export const LAYER_CATALOG: readonly MapLayerSpec[] = [
   {
     id: 'hillshade',
-    label: 'Relieve',
+    label: 'Relieve DEM',
+    shortLabel: 'Relieve',
+    category: 'context',
+    icon: 'mountain',
     kind: 'raster',
     renderer: 'hillshade',
     source: {
@@ -99,13 +151,14 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
     defaultVisible: false,
     defaultOpacity: 0.35,
     userToggle: true,
-    description: 'Sombreado del terreno para leer el relieve.',
+    description: 'Sombreado DEM del terreno.',
   },
   {
-    /* The extra layer UI-11 asked for: a real, keyless raster added through the
-       catalogue alone. It is independent of the basemap choice. */
     id: 'topo-relief',
-    label: 'Relieve topográfico',
+    label: 'Topográfico',
+    shortLabel: 'Topográfico',
+    category: 'context',
+    icon: 'map',
     kind: 'raster',
     renderer: 'raster',
     source: {
@@ -116,18 +169,182 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
       attribution: '© OpenStreetMap · SRTM · © OpenTopoMap',
     },
     minzoom: 0,
-    /* MapLibre hides a layer at zoom >= its maxzoom, so the layer outlives the
-       source ceiling: OpenTopoMap serves z17 tiles, which must still show at
-       z17 instead of the overlay disappearing exactly there. */
     maxzoom: 19,
     defaultVisible: false,
     defaultOpacity: 0.75,
     userToggle: true,
-    description: 'Mapa topográfico raster, independiente del basemap.',
+    description: 'Mapa topográfico con curvas de nivel.',
+  },
+  {
+    id: 'thermal',
+    label: 'Campo térmico',
+    shortLabel: 'Térmico',
+    category: 'surface',
+    icon: 'thermometer',
+    exclusiveGroup: 'surface',
+    kind: 'raster',
+    renderer: 'thermal',
+    source: { type: 'geojson', attribution: 'Estaciones: API MeteoML' },
+    minzoom: 0,
+    maxzoom: 22,
+    defaultVisible: false,
+    defaultOpacity: 0.38,
+    userToggle: true,
+    description: 'Temperatura e isotermas cada 2 °C.',
+    note: 'Interpolación Barnes sobre estaciones.',
+    legend: [
+      {
+        ramp: 'temp',
+        title: 'Campo térmico',
+        hint: 'Isotermas cada 2 °C.',
+        format: 'temperature',
+      },
+    ],
+  },
+  {
+    id: 'apparent',
+    label: 'Sensación térmica',
+    shortLabel: 'Sensación',
+    category: 'surface',
+    icon: 'flame',
+    exclusiveGroup: 'surface',
+    kind: 'raster',
+    renderer: 'apparent',
+    source: { type: 'geojson', attribution: 'Estaciones: API MeteoML' },
+    minzoom: 0,
+    maxzoom: 22,
+    defaultVisible: false,
+    defaultOpacity: 0.4,
+    userToggle: true,
+    description: 'Temperatura aparente (viento y humedad).',
+    note: 'Sensación térmica por estación.',
+    legend: [
+      {
+        ramp: 'temp',
+        title: 'Sensación térmica',
+        hint: 'Temperatura aparente por estación.',
+        format: 'temperature',
+      },
+    ],
+  },
+  {
+    id: 'humidity',
+    label: 'Humedad y rocío',
+    shortLabel: 'Humedad',
+    category: 'surface',
+    icon: 'droplets',
+    exclusiveGroup: 'surface',
+    kind: 'raster',
+    renderer: 'humidity',
+    source: { type: 'geojson', attribution: 'Estaciones: API MeteoML' },
+    minzoom: 0,
+    maxzoom: 22,
+    defaultVisible: false,
+    defaultOpacity: 0.42,
+    userToggle: true,
+    description: 'Humedad relativa (0-100 %) y punto de rocío.',
+    note: 'Punto de rocío Magnus-Tetens.',
+    legend: [
+      {
+        ramp: 'rain',
+        title: 'Humedad relativa',
+        hint: 'Humedad relativa (0-100 %).',
+        domain: HUMIDITY_DOMAIN,
+        format: 'percent',
+        colors: humidityHexStops(false),
+      },
+    ],
+  },
+  {
+    id: 'barometric',
+    label: 'Tendencia 3 h (ΔP)',
+    shortLabel: 'Tendencia ΔP',
+    category: 'surface',
+    icon: 'gauge',
+    exclusiveGroup: 'surface',
+    kind: 'raster',
+    renderer: 'barometric',
+    source: { type: 'geojson', attribution: 'Estaciones: API MeteoML' },
+    minzoom: 0,
+    maxzoom: 22,
+    defaultVisible: false,
+    defaultOpacity: 0.48,
+    userToggle: true,
+    description: 'Variación de presión en 3 h.',
+    note: 'Terracota: baja; azul: sube.',
+    legend: [
+      {
+        ramp: 'temp',
+        title: 'Tendencia barométrica (3 h)',
+        hint: 'Cambio de presión en 3 h (hPa).',
+        domain: BAROMETRIC_DOMAIN,
+        format: 'barometric',
+        colors: barometricHexStops(false),
+      },
+    ],
+  },
+  {
+    id: 'ml-skill',
+    label: 'Diagnóstico ML',
+    shortLabel: 'Campo ML',
+    category: 'mlops',
+    icon: 'activity',
+    exclusiveGroup: 'surface',
+    kind: 'raster',
+    renderer: 'ml-skill',
+    source: { type: 'geojson', attribution: 'Predicciones: API MeteoML' },
+    minzoom: 0,
+    maxzoom: 22,
+    defaultVisible: false,
+    defaultOpacity: 0.65,
+    userToggle: true,
+    description: 'Residuo ML (ΔT) e IC 80 %.',
+    note: 'Azul: frío; terracota: cálido; anillos: IC 80 %.',
+    legend: [
+      {
+        ramp: 'temp',
+        title: 'Residuo de predicción (ΔT)',
+        hint: 'Centro 0 °C. Modo MAE: verde mejora AEMET.',
+        domain: ML_DELTA_DOMAIN,
+        format: 'ml-delta',
+        colors: mlDeltaHexStops(false),
+      },
+    ],
+  },
+  {
+    id: 'ml-rain',
+    label: 'Prob. lluvia ML',
+    shortLabel: 'Lluvia ML',
+    category: 'mlops',
+    icon: 'umbrella',
+    exclusiveGroup: 'surface',
+    kind: 'raster',
+    renderer: 'ml-rain',
+    source: { type: 'geojson', attribution: 'Predicciones: API MeteoML' },
+    minzoom: 0,
+    maxzoom: 22,
+    defaultVisible: false,
+    defaultOpacity: 0.55,
+    userToggle: true,
+    description: 'Probabilidad de lluvia ML (0-100 %).',
+    note: 'Horizonte +1 h a +24 h.',
+    legend: [
+      {
+        ramp: 'rain',
+        title: 'Probabilidad de lluvia ML',
+        hint: 'Probabilidad de precipitación por horizonte.',
+        domain: ML_RAIN_DOMAIN,
+        format: 'percent',
+        colors: mlRainHexStops(false),
+      },
+    ],
   },
   {
     id: 'radar',
-    label: 'Radar de lluvia',
+    label: 'Radar precipitaciones',
+    shortLabel: 'Radar precipitaciones',
+    category: 'atmosphere',
+    icon: 'radar',
     kind: 'raster',
     renderer: 'raster',
     source: {
@@ -135,7 +352,7 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
       tiles: ['{radar}'],
       tileSize: 256,
       maxzoom: 7,
-      attribution: 'Radar: RainViewer',
+      attribution: 'Radar precipitaciones: RainViewer',
     },
     minzoom: 0,
     maxzoom: 10.5,
@@ -143,64 +360,126 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
     defaultOpacity: 0.7,
     fade: { from: 7, to: 10.5 },
     userToggle: true,
-    description: 'Precipitación observada en el último intervalo del radar.',
-    note: 'El radar llega al zoom 7 y se amplía por encima.',
+    description: 'Precipitación observada (RainViewer).',
+    note: 'Zoom 0 a 7; se atenúa al acercar.',
   },
   {
-    /* Optional urban scale from the basemap's own vector tiles. Off by default,
-       only from zoom 14 and only on a vector basemap (see `vectorBasemapOnly`). */
-    id: 'buildings',
-    label: 'Edificios 3D',
+    id: 'terminator',
+    label: 'Día / Noche solar',
+    shortLabel: 'Día / Noche',
+    category: 'synoptic',
+    icon: 'sun-moon',
     kind: 'vector',
-    renderer: 'buildings',
-    source: { type: 'basemap', attribution: 'Edificios: CARTO' },
-    minzoom: 14,
+    renderer: 'terminator',
+    source: { type: 'geojson', attribution: 'Cálculo solar NOAA' },
+    minzoom: 0,
     maxzoom: 22,
     defaultVisible: false,
-    defaultOpacity: 0.65,
+    defaultOpacity: 0.32,
     userToggle: true,
-    vectorBasemapOnly: true,
-    description: 'Volúmenes de edificios a partir del zoom 14.',
-    note: 'Aparecen a partir del zoom 14.',
+    description: 'Zona nocturna y línea solar UTC.',
+    note: 'Posición solar UTC.',
   },
   {
-    /* The wind is an interpolation of the visible observations, drawn by
-       `WindFieldCanvas` as a Canvas2D overlay (not a MapLibre layer). It lives
-       in the catalogue so visibility/opacity/order and the legend are the
-       same contract as every other layer. */
+    id: 'isobars',
+    label: 'Isobaras (hPa)',
+    shortLabel: 'Isobaras',
+    category: 'synoptic',
+    icon: 'waves',
+    kind: 'vector',
+    renderer: 'isobars',
+    source: { type: 'geojson', attribution: 'Estaciones: API MeteoML' },
+    minzoom: 0,
+    maxzoom: 22,
+    defaultVisible: false,
+    defaultOpacity: 0.78,
+    userToggle: true,
+    description: 'Isobaras cada 2 hPa y centros A/B.',
+    note: 'Presión a nivel del mar interpolada.',
+  },
+  {
+    id: 'buildings',
+    label: 'Edificios 3D',
+    shortLabel: 'Edificios 3D',
+    category: 'context',
+    icon: 'building',
+    kind: 'vector',
+    renderer: 'buildings',
+    source: { type: 'basemap', attribution: 'Edificios: OpenFreeMap · CARTO' },
+    minzoom: 13,
+    maxzoom: 22,
+    defaultVisible: false,
+    defaultOpacity: 0.78,
+    userToggle: true,
+    description: 'Edificios 3D desde zoom 13.',
+    note: 'Activos desde zoom 13.',
+  },
+  {
     id: 'wind',
-    label: 'Viento interpolado',
+    label: 'Viento vivo 3D',
+    shortLabel: 'Viento 3D',
+    category: 'atmosphere',
+    icon: 'wind',
     kind: 'vector',
     renderer: 'wind',
     source: { type: 'geojson', attribution: 'Estaciones: API MeteoML' },
     minzoom: 0,
     maxzoom: 22,
     defaultVisible: true,
-    /* 35 % washed out to nothing on the light basemap; 60 % is the value the
-       v3 ramp was tuned against. */
-    defaultOpacity: 0.6,
+    defaultOpacity: 0.65,
     userToggle: true,
-    description: 'Campo estimado a partir de las observaciones visibles.',
-    /* The field is drawn from 14 observations, not from a model: say so where
-       the layer is switched on, not only in a tooltip. */
-    note: 'Interpolación IDW de observaciones; no es un campo de modelo ni un pronóstico.',
+    description: 'Viento interpolado con desvío urbano.',
+    note: 'Interpolación IDW con desvío en edificios.',
     legend: [
       {
         ramp: 'wind',
-        title: 'Viento interpolado',
-        hint: 'Estimación a partir de observaciones de estaciones; no mide el viento en cada punto.',
+        title: 'Viento vivo',
+        hint: 'Velocidad interpolada por estación.',
         domain: MAP_WIND_DOMAIN,
         format: 'wind',
       },
     ],
   },
   {
-    /* PLAT-07: the aircraft overlay is a catalogue layer like any other — its
-       tick, opacity and z-order are the catalogue's, and its inline failure
-       state is the one every layer already has. Off by default so OpenSky's
-       anonymous credits are only spent when a user asks for it. */
+    id: 'clouds',
+    label: 'Nubes volumétricas',
+    shortLabel: 'Nubes',
+    category: 'atmosphere',
+    icon: 'cloud',
+    kind: 'raster',
+    renderer: 'clouds',
+    source: { type: 'geojson', attribution: 'Estaciones: API MeteoML' },
+    minzoom: 0,
+    maxzoom: 22,
+    defaultVisible: false,
+    defaultOpacity: 0.72,
+    userToggle: true,
+    description: 'Cobertura nubosa en deriva con el viento.',
+    note: 'Cobertura nubosa por estación.',
+  },
+  {
+    id: 'weather-fx',
+    label: 'Clima en vivo',
+    shortLabel: 'Clima vivo',
+    category: 'atmosphere',
+    icon: 'cloud-rain',
+    kind: 'raster',
+    renderer: 'weather-fx',
+    source: { type: 'geojson', attribution: 'Estaciones: API MeteoML' },
+    minzoom: 0,
+    maxzoom: 22,
+    defaultVisible: false,
+    defaultOpacity: 0.8,
+    userToggle: true,
+    description: 'Lluvia, niebla, nieve, sol y tormenta.',
+    note: 'Modos de prueba en Escena.',
+  },
+  {
     id: 'aircraft',
     label: 'Tráfico aéreo',
+    shortLabel: 'Vuelos',
+    category: 'context',
+    icon: 'plane',
     kind: 'vector',
     renderer: 'aircraft',
     source: { type: 'geojson', attribution: 'OpenSky Network' },
@@ -209,12 +488,32 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
     defaultVisible: false,
     defaultOpacity: 1,
     userToggle: true,
-    description: 'Posiciones ADS-B cerca del mapa, con datos de OpenSky.',
-    note: 'Solo con el mapa a menos de 10° de ancho; se actualiza cada 60 s.',
+    description: 'Vuelos ADS-B con estelas de 30 s.',
+    note: 'Vista menor de 10°; refresco cada 60 s.',
+  },
+  {
+    id: 'spain-live',
+    label: 'Red España (120 ciudades)',
+    shortLabel: '120 ciudades',
+    category: 'context',
+    icon: 'globe',
+    kind: 'vector',
+    renderer: 'spain-live',
+    source: { type: 'geojson', attribution: 'Red España: Open-Meteo' },
+    minzoom: 0,
+    maxzoom: 22,
+    defaultVisible: true,
+    defaultOpacity: 0.92,
+    userToggle: true,
+    description: '120 ciudades en vivo (provincias e islas).',
+    note: 'Alimenta campos de viento, temperatura y clima.',
   },
   {
     id: 'stations',
     label: 'Estaciones',
+    shortLabel: 'Estaciones',
+    category: 'context',
+    icon: 'pin',
     kind: 'vector',
     renderer: 'stations',
     source: { type: 'geojson', attribution: 'Estaciones: API MeteoML' },
@@ -227,7 +526,7 @@ export const LAYER_CATALOG: readonly MapLayerSpec[] = [
       {
         ramp: 'temp',
         title: 'Temperatura',
-        hint: 'El color y el icono codifican la temperatura observada.',
+        hint: 'Color según temperatura observada.',
         format: 'temperature',
       },
     ],
@@ -251,7 +550,8 @@ export function layerById(
   id: string,
   catalog: readonly MapLayerSpec[] = LAYER_CATALOG,
 ): MapLayerSpec | undefined {
-  return catalog.find((layer) => layer.id === id)
+  const canonical = resolveLayerId(id)
+  return catalog.find((layer) => layer.id === canonical)
 }
 
 export function defaultLayerPrefs(
@@ -269,11 +569,32 @@ function clampOpacity(value: number): number {
 }
 
 /**
- * Parse the stored layer set. Anything unusable (bad JSON, another version,
- * unknown ids) is dropped; layers this build added keep their catalogue
- * defaults and are appended, so a new catalogue entry can never leave a user
- * with a control row that has no z-index.
+ * Sets visibility for `id` while enforcing `exclusiveGroup`: turning ON one
+ * quantitative `surface` layer cleanly turns OFF any other active surface fill
+ * without touching its stored opacity or stack order.
  */
+export function applyExclusiveVisibility(
+  prefs: readonly LayerPref[],
+  rawId: string,
+  visible: boolean,
+  catalog: readonly MapLayerSpec[] = LAYER_CATALOG,
+): LayerPref[] {
+  const id = resolveLayerId(rawId)
+  const spec = layerById(id, catalog)
+  const group = visible && spec?.exclusiveGroup ? spec.exclusiveGroup : null
+  const groupMembers = group
+    ? new Set(catalog.filter((entry) => entry.exclusiveGroup === group).map((entry) => entry.id))
+    : null
+
+  return prefs.map((pref) => {
+    if (pref.id === id) return { ...pref, visible }
+    if (groupMembers && groupMembers.has(pref.id) && pref.visible) {
+      return { ...pref, visible: false }
+    }
+    return pref
+  })
+}
+
 export function parseStoredLayers(
   raw: string | null,
   catalog: readonly MapLayerSpec[] = LAYER_CATALOG,
@@ -294,8 +615,10 @@ export function parseStoredLayers(
   for (const entry of record.layers) {
     if (!entry || typeof entry !== 'object') continue
     const candidate = entry as Record<string, unknown>
-    const id = candidate.id
-    if (typeof id !== 'string' || !byId.has(id) || known.has(id)) continue
+    const rawId = candidate.id
+    if (typeof rawId !== 'string') continue
+    const id = resolveLayerId(rawId)
+    if (!byId.has(id) || known.has(id)) continue
     const spec = byId.get(id)!
     const opacity =
       typeof candidate.opacity === 'number' && Number.isFinite(candidate.opacity)
@@ -329,15 +652,6 @@ export function serializeLayers(prefs: readonly LayerPref[]): string {
   })
 }
 
-/**
- * Move one overlay so it sits immediately above `beforeId` in the control's
- * top→bottom view. `beforeId === null` puts it below every visible overlay.
- *
- * The array stays bottom→top, so "above the target row" is the target's index
- * plus one. Hidden entries are never reordered among themselves; only the
- * dragged entry changes slots, which is invisible until the layer is shown
- * again.
- */
 export function reorderLayerPref(
   prefs: readonly LayerPref[],
   id: string,
@@ -360,13 +674,35 @@ export function reorderLayerPref(
   return next
 }
 
-/** Move one step in MapLibre's stack: `up` is higher z (later in the array). */
-export function moveLayerPref(prefs: readonly LayerPref[], id: string, direction: 'up' | 'down'): LayerPref[] {
+export function moveLayerPref(
+  prefs: readonly LayerPref[],
+  id: string,
+  direction: 'up' | 'down',
+): LayerPref[] {
   const index = prefs.findIndex((pref) => pref.id === id)
   if (index < 0) return [...prefs]
   const target = direction === 'up' ? index + 1 : index - 1
   if (target < 0 || target >= prefs.length) return [...prefs]
   const next = [...prefs]
   ;[next[index], next[target]] = [next[target], next[index]]
+  return next
+}
+
+export function moveVisibleLayerPref(
+  prefs: readonly LayerPref[],
+  id: string,
+  direction: 'up' | 'down',
+): LayerPref[] {
+  const index = prefs.findIndex((pref) => pref.id === id)
+  if (index < 0) return [...prefs]
+  const step = direction === 'up' ? 1 : -1
+  let target = index + step
+  while (target >= 0 && target < prefs.length && !prefs[target].visible) {
+    target += step
+  }
+  if (target < 0 || target >= prefs.length) return [...prefs]
+  const next = [...prefs]
+  const [moving] = next.splice(index, 1)
+  next.splice(target, 0, moving)
   return next
 }

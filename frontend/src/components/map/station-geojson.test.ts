@@ -72,11 +72,36 @@ describe('toStationGeoJSON', () => {
 })
 
 describe('stationSourceSpec', () => {
-  it('builds a clustered GeoJSON source with the shared radius', () => {
+  it('builds a clustered GeoJSON source with promoteId and the shared radius', () => {
     const spec = stationSourceSpec(toStationGeoJSON(collection(0)))
     expect(spec.type).toBe('geojson')
     expect(spec.cluster).toBe(true)
     expect(spec.clusterRadius).toBe(44)
     expect(spec.clusterMaxZoom).toBe(9)
+    expect(spec.promoteId).toBe('city')
+  })
+
+  it('merges ML prediction enrichment and derives interval width & MAE delta', () => {
+    const enrichment = new Map([
+      [
+        'Madrid',
+        {
+          pressure: 1019.2,
+          predicted_temperature: 25.3,
+          temp_lower: 23.3,
+          temp_upper: 27.3,
+          prediction_horizon: 1,
+          model_name: 'temp_prediction_1h_ElasticNet',
+          model_mae: 0.68,
+          aemet_mae: 0.94,
+        },
+      ],
+    ])
+    const geo = toStationGeoJSON(collection(0, 1), enrichment)
+    const props = geo.features[0].properties
+    expect(props.pressure).toBe(1019.2)
+    expect(props.prediction_delta).toBeCloseTo(1.0, 5)
+    expect(props.interval_width).toBeCloseTo(4.0, 5)
+    expect(props.mae_delta).toBeCloseTo(-0.26, 5)
   })
 })

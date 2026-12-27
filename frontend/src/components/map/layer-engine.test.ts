@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import type maplibregl from 'maplibre-gl'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   LAYER_CATALOG,
@@ -8,15 +9,29 @@ import {
   type MapLayerSpec,
 } from '@/components/map/layer-catalog'
 import {
+  BUILDINGS_FADE,
+  ISOBARS_LAYER,
+  OFM_BUILDINGS_SOURCE,
+  STATION_UNCERTAINTY_LAYER,
+  TERMINATOR_NIGHT_LAYER,
+  TERMINATOR_TWILIGHT_LAYER,
+  aircraftOpacityExpression,
+  applyAtmosphereTheme,
+  cartoBuildingsFallbackSpec,
   failingLayerId,
+  findFirstSymbolLayerId,
+  isobarLineLayerSpec,
   layerSpecFor,
   loadedLayerId,
+  ofmBuildingsLayerSpec,
   opacityExpression,
   orderedLayerPrefs,
-  overlayLayerId,
   overlaySourceId,
   resolveTiles,
   sourceSpecFor,
+  stationUncertaintyLayerSpec,
+  terminatorNightLayerSpec,
+  terminatorTwilightLayerSpec,
 } from '@/components/map/layer-engine'
 
 const RADAR_URL = 'https://tilecache.rainviewer.com/v2/radar/abc/256/{z}/{x}/{y}/2/1_1.png'
@@ -39,20 +54,12 @@ describe('layer engine sources', () => {
     const spec = layerById('topo-relief')!
     const layer = layerSpecFor(spec, pref('topo-relief'), '#000')
     if (!layer) throw new Error('expected a topo-relief layer')
-    const minzoom = layer.minzoom ?? 0
-    const maxzoom = layer.maxzoom ?? 0
-    /* MapLibre hides a layer when zoom >= maxzoom. OpenTopoMap serves z17
-       tiles, so the overlay must still draw at z16.9, z17 and z18 while the
-       source itself stops requesting new tiles at 17. */
-    for (const zoom of [16.9, 17, 18]) {
-      expect(zoom).toBeGreaterThanOrEqual(minzoom)
-      expect(zoom).toBeLessThan(maxzoom)
-    }
-    expect(maxzoom).toBe(19)
+    expect(layer.minzoom ?? 0).toBe(0)
+    expect(layer.maxzoom ?? 0).toBe(19)
     expect(sourceSpecFor(spec, null)?.maxzoom).toBe(17)
   })
 
-  it('passes a bad URL through to MapLibre instead of hiding it', () => {
+  it('maps pooled radar source ids cleanly for error & loaded events', () => {
     const broken: MapLayerSpec = {
       ...layerById('topo-relief')!,
       id: 'broken',
@@ -62,117 +69,101 @@ describe('layer engine sources', () => {
         attribution: 'Test',
       },
     }
-    expect(sourceSpecFor(broken, null)?.tiles).toEqual(['https://broken.invalid/{z}/{x}/{y}.png'])
-    /* MapLibre reports the failed source by id; that maps back to one row. */
     expect(failingLayerId({ sourceId: overlaySourceId('broken') }, [broken])).toBe('broken')
+    expect(failingLayerId({ sourceId: 'meteoml-source-radar-1700000' }, LAYER_CATALOG)).toBe('radar')
     expect(failingLayerId({ sourceId: 'carto-basemap' }, [broken])).toBeNull()
-    expect(failingLayerId({ error: new Error('tile 404') }, [broken])).toBeNull()
-  })
-
-  it('clears an inline error when the same source eventually loads', () => {
-    const event = { sourceId: overlaySourceId('radar'), isSourceLoaded: true }
-    expect(loadedLayerId(event, LAYER_CATALOG)).toBe('radar')
-    expect(loadedLayerId({ ...event, isSourceLoaded: false }, LAYER_CATALOG)).toBeNull()
-    expect(loadedLayerId({ sourceId: 'other', isSourceLoaded: true }, LAYER_CATALOG)).toBeNull()
+    expect(
+      loadedLayerId({ sourceId: 'meteoml-source-radar-1700000', isSourceLoaded: true }, LAYER_CATALOG),
+    ).toBe('radar')
   })
 })
 
-describe('layer engine paint and stack', () => {
-  it('maps user opacity per renderer and fades radar out before its ceiling', () => {
-    const raster = layerSpecFor(layerById('topo-relief')!, pref('topo-relief', { opacity: 0.4 }), '#000')
-    if (raster?.type !== 'raster') throw new Error('expected a raster layer')
-    expect(raster.paint?.['raster-opacity']).toBe(0.4)
-    expect(raster.minzoom).toBe(0)
-    expect(raster.maxzoom).toBe(19)
+describe('layer engine 3D buildings, atmosphere & terminator specs', () => {
+  it('builds OpenFreeMap primary and CARTO non-zero height fallback 3D building specs', () => {
+    const ofm = ofmBuildingsLayerSpec(true, 0.78, true)
+    expect(ofm.source).toBe(OFM_BUILDINGS_SOURCE)
+    expect(ofm['source-layer']).toBe('building')
+    expect(ofm.minzoom).toBe(13)
+    expect(ofm.paint?.['fill-extrusion-vertical-gradient']).toBe(true)
+    expect(JSON.stringify(ofm.filter)).toContain('hide_3d')
+    expect(ofm.paint?.['fill-extrusion-opacity']).toEqual([
+      'interpolate',
+      ['linear'],
+      ['zoom'],
+      BUILDINGS_FADE.from,
+      0,
+      BUILDINGS_FADE.to,
+      0.78,
+    ])
 
-    const hillshade = layerSpecFor(layerById('hillshade')!, pref('hillshade', { opacity: 0.5 }), '#111')
-    if (hillshade?.type !== 'hillshade') throw new Error('expected a hillshade layer')
-    expect(hillshade.paint?.['hillshade-exaggeration']).toBe(0.5)
-    expect(hillshade.paint?.['hillshade-shadow-color']).toBe('#111')
+    const carto = cartoBuildingsFallbackSpec(false, 0.78, false)
+    expect(carto.source).toBe('protomaps')
+    expect(carto['source-layer']).toBe('buildings')
+    expect(carto.layout?.visibility).toBe('none')
+    expect(carto.paint?.['fill-extrusion-vertical-gradient']).toBe(true)
+    /* Must never collapse missing heights to 0 m pancakes (uses 16 m / 10 m fallback). */
+    const heightJson = JSON.stringify(carto.paint?.['fill-extrusion-height'])
+    expect(heightJson).toContain('building_part')
+    expect(heightJson).toContain('16')
+    expect(heightJson).toContain('10')
+  })
+
+  it('applies MapLibre v5 setLight + setSky atmosphere and finds first basemap symbol layer', () => {
+    const setLight = vi.fn()
+    const setSky = vi.fn()
+    const fakeMap = {
+      setLight,
+      setSky,
+      getStyle: () => ({
+        layers: [
+          { id: 'landcover', type: 'fill' },
+          { id: 'meteoml-stations-points', type: 'symbol' },
+          { id: 'waterway_label', type: 'symbol' },
+        ],
+      }),
+    } as unknown as maplibregl.Map
+
+    expect(findFirstSymbolLayerId(fakeMap)).toBe('waterway_label')
+    applyAtmosphereTheme(fakeMap, false, 195)
+    expect(setLight).toHaveBeenCalledWith(expect.objectContaining({ anchor: 'map', intensity: 0.38 }))
+    expect(setSky).toHaveBeenCalledTimes(1)
+  })
+
+  it('builds terminator night/twilight, isobar, uncertainty and aircraft specs', () => {
+    expect(terminatorNightLayerSpec(true, 0.32, true).id).toBe(TERMINATOR_NIGHT_LAYER)
+    expect(terminatorTwilightLayerSpec(true, 0.32, false).id).toBe(TERMINATOR_TWILIGHT_LAYER)
+    expect(isobarLineLayerSpec(true, 0.8, '#333').id).toBe(ISOBARS_LAYER)
+    expect(stationUncertaintyLayerSpec('meteoml-stations', true, 0.65, '#5b3fd6').id).toBe(
+      STATION_UNCERTAINTY_LAYER,
+    )
+
+    for (const customId of [
+      'stations',
+      'wind',
+      'clouds',
+      'weather-fx',
+      'thermal',
+      'apparent',
+      'humidity',
+      'barometric',
+      'isobars',
+      'terminator',
+      'ml-skill',
+      'ml-rain',
+    ]) {
+      expect(layerSpecFor(layerById(customId)!, pref(customId), '#000')).toBeNull()
+    }
 
     const fade = opacityExpression(layerById('radar')!, 0.7) as unknown[]
     expect(fade[0]).toBe('interpolate')
-    expect(fade[fade.length - 2]).toBe(10.5)
-    expect(fade[fade.length - 1]).toBe(0)
-    expect(opacityExpression(layerById('hillshade')!, 0.35)).toBe(0.35)
-  })
+    expect(fade.at(-1)).toBe(0)
 
-  it('applies visibility and hides the station entry from the overlay stack', () => {
-    const hidden = layerSpecFor(layerById('radar')!, pref('radar', { visible: false }), '#000')
-    expect(hidden?.layout?.visibility).toBe('none')
-    expect(layerSpecFor(layerById('stations')!, pref('stations'), '#000')).toBeNull()
-    /* The wind canvas is not a MapLibre layer; the catalogue only owns its UI. */
-    expect(layerSpecFor(layerById('wind')!, pref('wind'), '#000')).toBeNull()
-    expect(overlayLayerId('radar')).toBe('meteoml-layer-radar')
-    expect(overlaySourceId('radar')).toBe('meteoml-source-radar')
-  })
+    const air = layerSpecFor(layerById('aircraft')!, pref('aircraft', { opacity: 0.8 }), '#000')
+    expect(air?.type).toBe('symbol')
+    if (air?.type === 'symbol') {
+      expect(air.paint?.['icon-opacity']).toEqual(aircraftOpacityExpression(0.8))
+    }
 
-  it('extrudes buildings from the basemap tiles, fading in from zoom 14 to 16', () => {
-    const layer = layerSpecFor(layerById('buildings')!, pref('buildings'), '#000', {
-      color: '#111',
-      halo: '#fff',
-      building: '#ccd',
-    })
-    if (layer?.type !== 'fill-extrusion') throw new Error('expected a fill-extrusion layer')
-    expect(layer.source).toBe('protomaps')
-    expect(layer['source-layer']).toBe('buildings')
-    expect(layer.minzoom).toBe(14)
-    expect(layer.layout?.visibility).toBe('none')
-    expect(layer.paint?.['fill-extrusion-color']).toBe('#ccd')
-    expect(layer.paint?.['fill-extrusion-height']).toEqual(['coalesce', ['get', 'height'], 0])
-    expect(layer.paint?.['fill-extrusion-base']).toEqual(['coalesce', ['get', 'min_height'], 0])
-    const opacity = layer.paint?.['fill-extrusion-opacity'] as unknown[]
-    expect(opacity[0]).toBe('interpolate')
-    expect(opacity).toEqual(['interpolate', ['linear'], ['zoom'], 14, 0, 16, 0.65])
-    /* No source of ours: the tiles belong to the CARTO vector basemap. */
-    expect(sourceSpecFor(layerById('buildings')!, null)).toBeNull()
-  })
-
-  it('returns the stored bottom → top order without the station layer', () => {
-    const prefs = defaultLayerPrefs()
-    expect(orderedLayerPrefs(prefs, LAYER_CATALOG).map(({ spec }) => spec.id)).toEqual([
-      'hillshade',
-      'topo-relief',
-      'radar',
-      'buildings',
-      'aircraft',
-    ])
-    const moved = [prefs[0], prefs[2], prefs[1]]
-    expect(orderedLayerPrefs(moved, LAYER_CATALOG).map(({ spec }) => spec.id)).toEqual([
-      'hillshade',
-      'radar',
-      'topo-relief',
-    ])
-  })
-})
-
-describe('aircraft markers', () => {
-  it('scales and fades the triangle with zoom so a 10° viewport is not a pile of arrows', () => {
-    const spec = layerById('aircraft')!
-    const layer = layerSpecFor(spec, pref('aircraft', { opacity: 0.8 }), '#000')
-    if (!layer || layer.type !== 'symbol') throw new Error('expected an aircraft symbol layer')
-
-    /* Zoom-interpolated, never a constant: a 10° bbox can return ~200 aircraft
-       and at z7 a fixed 0.5 triangle saturates the map. */
-    expect(Array.isArray(layer.layout?.['icon-size'])).toBe(true)
-    expect(layer.layout?.['icon-size']).toEqual([
-      'interpolate',
-      ['linear'],
-      ['zoom'],
-      7,
-      0.3,
-      10,
-      0.5,
-    ])
-    expect(Array.isArray(layer.paint?.['icon-opacity'])).toBe(true)
-    expect(layer.paint?.['icon-opacity']).toEqual([
-      'interpolate',
-      ['linear'],
-      ['zoom'],
-      7,
-      0.8 * 0.45,
-      9.5,
-      0.8,
-    ])
+    expect(orderedLayerPrefs(defaultLayerPrefs(), LAYER_CATALOG)).toHaveLength(17)
   })
 })

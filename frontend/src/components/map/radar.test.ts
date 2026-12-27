@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { buildRadarFrames, radarTileUrl } from '@/components/map/radar'
+import {
+  buildRadarFrames,
+  loadRadarIndex,
+  radarTileUrl,
+  resetRadarIndexCache,
+} from '@/components/map/radar'
 
 const INDEX = {
   host: 'https://tilecache.rainviewer.com',
@@ -39,5 +44,29 @@ describe('radarTileUrl', () => {
     expect(radarTileUrl('https://tilecache.rainviewer.com', { time: 1, path: '/v2/radar/x', kind: 'past' })).toBe(
       'https://tilecache.rainviewer.com/v2/radar/x/256/{z}/{x}/{y}/2/1_1.png',
     )
+  })
+})
+
+describe('loadRadarIndex recovery', () => {
+  afterEach(() => {
+    resetRadarIndexCache()
+    vi.unstubAllGlobals()
+  })
+
+  it('clears the cached promise on transient failure so the next call recovers', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => INDEX,
+      })
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(await loadRadarIndex()).toBeNull()
+    const recovered = await loadRadarIndex()
+    expect(recovered?.host).toBe('https://tilecache.rainviewer.com')
+    expect(recovered?.frames).toHaveLength(3)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })

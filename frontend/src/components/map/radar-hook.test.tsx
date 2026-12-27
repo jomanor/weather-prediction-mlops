@@ -87,4 +87,25 @@ describe('useRadar playback', () => {
     act(() => vi.advanceTimersByTime(2100))
     expect(result.current.index).toBe(0)
   })
+
+  it('honours in-app effectiveMotion subtle/off and cycles playback speed', async () => {
+    setReducedMotion(false)
+    const { result, rerender } = renderHook(
+      ({ motion }: { motion: 'full' | 'subtle' | 'off' }) =>
+        useRadar(true, loader(FRAMES), motion),
+      { initialProps: { motion: 'subtle' as 'full' | 'subtle' | 'off' } },
+    )
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+    expect(result.current.reducedMotion).toBe(true)
+
+    rerender({ motion: 'full' })
+    expect(result.current.reducedMotion).toBe(false)
+
+    vi.useFakeTimers()
+    act(() => result.current.cycleSpeed())
+    expect(result.current.speed).toBe(2)
+    act(() => result.current.togglePlay())
+    act(() => vi.advanceTimersByTime(350))
+    expect(result.current.index).toBe(2)
+  })
 })

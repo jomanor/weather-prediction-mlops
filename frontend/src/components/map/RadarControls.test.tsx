@@ -27,17 +27,22 @@ function renderControls(overrides: Partial<ComponentProps<typeof RadarControls>>
 describe('RadarControls', () => {
   it('toggles playback and scrubs frames', async () => {
     const { props } = renderControls()
-    await userEvent.click(screen.getByRole('button', { name: 'Reproducir radar' }))
+    expect(
+      screen.getByRole('group', { name: 'Reproducción del radar precipitaciones' }),
+    ).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Reproducir radar precipitaciones' }))
     expect(props.onTogglePlay).toHaveBeenCalledTimes(1)
 
-    fireEvent.change(screen.getByLabelText('Fotograma del radar'), { target: { value: '2' } })
+    fireEvent.change(screen.getByLabelText('Fotograma del radar precipitaciones'), {
+      target: { value: '2' },
+    })
     expect(props.onIndex).toHaveBeenCalledWith(2)
     expect(screen.getByText('1/3')).toBeInTheDocument()
   })
 
   it('shows the pause affordance and nowcast badge while playing ahead', async () => {
     renderControls({ index: 2, playing: true })
-    expect(screen.getByRole('button', { name: 'Pausar radar' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Pausar radar precipitaciones' })).toBeInTheDocument()
     expect(screen.getByText('Previsión')).toBeInTheDocument()
     expect(screen.getByText('3/3')).toBeInTheDocument()
   })
@@ -45,13 +50,24 @@ describe('RadarControls', () => {
   it('disables playback under reduced motion but keeps the scrubber usable', () => {
     renderControls({ reducedMotion: true })
     expect(
-      screen.getByRole('button', { name: 'Reproducción desactivada por reducción de movimiento' }),
+      screen.getByRole('button', { name: 'Reproducción desactivada (movimiento reducido)' }),
     ).toBeDisabled()
-    expect(screen.getByLabelText('Fotograma del radar')).toBeEnabled()
+    expect(screen.getByLabelText('Fotograma del radar precipitaciones')).toBeEnabled()
   })
 
   it('disables playback with a single frame', () => {
     renderControls({ frames: [FRAMES[0]] })
-    expect(screen.getByRole('button', { name: 'Reproducir radar' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Reproducir radar precipitaciones' })).toBeDisabled()
+  })
+
+  it('provides a 44 px coarse touch target and speed cycle button', async () => {
+    const onCycleSpeed = vi.fn()
+    renderControls({ speed: 1, onCycleSpeed })
+    const play = screen.getByRole('button', { name: 'Reproducir radar precipitaciones' })
+    expect(play.className).toContain('h-11')
+    expect(play.className).toContain('w-11')
+    const speedBtn = screen.getByRole('button', { name: /Velocidad de reproducción/i })
+    await userEvent.click(speedBtn)
+    expect(onCycleSpeed).toHaveBeenCalledTimes(1)
   })
 })

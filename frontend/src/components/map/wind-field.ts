@@ -1,18 +1,33 @@
+import {
+  DEFAULT_BOUNDS,
+  SUPPORT_INNER_DEG,
+  SUPPORT_RADIUS_DEG,
+  computeFieldBounds,
+  distanceDeg,
+  gridCentres,
+  supportTaper,
+  type FieldBounds,
+} from './spatial-field'
+
 /**
- * Wind vector field: observations → `u,v` → an interpolated grid.
+ * Wind vector field: observations -> `u,v` -> softened Barnes/IDW grid.
  *
  * The app has ~14 station observations, not a numerical model, so the field is
- * an **interpolation** and must be labelled as one wherever it is drawn (see
- * `layer-catalog.ts`). Two rules keep it honest and stable:
+ * an **interpolation** and is labelled as one wherever it is drawn (see
+ * `layer-catalog.ts`). Three rules keep it honest and smooth:
  *
  * - Interpolate the **components** (`u` east, `v` north), never the angle: a
  *   350° and a 10° wind are 20° apart, but their mean angle is 180°.
+ * - Soften the distance kernel (`hypot(d, WIND_SMOOTHING_DEG)`) so adjacent
+ *   stations produce smooth synoptic curves instead of bull's-eye singularities.
  * - Taper magnitude with distance from the nearest station, so the field fades
  *   out over empty sea instead of inventing a confident vector there.
  *
  * Meteorological convention: `wind_direction` is the direction the wind comes
  * **from** (0° = north wind blowing toward the south).
  */
+
+export { DEFAULT_BOUNDS, SUPPORT_INNER_DEG, SUPPORT_RADIUS_DEG, distanceDeg, gridCentres }
 
 /** Unit vectors per m/s are what the renderer needs; km/h matches the API. */
 export interface WindStation {
@@ -24,13 +39,8 @@ export interface WindStation {
   direction: number
 }
 
-/** Grid extent in degrees; the default covers the Iberian peninsula + Balearics. */
-export interface WindBounds {
-  west: number
-  south: number
-  east: number
-  north: number
-}
+/** Grid extent in degrees; expands dynamically to cover Canary Islands too. */
+export type WindBounds = FieldBounds
 
 export interface WindField {
   bounds: WindBounds
@@ -38,7 +48,7 @@ export interface WindField {
   step: number
   cols: number
   rows: number
-  /** `[u0, v0, u1, v1, …]`, km/h, row-major south→north, west→east. */
+  /** `[u0, v0, u1, v1, …]`, km/h, row-major south->north, west->east. */
   vectors: Float32Array
   /** Per-cell 0..1 confidence (1 = at a station, 0 = beyond support). */
   confidence: Float32Array
@@ -46,13 +56,10 @@ export interface WindField {
   observedAt: string | null
 }
 
-export const DEFAULT_BOUNDS: WindBounds = { west: -9.5, south: 35.5, east: 4, north: 44 }
-/** 0.5° ≈ 42 × 55 km at 40°N: the resolution the ~14 stations actually support. */
+/** 0.5° ≈ 42 x 55 km at 40°N: the resolution the ~14 stations actually support. */
 export const DEFAULT_STEP = 0.5
-/** Beyond this distance from every station the field is no longer drawn. */
-export const SUPPORT_RADIUS_DEG = 4
-/** Inside this distance an observation is taken at face value (no taper). */
-export const SUPPORT_INNER_DEG = 1.5
+/** Softening radius in degrees to eliminate IDW pinwheel singularities. */
+const WIND_SMOOTHING_DEG = 0.28
 
 /**
  * One vector, pointing **toward** where the wind goes, in km/h.
@@ -64,55 +71,31 @@ export function toUV(speed: number, direction: number): [number, number] {
   return [-speed * Math.sin(rad), -speed * Math.cos(rad)]
 }
 
-/** Great-circle-ish distance in degrees, corrected for longitude convergence. */
-export function distanceDeg(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const dLat = lat2 - lat1
-  const dLon = (lon2 - lon1) * Math.cos((((lat1 + lat2) / 2) * Math.PI) / 180)
-  return Math.hypot(dLat, dLon)
-}
-
-/** Row-major cell centres for the bounds, inclusive of both edges. */
-export function gridCentres(bounds: WindBounds, step: number): { cols: number; rows: number; lat: Float64Array; lon: Float64Array } {
-  const cols = Math.max(1, Math.round((bounds.east - bounds.west) / step) + 1)
-  const rows = Math.max(1, Math.round((bounds.north - bounds.south) / step) + 1)
-  const lat = new Float64Array(rows)
-  const lon = new Float64Array(cols)
-  for (let r = 0; r < rows; r += 1) lat[r] = bounds.south + r * step
-  for (let c = 0; c < cols; c += 1) lon[c] = bounds.west + c * step
-  return { cols, rows, lat, lon }
-}
-
 /**
- * Confidence ramp: full strength within `SUPPORT_INNER_DEG` of a station, then
- * a smoothstep to zero at `SUPPORT_RADIUS_DEG`. A station's own cell therefore
- * carries the observed vector unchanged, which is what makes the field exact
- * near real data and quiet over empty water.
- */
-function taper(distance: number): number {
-  if (distance >= SUPPORT_RADIUS_DEG) return 0
-  if (distance <= SUPPORT_INNER_DEG) return 1
-  const t = (SUPPORT_RADIUS_DEG - distance) / (SUPPORT_RADIUS_DEG - SUPPORT_INNER_DEG)
-  return t * t * (3 - 2 * t)
-}
-
-/**
- * Inverse-distance-weighted field over a regular grid.
+ * Softened inverse-distance-weighted wind field over a regular grid.
  *
- * `power = 2` (squared inverse distance) is the standard choice for sparse
- * meteorological stations: smooth, but still dominated by the nearest one.
+ * When `bounds` is omitted, dynamic bounds expand automatically from
+ * `DEFAULT_BOUNDS` to encompass out-of-Iberia stations (such as Canary Islands).
  * Stations with a non-finite speed or direction are ignored.
  */
 export function buildWindField(
   stations: readonly (WindStation & { observedAt?: string | null })[],
-  bounds: WindBounds = DEFAULT_BOUNDS,
+  bounds?: WindBounds,
   step: number = DEFAULT_STEP,
   power = 2,
 ): WindField {
   const usable = stations
-    .filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lon) && Number.isFinite(s.speed) && Number.isFinite(s.direction))
+    .filter(
+      (s) =>
+        Number.isFinite(s.lat) &&
+        Number.isFinite(s.lon) &&
+        Number.isFinite(s.speed) &&
+        Number.isFinite(s.direction),
+    )
     .map((s) => ({ ...s, uv: toUV(s.speed, s.direction) }))
 
-  const { cols, rows, lat, lon } = gridCentres(bounds, step)
+  const effectiveBounds = bounds ?? computeFieldBounds(usable)
+  const { cols, rows, lat, lon } = gridCentres(effectiveBounds, step)
   const vectors = new Float32Array(cols * rows * 2)
   const confidence = new Float32Array(cols * rows)
 
@@ -122,36 +105,62 @@ export function buildWindField(
   }
 
   if (usable.length === 0) {
-    return { bounds, step, cols, rows, vectors, confidence, observedAt: null }
+    return { bounds: effectiveBounds, step, cols, rows, vectors, confidence, observedAt: null }
   }
 
+  const n = usable.length
+  const sLat = new Float64Array(n)
+  const sLon = new Float64Array(n)
+  const sU = new Float64Array(n)
+  const sV = new Float64Array(n)
+  for (let i = 0; i < n; i += 1) {
+    const station = usable[i]
+    sLat[i] = station.lat
+    sLon[i] = station.lon
+    sU[i] = station.uv[0]
+    sV[i] = station.uv[1]
+  }
+
+  const smoothSq = WIND_SMOOTHING_DEG * WIND_SMOOTHING_DEG
+  const isQuadratic = power === 2
+  const halfPower = power * 0.5
+  const deg2rad = Math.PI / 180
+
   for (let r = 0; r < rows; r += 1) {
+    const cellLat = lat[r]
+    const cosLat = Math.cos(cellLat * deg2rad)
+    const rowOffset = r * cols
     for (let c = 0; c < cols; c += 1) {
-      const index = r * cols + c
+      const cellLon = lon[c]
+      const index = rowOffset + c
       let weightSum = 0
       let u = 0
       let v = 0
-      let nearest = Infinity
+      let nearestSq = Infinity
 
-      for (const station of usable) {
-        const d = distanceDeg(lat[r], lon[c], station.lat, station.lon)
-        if (d < nearest) nearest = d
-        /* A station exactly on the cell would divide by zero. */
-        const w = 1 / Math.max(d, 1e-3) ** power
+      for (let i = 0; i < n; i += 1) {
+        const dLat = sLat[i] - cellLat
+        const dLon = (sLon[i] - cellLon) * cosLat
+        const dSq = dLat * dLat + dLon * dLon
+        if (dSq < nearestSq) nearestSq = dSq
+        /* Softened Barnes/IDW denominator: smooth at station coordinates. */
+        const denom = dSq + smoothSq
+        const w = isQuadratic ? 1 / denom : 1 / denom ** halfPower
         weightSum += w
-        u += station.uv[0] * w
-        v += station.uv[1] * w
+        u += sU[i] * w
+        v += sV[i] * w
       }
 
-      const fade = taper(nearest)
+      const fade = supportTaper(Math.sqrt(nearestSq))
       confidence[index] = fade
       if (weightSum === 0 || fade === 0) continue
-      vectors[index * 2] = (u / weightSum) * fade
-      vectors[index * 2 + 1] = (v / weightSum) * fade
+      const invFade = fade / weightSum
+      vectors[index * 2] = u * invFade
+      vectors[index * 2 + 1] = v * invFade
     }
   }
 
-  return { bounds, step, cols, rows, vectors, confidence, observedAt: latest }
+  return { bounds: effectiveBounds, step, cols, rows, vectors, confidence, observedAt: latest }
 }
 
 /** The four cell corners around `(lat, lon)`, in row-major field indices. */
@@ -163,10 +172,8 @@ export function cellAt(field: WindField, lat: number, lon: number): { r: number;
 
 /**
  * Bilinear sample of the field, in km/h, written into `out` (index 0 = `u`,
- * 1 = `v`). Returns `false` outside the grid or where confidence is zero
- * (the renderer then leaves the pixel empty rather than drawing a fabricated
- * direction), so a per-frame renderer can sample 1 000 particles without a
- * single allocation.
+ * 1 = `v`). Returns `false` outside the grid or where confidence is zero,
+ * enabling per-frame advection with zero heap allocations.
  */
 export function sampleWindInto(
   field: WindField,
@@ -174,12 +181,26 @@ export function sampleWindInto(
   lon: number,
   out: Float32Array | number[],
 ): boolean {
-  const { bounds, step, cols, vectors, confidence } = field
-  if (lat < bounds.south || lat > bounds.north || lon < bounds.west || lon > bounds.east) return false
+  const { bounds, step, cols, rows, vectors, confidence } = field
+  if (
+    cols < 2 ||
+    rows < 2 ||
+    lat < bounds.south ||
+    lat > bounds.north ||
+    lon < bounds.west ||
+    lon > bounds.east
+  ) {
+    return false
+  }
 
-  const { r, c } = cellAt(field, lat, lon)
-  const fr = Math.min(1, Math.max(0, (lat - bounds.south) / step - r))
-  const fc = Math.min(1, Math.max(0, (lon - bounds.west) / step - c))
+  /* Inline grid-cell lookup (zero { r, c } heap allocation in hot RK2 loop). */
+  const invStep = 1 / step
+  const fRow = (lat - bounds.south) * invStep
+  const fCol = (lon - bounds.west) * invStep
+  const r = fRow <= 0 ? 0 : fRow >= rows - 2 ? rows - 2 : fRow | 0
+  const c = fCol <= 0 ? 0 : fCol >= cols - 2 ? cols - 2 : fCol | 0
+  const fr = Math.min(1, Math.max(0, fRow - r))
+  const fc = Math.min(1, Math.max(0, fCol - c))
 
   const i00 = r * cols + c
   const i10 = i00 + 1
@@ -192,10 +213,17 @@ export function sampleWindInto(
   const w11 = fr * fc
 
   const conf =
-    confidence[i00] * w00 + confidence[i10] * w10 + confidence[i01] * w01 + confidence[i11] * w11
+    confidence[i00] * w00 +
+    confidence[i10] * w10 +
+    confidence[i01] * w01 +
+    confidence[i11] * w11
   if (!(conf > 0.02)) return false
 
-  out[0] = vectors[i00 * 2] * w00 + vectors[i10 * 2] * w10 + vectors[i01 * 2] * w01 + vectors[i11 * 2] * w11
+  out[0] =
+    vectors[i00 * 2] * w00 +
+    vectors[i10 * 2] * w10 +
+    vectors[i01 * 2] * w01 +
+    vectors[i11 * 2] * w11
   out[1] =
     vectors[i00 * 2 + 1] * w00 +
     vectors[i10 * 2 + 1] * w10 +
@@ -205,17 +233,22 @@ export function sampleWindInto(
 }
 
 /**
- * Allocating convenience wrapper for one-off reads (tests, tooltips). The
- * renderer must use `sampleWindInto` with a reusable buffer: this runs 1 000
- * times per frame otherwise.
+ * Allocating convenience wrapper for one-off reads (tests, probes). The
+ * renderer uses `sampleWindInto` with a reusable buffer.
  */
 export function sampleWind(field: WindField, lat: number, lon: number): [number, number] | null {
   const out = [0, 0]
   return sampleWindInto(field, lat, lon, out) ? [out[0], out[1]] : null
 }
 
-/** Compact payload for the renderer: u,v per cell as a flat array. */
-export function fieldToArray(field: WindField): { bounds: number[]; cols: number; rows: number; step: number; uv: number[] } {
+/** Compact payload for serialisation: u,v per cell as a flat array. */
+export function fieldToArray(field: WindField): {
+  bounds: number[]
+  cols: number
+  rows: number
+  step: number
+  uv: number[]
+} {
   return {
     bounds: [field.bounds.west, field.bounds.south, field.bounds.east, field.bounds.north],
     cols: field.cols,

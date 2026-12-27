@@ -49,8 +49,9 @@ const STREAMLINE_STEPS = 18
 /** Metres per degree; good enough for the geographic integration step. */
 const KM_PER_DEG_LAT = 110.57
 const KM_PER_DEG_LON = 111.32
-/** Clear a disc under each station so the glyphs stay above the field. */
+/** Clear a disc aligned to the station icon offset (-18 px) when used as fallback. */
 const STATION_CLEAR_RADIUS_PX = 20
+const STATION_GLYPH_OFFSET_Y = -18
 /** Above this pitch the far half of the viewport is compressed; stop drawing. */
 const MAX_DRAW_PITCH = 60
 
@@ -234,7 +235,7 @@ export function WindFieldCanvas({
           continue
         }
         ctx.beginPath()
-        ctx.arc(point.x, point.y, STATION_CLEAR_RADIUS_PX, 0, Math.PI * 2)
+        ctx.arc(point.x, point.y + STATION_GLYPH_OFFSET_Y, STATION_CLEAR_RADIUS_PX, 0, Math.PI * 2)
         ctx.fill()
       }
       ctx.globalAlpha = 1
