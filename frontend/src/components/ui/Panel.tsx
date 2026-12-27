@@ -28,20 +28,29 @@ interface PanelHeaderProps {
   title: ReactNode
   subtitle?: ReactNode
   actions?: ReactNode
+  /** Tighter header padding and gap for high-density workbench cards. */
+  compact?: boolean
   className?: string
 }
 
-export function PanelHeader({ title, subtitle, actions, className }: PanelHeaderProps) {
+export function PanelHeader({
+  title,
+  subtitle,
+  actions,
+  compact = false,
+  className,
+}: PanelHeaderProps) {
   return (
     <header
       className={cn(
-        'flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3',
+        'flex flex-wrap items-start justify-between border-b border-line',
+        compact ? 'gap-2 px-3.5 py-2' : 'gap-2.5 px-4 py-2.5',
         className,
       )}
     >
       <div className="min-w-0">
         <h2 className="text-h2 font-display font-semibold text-fg">{title}</h2>
-        {subtitle ? <p className="mt-1 text-body text-fg-3">{subtitle}</p> : null}
+        {subtitle ? <p className="mt-0.5 text-caption text-fg-3">{subtitle}</p> : null}
       </div>
       {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
     </header>

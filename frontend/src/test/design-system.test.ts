@@ -4,22 +4,20 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 /**
- * Guards the anti-vibe-code contract in `docs/app-rethink.md` §3.
+ * Guards the anti-vibe-code contract in `DESIGN.md` & `docs/app-rethink.md` §3.
  *
  * The design system is only real if it cannot silently regress, so this test
- * reads the token sheet and the primitive sources and fails on the generated
- * look: gradients, glows, oversized type, stacked shadows, one-off spacing.
- *
- * Scope: `styles/index.css`, `components/ui`, `components/charts`. The feature
- * pages are being restructured by another owner and join the guard afterwards.
+ * reads the token sheet, HTML shell, and every shipped component/feature source
+ * and fails on the generated look: gradients, glows, oversized type, stacked
+ * shadows, layout animations, and ad-hoc number formatting.
  */
 const ROOT = process.cwd()
 const CSS_PATH = path.join(ROOT, 'src/styles/index.css')
 
 /** The only allowed type steps, in px (§2). */
-const TYPE_STEPS = [12, 13, 16, 22, 28, 30, 40]
-/** The display role is the one step above the old 22 px ceiling. */
-const TYPE_CEILING = 40
+const TYPE_STEPS = [12, 13, 14, 16, 20, 22, 32]
+/** The display role is the single protagonist ceiling (32 px). */
+const TYPE_CEILING = 32
 const RADIUS_CEILING = 6
 
 const BANNED: { pattern: RegExp; why: string }[] = [
@@ -60,7 +58,7 @@ describe('design tokens', () => {
     const sizes = tokensInPx(css, 'text')
     expect(sizes.length).toBeGreaterThanOrEqual(7)
     for (const token of sizes) {
-      expect(token.px, `--text-${token.name} is above the 40 px ceiling`).toBeLessThanOrEqual(
+      expect(token.px, `--text-${token.name} is above the 32 px ceiling`).toBeLessThanOrEqual(
         TYPE_CEILING,
       )
       expect(TYPE_STEPS, `--text-${token.name} is off the type scale`).toContain(token.px)
@@ -82,6 +80,7 @@ describe('design tokens', () => {
     for (const required of [
       '--shadow:',
       '--shadow-sheet:',
+      '--shadow-window:',
       '--motion-fast:',
       '--motion-base:',
       '--motion-slow:',
@@ -101,19 +100,24 @@ describe('design tokens', () => {
     }
     /* Motion never animates layout or every property at once. */
     expect(css).not.toMatch(/transition:\s*all\s*;/)
-    /* The sheet/elevation pair is the whole scale: no third shadow token. */
+    /* The hairline/sheet/window triad is the whole scale: no fourth shadow token. */
     const shadowTokens = new Set([...css.matchAll(/(--shadow[a-z-]*):/g)].map(([, name]) => name))
-    expect([...shadowTokens].sort()).toEqual(['--shadow', '--shadow-sheet'])
+    expect([...shadowTokens].sort()).toEqual(['--shadow', '--shadow-sheet', '--shadow-window'])
   })
 
-  it('fades row hover on a pseudo-element instead of moving or recolouring text', () => {
-    /* One shared utility: the tint is an opacity layer, so no cell shifts. */
-    const rowHover = css.split('.row-hover::before')[1]?.slice(0, 240) ?? ''
-    expect(rowHover, '.row-hover::before rule missing').not.toBe('')
-    expect(rowHover).toContain('opacity: 0')
-    expect(rowHover).toContain('transition: opacity')
-    expect(rowHover).not.toMatch(/transition:\s*all/)
-    expect(css).toContain('.row-hover:hover::before')
+  it('styles row hover and selection directly on table cells without tr::before column shift', () => {
+    /* Blink inserts an anonymous column-0 table cell for `tr::before`, shifting
+       every body cell one column right. Hover and selection must live on `td`
+       elements and gate `:hover` behind fine pointers so touch never sticks. */
+    expect(css, '.row-hover::before causes a Blink 1-column shift').not.toContain('.row-hover::before')
+    const rowHoverStart = css.indexOf('tr.row-hover > td')
+    expect(rowHoverStart, 'tr.row-hover > td rule missing').toBeGreaterThan(-1)
+    const rowHoverBlock = css.slice(rowHoverStart, rowHoverStart + 650)
+    expect(rowHoverBlock).toContain('background-color var(--motion-fast)')
+    expect(rowHoverBlock).toContain('box-shadow: inset 3px 0 0 var(--accent)')
+    expect(rowHoverBlock).toContain('@media (hover: hover) and (pointer: fine)')
+    expect(rowHoverBlock).toContain('tr.row-hover:hover > td')
+    expect(rowHoverBlock).not.toMatch(/transition:\s*all/)
   })
 
   it('keeps light and dark tokens in parity', () => {
@@ -187,6 +191,12 @@ describe('typography', () => {
     expect(preloads).toHaveLength(1)
     expect(preloads[0]).toContain('source-sans-3')
   })
+
+  it('declares viewport-fit=cover in index.html for mobile safe-area insets', () => {
+    const viewport = html.match(/<meta\b[^>]*name="viewport"[^>]*>/)?.[0] ?? ''
+    expect(viewport, 'viewport meta tag missing').not.toBe('')
+    expect(viewport).toContain('viewport-fit=cover')
+  })
 })
 
 /** WCAG 2.1 relative luminance and contrast ratio for two `#rrggbb` colours. */
@@ -231,6 +241,52 @@ describe('text contrast', () => {
           expect(
             Math.round(contrast(colour!, background!) * 100) / 100,
             `${theme} ${text} (${colour}) on ${surface} (${background})`,
+          ).toBeGreaterThanOrEqual(4.5)
+        }
+      }
+    }
+  })
+
+  it('keeps every light and dark accent at 4.5:1 against accent-fg and every surface', () => {
+    const themes = [
+      {
+        label: 'light',
+        surfaceSelector: ':root {',
+        accents: [
+          { name: 'cielo', selector: ':root {' },
+          { name: 'oceano', selector: ":root[data-accent='oceano'] {" },
+          { name: 'teja', selector: ":root[data-accent='teja'] {" },
+        ],
+      },
+      {
+        label: 'dark',
+        surfaceSelector: '.dark {',
+        accents: [
+          { name: 'cielo', selector: '.dark {' },
+          { name: 'oceano', selector: ":root.dark[data-accent='oceano'] {" },
+          { name: 'teja', selector: ":root.dark[data-accent='teja'] {" },
+        ],
+      },
+    ]
+
+    for (const theme of themes) {
+      const surfaces = hexVars(theme.surfaceSelector)
+      for (const accent of theme.accents) {
+        const pair = hexVars(accent.selector)
+        const colour = pair.get('--accent')
+        const fg = pair.get('--accent-fg')
+        expect(colour, `${theme.label}/${accent.name} missing --accent`).toBeDefined()
+        expect(fg, `${theme.label}/${accent.name} missing --accent-fg`).toBeDefined()
+        expect(
+          Math.round(contrast(colour!, fg!) * 100) / 100,
+          `${theme.label}/${accent.name} --accent (${colour}) on --accent-fg (${fg})`,
+        ).toBeGreaterThanOrEqual(4.5)
+        for (const surface of ['--bg', '--panel', '--panel-2']) {
+          const background = surfaces.get(surface)
+          expect(background, `${theme.label} missing ${surface}`).toBeDefined()
+          expect(
+            Math.round(contrast(colour!, background!) * 100) / 100,
+            `${theme.label}/${accent.name} --accent (${colour}) on ${surface} (${background})`,
           ).toBeGreaterThanOrEqual(4.5)
         }
       }
@@ -305,14 +361,22 @@ describe('one precision per metric', () => {
   })
 })
 
-describe('primitives and charts', () => {
+describe('components and features design guardrails', () => {
   const files = [
     ...sourceFiles(path.join(ROOT, 'src/components/ui')),
+    ...sourceFiles(path.join(ROOT, 'src/components/spatial')),
     ...sourceFiles(path.join(ROOT, 'src/components/charts')),
+    ...sourceFiles(path.join(ROOT, 'src/components/shell')),
+    ...sourceFiles(path.join(ROOT, 'src/components/benchmark')),
+    ...sourceFiles(path.join(ROOT, 'src/components/map')),
+    ...sourceFiles(path.join(ROOT, 'src/features')),
   ]
+  /* OpenSky bbox query strings require invariant dot-decimal wire formatting (`-4.2,39.4,...`),
+     never locale-formatted display strings. */
+  const WIRE_SERIALIZERS = new Set(['src/components/map/aircraft.ts'])
 
-  it('finds the primitive sources', () => {
-    expect(files.length).toBeGreaterThan(8)
+  it('scans the full UI, chart, shell, benchmark, map and feature tree', () => {
+    expect(files.length).toBeGreaterThan(50)
   })
 
   it('contains no banned generated-look utility', () => {
@@ -324,12 +388,14 @@ describe('primitives and charts', () => {
     }
   })
 
-  it('formats numbers through lib/format instead of ad-hoc literals', () => {
+  it('formats display numbers through lib/format instead of ad-hoc literals', () => {
     for (const file of files) {
+      const rel = path.relative(ROOT, file).split(path.sep).join('/')
+      if (WIRE_SERIALIZERS.has(rel)) continue
       const code = readFileSync(file, 'utf8')
-      /* `toFixed`/`Intl` in a chart or primitive means a second precision. */
-      expect(/\.toFixed\(/.test(code), `${path.relative(ROOT, file)}: .toFixed()`).toBe(false)
-      expect(/new Intl\./.test(code), `${path.relative(ROOT, file)}: inline Intl`).toBe(false)
+      /* `toFixed`/`Intl` in a component or feature means a second precision. */
+      expect(/\.toFixed\(/.test(code), `${rel}: .toFixed()`).toBe(false)
+      expect(/new Intl\./.test(code), `${rel}: inline Intl`).toBe(false)
     }
   })
 })

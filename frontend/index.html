@@ -2,8 +2,16 @@
 <html lang="es" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+    />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preconnect" href="https://basemaps.cartocdn.com" crossorigin />
+    <link rel="dns-prefetch" href="https://basemaps.cartocdn.com" />
+    <link rel="dns-prefetch" href="https://tiles.openfreemap.org" />
+    <link rel="dns-prefetch" href="https://s3.amazonaws.com" />
+    <link rel="dns-prefetch" href="https://api.rainviewer.com" />
     <!-- One face above the fold: the sans the shell paints with. Bricolage
          Grotesque and the mono faces load on demand. -->
     <link
@@ -14,11 +22,13 @@
       crossorigin
     />
     <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f3f5f7" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b0d11" />
     <meta
       name="description"
-      content="Red meteorológica y plataforma de modelos predictivos: observaciones, GBT y benchmarking contra AEMET."
+      content="Red meteorológica y plataforma de modelos predictivos ML: observaciones, predicción probabilística y benchmarking contra AEMET."
     />
-    <title>MeteoML · Red meteorológica y modelos predictivos</title>
+    <title>MeteoML | Red meteorológica y modelos predictivos</title>
     <script>
       // Resolve the stored theme before first paint to avoid a flash.
       ;(() => {
@@ -29,11 +39,20 @@
             ((!stored || stored === 'system') &&
               window.matchMedia('(prefers-color-scheme: dark)').matches)
           document.documentElement.classList.toggle('dark', dark)
+          if (stored === 'dark' || stored === 'light') {
+            const color = dark ? '#0b0d11' : '#f3f5f7'
+            document
+              .querySelectorAll('meta[name="theme-color"]')
+              .forEach((meta) => meta.setAttribute('content', color))
+          }
           const accent = localStorage.getItem('meteoml.accent')
           document.documentElement.dataset.accent =
             accent === 'oceano' || accent === 'teja' ? accent : 'cielo'
           const density = localStorage.getItem('meteoml.density')
           document.documentElement.dataset.density = density === 'compact' ? 'compact' : 'comfortable'
+          const navLayout = localStorage.getItem('meteoml.navLayout')
+          document.documentElement.dataset.navLayout =
+            navLayout === 'topbar' || navLayout === 'compact' ? navLayout : 'sidebar'
           const motion = localStorage.getItem('meteoml.motion')
           const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
           document.documentElement.dataset.motion =

@@ -34,8 +34,12 @@ import {
 import { readChartPalette, type ChartPalette, type ThemeChoice } from '@/lib/chart-theme'
 import type { UnitSystem } from '@/lib/format'
 
-export type BasemapId = 'positron' | 'dark' | 'topo'
-const BASEMAPS = ['positron', 'dark', 'topo'] as const
+export type BasemapId = 'positron' | 'dark' | 'voyager' | 'topo'
+const BASEMAPS = ['positron', 'dark', 'voyager', 'topo'] as const
+
+export type NavLayout = 'sidebar' | 'topbar' | 'compact'
+export const NAV_LAYOUTS = ['sidebar', 'topbar', 'compact'] as const
+export const NAV_LAYOUT_KEY = 'meteoml.navLayout'
 
 interface PreferencesValue {
   theme: ThemeChoice
@@ -46,6 +50,9 @@ interface PreferencesValue {
   setAccent: (accent: AccentId) => void
   density: Density
   setDensity: (density: Density) => void
+  /** Desktop shell navigation distribution (`Barra lateral` | `Barra superior` | `Compacta`). */
+  navLayout: NavLayout
+  setNavLayout: (layout: NavLayout) => void
   units: UnitSystem
   setUnits: (units: UnitSystem) => void
   /** Stored intensity; the OS reduction is applied on top. */
@@ -90,6 +97,27 @@ export function resolveMotion(
   return systemReduced ? 'subtle' : 'full'
 }
 
+const LIGHT_THEME_COLOR = '#f3f5f7'
+const DARK_THEME_COLOR = '#0b0d11'
+
+function syncThemeColorMeta(theme: ThemeChoice, isDark: boolean) {
+  if (typeof document === 'undefined') return
+  const metas = document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')
+  if (!metas.length) return
+  if (theme === 'system') {
+    metas.forEach((meta) => {
+      if (meta.media.includes('dark')) meta.content = DARK_THEME_COLOR
+      else if (meta.media.includes('light')) meta.content = LIGHT_THEME_COLOR
+      else meta.content = isDark ? DARK_THEME_COLOR : LIGHT_THEME_COLOR
+    })
+    return
+  }
+  const activeColor = isDark ? DARK_THEME_COLOR : LIGHT_THEME_COLOR
+  metas.forEach((meta) => {
+    meta.content = activeColor
+  })
+}
+
 export function PreferencesProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<ThemeChoice>(() =>
     readEnum(THEME_KEY, ['light', 'dark', 'system'] as const, 'system'),
@@ -99,6 +127,9 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   )
   const [density, setDensityState] = useState<Density>(() =>
     readEnum(DENSITY_KEY, DENSITIES, 'comfortable'),
+  )
+  const [navLayout, setNavLayoutState] = useState<NavLayout>(() =>
+    readEnum(NAV_LAYOUT_KEY, NAV_LAYOUTS, 'sidebar'),
   )
   const [units, setUnitsState] = useState<UnitSystem>(() =>
     readEnum(UNITS_KEY, ['metric', 'imperial'] as const, 'metric'),
@@ -150,9 +181,16 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     root.classList.toggle('dark', isDark)
     root.dataset.accent = accent
     root.dataset.density = density
+    root.dataset.navLayout = navLayout
     root.dataset.motion = effectiveMotion
-    setApplied({ dark: isDark, accent })
-  }, [accent, density, effectiveMotion, isDark])
+    syncThemeColorMeta(theme, isDark)
+    /* Only bump `applied` when theme or accent actually changed so toggling
+       density, layout or motion preserves `palette` object identity and avoids
+       re-running downstream MapLibre layer syncs. */
+    setApplied((prev) =>
+      prev.dark === isDark && prev.accent === accent ? prev : { dark: isDark, accent },
+    )
+  }, [accent, density, effectiveMotion, isDark, navLayout, theme])
 
   const setTheme = useCallback((next: ThemeChoice) => {
     setThemeState(next)
@@ -167,6 +205,11 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   const setDensity = useCallback((next: Density) => {
     setDensityState(next)
     writeEnum(DENSITY_KEY, next)
+  }, [])
+
+  const setNavLayout = useCallback((next: NavLayout) => {
+    setNavLayoutState(next)
+    writeEnum(NAV_LAYOUT_KEY, next)
   }, [])
 
   const setUnits = useCallback((next: UnitSystem) => {
@@ -190,9 +233,11 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     writeChartDefaults(next)
   }, [])
 
-  /* Recomputed from the attributes actually applied to the DOM, never the
-     pending values. Accent is part of the palette (focus/link colour). */
-  const palette = useMemo(() => readChartPalette(applied.dark), [applied])
+  /* Recomputed only when the applied theme or accent changes. */
+  const palette = useMemo(
+    () => readChartPalette(applied.dark),
+    [applied.dark, applied.accent],
+  )
 
   const value = useMemo<PreferencesValue>(
     () => ({
@@ -203,6 +248,8 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       setAccent,
       density,
       setDensity,
+      navLayout,
+      setNavLayout,
       units,
       setUnits,
       motion,
@@ -223,6 +270,8 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       setAccent,
       density,
       setDensity,
+      navLayout,
+      setNavLayout,
       units,
       setUnits,
       motion,
@@ -243,4 +292,9 @@ export function usePreferences(): PreferencesValue {
   const context = useContext(PreferencesContext)
   if (!context) throw new Error('usePreferences must be used within PreferencesProvider')
   return context
+}
+
+/** Optional reader for shared shell primitives that may mount standalone in tests. */
+export function useOptionalPreferences(): PreferencesValue | null {
+  return useContext(PreferencesContext)
 }

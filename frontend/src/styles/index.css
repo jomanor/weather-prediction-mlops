@@ -1,4 +1,6 @@
 @import 'tailwindcss';
+@source not '../**/*.test.*';
+@source not '../test/**';
 
 /*
  * Three self-hosted families (SIL OFL 1.1, see `public/fonts/`): Bricolage
@@ -76,7 +78,7 @@
  *   spacing 4 px grid: 4/8/12/16/20/24/32 (Tailwind's default `--spacing`)
  *   radius  `rounded-chip` 2 · `rounded-control` 3 · `rounded-panel` 4 · max 6
  *   border  hairline `--line`, strong `--line-strong`, on every container edge
- *   shadow  `shadow-ui` (0 1px 2px) and `shadow-sheet` — nothing else
+ *   shadow  `shadow-ui` (0 1px 2px), `shadow-sheet` and `shadow-window` — nothing else
  *   motion  120/180/240 ms on `--ease-ui`, all gated by reduced-motion
  *
  * Banned: gradients, glows, `backdrop-blur`, `rounded-2xl`, `shadow-lg`,
@@ -85,20 +87,20 @@
 :root {
   color-scheme: light;
 
-  --bg: #f6f7f8;
-  --panel: #ffffff;
-  --panel-2: #f0f2f4;
-  --line: #d9dde2;
-  --line-strong: #b9c1cb;
+  --bg: #f3f5f7;
+  --panel: #fcfcfd;
+  --panel-2: #e8ecf1;
+  --line: #cfd6df;
+  --line-strong: #8d97a6;
   --fg: #0f141a;
-  --fg-2: #55606f;
-  /* Quiet, but not below 4.5:1: #848f9f measured 3.28 on the panel and 3.05
-     on the page, and it is used for every small muted label. */
-  --fg-3: #626c7a;
+  --fg-2: #4b5665;
+  /* Quiet, but strictly >= 4.5:1 on --bg, --panel and --panel-2. */
+  --fg-3: #586270;
 
-  --accent: #0b76b8;
+  --accent: #0866a3;
   --accent-fg: #ffffff;
   --accent-soft: color-mix(in oklab, var(--accent) 12%, transparent);
+  --scrim: rgb(15 20 26 / 0.36);
 
   --obs: #0f141a;
   --model: #5b3fd6;
@@ -133,34 +135,40 @@
 
   --grid: rgb(15 20 26 / 0.08);
 
-  /* The whole shadow scale: one hairline lift for every raised surface, plus
-     the single bottom-sheet elevation. No glows, no stacked shadows. */
+  /* The whole shadow scale: hairline lift (`--shadow`), bottom sheet
+     (`--shadow-sheet`), and floating desktop window (`--shadow-window`).
+     No glows, no stacked Tailwind shadow presets. */
   --shadow: 0 1px 2px rgb(15 20 26 / 0.05);
   --shadow-sheet: 0 -8px 24px rgb(15 20 26 / 0.12);
+  --shadow-window: 0 10px 28px rgb(15 20 26 / 0.14), 0 1px 3px rgb(15 20 26 / 0.08);
 
   /* Mobile shell. `--nav-h` is the bottom navigation's own height; the
      safe-area inset (iOS home indicator) is added on top, so the nav, the
      station sheet and the page's bottom padding all agree on one offset. */
   --nav-h: 4rem;
+  --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
 }
 
 .dark {
   color-scheme: dark;
 
-  --bg: #0d0f12;
-  --panel: #131519;
-  --panel-2: #181b20;
-  --line: #262b33;
-  --line-strong: #3a424e;
+  --bg: #0b0d11;
+  --panel: #13161c;
+  --panel-2: #1f242d;
+  --line: #282f3a;
+  --line-strong: #4d5869;
   --fg: #e9ecf0;
-  --fg-2: #97a1ad;
-  /* Same fix in dark: #66707c was 3.63 on the panel and 3.43 on panel-2. */
-  --fg-3: #7c8795;
+  --fg-2: #9da7b4;
+  /* Strictly >= 4.5:1 across --bg, --panel and the deeper --panel-2 step. */
+  --fg-3: #8894a3;
 
   --accent: #48b7f3;
   --accent-fg: #04222f;
   --accent-soft: color-mix(in oklab, var(--accent) 16%, transparent);
+  --scrim: rgb(0 0 0 / 0.68);
 
   --obs: #f1f3f6;
   --model: #ab90fb;
@@ -193,12 +201,13 @@
   --grid: rgb(233 236 240 / 0.07);
   --shadow: 0 1px 2px rgb(0 0 0 / 0.4);
   --shadow-sheet: 0 -8px 24px rgb(0 0 0 / 0.45);
+  --shadow-window: 0 14px 36px rgb(0 0 0 / 0.56), 0 2px 6px rgb(0 0 0 / 0.36);
 }
 
 /* Bounded accent choices, in both themes. `--accent-soft` derives from the
    active pair; data colours never follow the accent. */
 :root[data-accent='oceano'] {
-  --accent: #087f8c;
+  --accent: #066c78;
   --accent-fg: #ffffff;
 }
 
@@ -233,6 +242,7 @@
   --color-accent: var(--accent);
   --color-accent-fg: var(--accent-fg);
   --color-accent-soft: var(--accent-soft);
+  --color-scrim: var(--scrim);
   --color-obs: var(--obs);
   --color-model: var(--model);
   --color-aemet: var(--aemet);
@@ -258,34 +268,34 @@
   --color-wind-4: var(--wind-4);
 
   /* ------------------------------------------------------------------
-   * Type scale — seven roles, decided in docs/design/ui-v2.md §2.
+   * Type scale — tightened seven-role operational scale.
    *
-   *   text-display 40/44  one protagonist figure per view
-   *   text-h1      30/36  route title (PageHeader)
-   *   text-h2      22/28  PanelHeader and settings groups
-   *   text-body    16/24  text, cells, controls, descriptions
-   *   text-label   13/16  labels, axes, legends, compact nav
-   *   text-numeric 28/32  secondary readout; `.nums` at any size
-   *   text-caption 12/16  help and metadata, never essential alone
+   *   text-display 32/36  one protagonist figure per view
+   *   text-h1      22/28  route title (PageHeader)
+   *   text-numeric 20/24  KPI readout (`<Readout>`); `.nums` at any size
+   *   text-h2      16/22  PanelHeader, modal headers and settings groups
+   *   text-body    14/20  text, cells, controls, descriptions (coarse inputs stay 16px)
+   *   text-label   13/18  nav, compact controls, dense MLOps cells, axes
+   *   text-caption 12/16  help, badges, field labels (`.label`) and metadata
    * ------------------------------------------------------------------ */
-  --text-display: 2.5rem;
-  --text-display--line-height: 2.75rem;
-  --text-display--letter-spacing: -0.025em;
-  --text-h1: 1.875rem;
-  --text-h1--line-height: 2.25rem;
-  --text-h1--letter-spacing: -0.02em;
-  --text-h2: 1.375rem;
-  --text-h2--line-height: 1.75rem;
-  --text-h2--letter-spacing: -0.01em;
-  --text-body: 1rem;
-  --text-body--line-height: 1.5rem;
+  --text-display: 2rem;
+  --text-display--line-height: 2.25rem;
+  --text-display--letter-spacing: -0.028em;
+  --text-h1: 1.375rem;
+  --text-h1--line-height: 1.75rem;
+  --text-h1--letter-spacing: -0.022em;
+  --text-h2: 1rem;
+  --text-h2--line-height: 1.375rem;
+  --text-h2--letter-spacing: -0.012em;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.25rem;
   --text-body--letter-spacing: 0;
   --text-label: 0.8125rem;
-  --text-label--line-height: 1rem;
-  --text-label--letter-spacing: 0.01em;
-  --text-numeric: 1.75rem;
-  --text-numeric--line-height: 2rem;
-  --text-numeric--letter-spacing: -0.015em;
+  --text-label--line-height: 1.125rem;
+  --text-label--letter-spacing: 0.005em;
+  --text-numeric: 1.25rem;
+  --text-numeric--line-height: 1.5rem;
+  --text-numeric--letter-spacing: -0.018em;
   --text-caption: 0.75rem;
   --text-caption--line-height: 1rem;
   --text-caption--letter-spacing: 0.01em;
@@ -304,7 +314,7 @@
   --motion-map: 480ms;
   --motion-field: 12000ms;
   --ease-ui: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --ease-exit: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-linear: linear;
   --default-transition-duration: 120ms;
   --default-transition-timing-function: var(--ease-ui);
@@ -317,6 +327,8 @@
 
   html {
     -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: none;
   }
 
   body {
@@ -324,9 +336,30 @@
     color: var(--fg);
     font-family: var(--font-sans);
     font-size: var(--text-body);
-    line-height: 1.5rem;
+    line-height: 1.25rem;
+    overscroll-behavior-y: none;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+  }
+
+  button,
+  a,
+  [role='button'],
+  [role='radio'],
+  [role='switch'],
+  [role='option'] {
+    touch-action: manipulation;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  @media (pointer: coarse) {
+    input,
+    textarea,
+    select {
+      font-size: 16px;
+    }
   }
 
   h1,
@@ -340,23 +373,24 @@
     text-wrap: pretty;
   }
 
-  /* Density: comfortable is the default (20 px panel padding); compact is the
-     opt-in device preference (16 px). Rows use the same switch. */
+  /* Density: comfortable is the default (16 px panel padding); compact is the
+     opt-in device preference (12 px). Rows use the same switch on desktop while
+     coarse touch targets remain 44 px. */
   html[data-density='comfortable'] .density-panel {
-    padding: 1.25rem;
+    padding: 1rem;
   }
 
   html[data-density='compact'] .density-panel {
-    padding: 1rem;
+    padding: 0.75rem;
   }
 
   @media (min-width: 768px) {
     .density-row {
-      height: 2.75rem;
+      height: 2.375rem;
     }
 
     html[data-density='compact'] .density-row {
-      height: 2.25rem;
+      height: 2rem;
     }
   }
 
@@ -382,8 +416,18 @@
     border: 3px solid var(--bg);
     border-radius: 99px;
   }
-  ::-webkit-scrollbar-thumb:hover {
-    background: var(--fg-3);
+  @media (hover: hover) and (pointer: fine) {
+    ::-webkit-scrollbar-thumb:hover {
+      background: var(--fg-3);
+    }
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root,
+  .dark {
+    --line: var(--line-strong);
+    --fg-3: var(--fg-2);
   }
 }
 
@@ -423,19 +467,18 @@
     transform: scaleX(1);
   }
 
-  @media (max-width: 1279px) {
-    .nav-indicator--bar::after {
-      right: 0.625rem;
-      bottom: 0;
-      left: 0.625rem;
-      height: 2px;
-      transform-origin: left center;
-    }
+  .nav-indicator--bar::after {
+    right: 0.625rem;
+    bottom: 0;
+    left: 0.625rem;
+    height: 2px;
+    transform-origin: left center;
   }
 
-  @media (min-width: 1280px) {
+  @media (min-width: 1024px) {
     .nav-indicator--rail::after {
       top: 0.375rem;
+      right: auto;
       bottom: 0.375rem;
       left: 0;
       width: 3px;
@@ -449,9 +492,11 @@
     }
   }
 
-  /* Route enter (§3): 4 px rise and a fade; the shell stays fixed. */
+  /* Route enter (§3): 4 px rise and a fade; the shell stays fixed. Use
+     `backwards` fill so no persistent `transform` containing block remains
+     after settle (which would trap `position: fixed` descendants in Blink). */
   .route-enter {
-    animation: route-in var(--motion-base) var(--ease-ui) both;
+    animation: route-in var(--motion-base) var(--ease-ui) backwards;
   }
 
   /* Popover, dialog and sheet enter via `@starting-style`; exit is opacity
@@ -486,7 +531,7 @@
   @starting-style {
     .popover-surface {
       opacity: 0;
-      transform: translateY(4px);
+      transform: translateY(4px) scale(0.98);
     }
 
     .dialog-surface {
@@ -533,10 +578,20 @@
     font-family: var(--font-display);
   }
 
-  /* Brand (§3): three isobars shift once on hover/focus, never loop. */
-  .brand-mark:hover .brand-isobar,
+  /* Brand (§3): three isobars shift once on fine-pointer hover or keyboard focus, never loop. */
   .brand-mark:focus-visible .brand-isobar {
     animation: brand-isobars var(--motion-slow) var(--ease-ui) 1;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .brand-mark:hover .brand-isobar {
+      animation: brand-isobars var(--motion-slow) var(--ease-ui) 1;
+    }
+  }
+
+  /* Tactile press feedback for interactive controls; disabled under subtle/off motion. */
+  .press-tactile:active:not(:disabled) {
+    transform: scale(0.97);
   }
 
   /* Layer toggle thumb and halo. */
@@ -558,25 +613,34 @@
     opacity: 1;
   }
 
-  /* Row/list hover: the background fades in on a pseudo-element; text never
-     moves. */
-  .row-hover {
-    position: relative;
+  /* Row hover & selection: styled directly on cells rather than `tr::before`
+     because Blink generates an anonymous column-0 table-cell for pseudo-elements
+     inside `<tr>`, shifting every body cell one column right. Hover is gated to
+     fine pointers so touch taps never leave sticky tinted rows. */
+  tr.row-hover > td {
+    transition:
+      background-color var(--motion-fast) var(--ease-ui),
+      box-shadow var(--motion-fast) var(--ease-ui);
   }
 
-  .row-hover::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    background: var(--accent-soft);
-    opacity: 0;
-    transition: opacity var(--motion-fast) var(--ease-ui);
-    pointer-events: none;
+  tr.row-hover:focus-within > td,
+  tr.row-hover[data-selected='true'] > td {
+    background-color: var(--accent-soft);
   }
 
-  .row-hover:hover::before,
-  .row-hover:focus-within::before {
-    opacity: 1;
+  tr.row-hover:focus-within > td:first-child,
+  tr.row-hover[data-selected='true'] > td:first-child {
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    tr.row-hover:hover > td {
+      background-color: var(--accent-soft);
+    }
+
+    tr.row-hover:hover > td:first-child {
+      box-shadow: inset 3px 0 0 var(--accent);
+    }
   }
 }
 
@@ -585,7 +649,7 @@
    the pre-hydration fallback; `PreferencesProvider` always writes the effective
    mode, so there is one implementation. */
 html[data-motion='subtle'] .route-enter {
-  animation: route-fade var(--motion-fast) var(--ease-ui) both;
+  animation: route-fade var(--motion-fast) var(--ease-ui) backwards;
 }
 
 html[data-motion='off'] .route-enter {
@@ -638,6 +702,11 @@ html[data-motion='subtle'] .animate-in {
 
 /* A surface that uses `starting:translate-y-*` keeps its fade but drops the
    displacement under Subtle: same comprehension, no movement. */
+html[data-motion='subtle'] .press-tactile:active:not(:disabled),
+html[data-motion='off'] .press-tactile:active:not(:disabled) {
+  transform: none;
+}
+
 html[data-motion='subtle'] .motion-flat {
   translate: none !important;
   transform: none !important;
@@ -658,7 +727,7 @@ html[data-motion='off'] .shimmer::after {
    gets the gentler variant. */
 @media (prefers-reduced-motion: reduce) {
   html:not([data-motion='off']) .route-enter {
-    animation: route-fade var(--motion-fast) var(--ease-ui) both;
+    animation: route-fade var(--motion-fast) var(--ease-ui) backwards;
   }
 
   html:not([data-motion='off']) .freshness-pulse::after {
@@ -686,6 +755,23 @@ html[data-motion='off'] .shimmer::after {
   box-shadow: var(--shadow-sheet);
 }
 
+@utility shadow-window {
+  box-shadow: var(--shadow-window);
+}
+
+@utility pt-safe {
+  padding-top: var(--safe-top);
+}
+
+@utility pb-safe {
+  padding-bottom: var(--safe-bottom);
+}
+
+@utility px-safe {
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+}
+
 @layer utilities {
   /* Tabular figures for every number that sits in a column or a readout.
      Source Sans 3 carries the figures; Plex Mono is not a general substitute. */
@@ -695,11 +781,11 @@ html[data-motion='off'] .shimmer::after {
     font-feature-settings: 'tnum' 1;
   }
 
-  /* Field label: plain, small, quiet. */
+  /* Field label: plain, crisp 12 px semibold with clean 2 px separation under 14 px body. */
   .label {
-    font-size: var(--text-label);
+    font-size: var(--text-caption);
     line-height: 1rem;
-    letter-spacing: 0.01em;
+    letter-spacing: 0.015em;
     font-weight: 600;
     color: var(--fg-3);
   }
@@ -826,27 +912,22 @@ html[data-motion='off'] .shimmer::after {
   }
 }
 
-/* Map v3 (§3.1, §4.4): the map-first workspace geometry. `StationMap` owns the
-   DOM and the pointer logic; these are the contract classes it consumes, so
-   the canvas never inherits an implicit `min-width` and the resize edge has a
-   12 px hit area. Width changes are written straight to `--map-layers-w`, never
-   through a CSS transition. */
+/* Map v3 (§3.1, §4.4): full-bleed map workspace geometry. `StationMap` renders
+   `.map-viewport` edge-to-edge and floats `MapStudioDock` and HUD controls
+   inside it, so the canvas always spans 100% width on desktop and mobile. */
 @layer components {
   .map-workspace {
-    --map-layers-w: 256px;
-    --map-layers-rail-w: 48px;
-    display: grid;
-    grid-template-columns: var(--map-layers-w) minmax(0, 1fr);
+    display: block;
+    position: relative;
+    width: 100%;
     min-width: 0;
     height: 100%;
   }
 
-  .map-workspace[data-layers-open='false'] {
-    --map-layers-w: 48px;
-  }
-
   .map-viewport {
     position: relative;
+    width: 100%;
+    height: 100%;
     min-width: 0;
     overflow: hidden;
   }
@@ -885,6 +966,65 @@ html[data-motion='off'] .shimmer::after {
     background: var(--accent);
     pointer-events: none;
   }
+
+  /* Spatial desktop floating windows: zero-rerender drag highlight and 2 px
+     magnetic edge/sibling snap guides driven purely via data attributes. */
+  .spatial-window[data-dragging='true'] {
+    border-color: var(--accent);
+  }
+
+  .spatial-window[data-snapped-x='left']::before,
+  .spatial-window[data-snapped-x='right']::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: var(--accent);
+    pointer-events: none;
+    z-index: 30;
+  }
+
+  .spatial-window[data-snapped-x='left']::before {
+    left: -1px;
+  }
+
+  .spatial-window[data-snapped-x='right']::before {
+    right: -1px;
+  }
+
+  .spatial-window[data-snapped-x='center']::before {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: -1px;
+    width: 24px;
+    height: 2px;
+    transform: translateX(-50%);
+    background: var(--accent);
+    pointer-events: none;
+    z-index: 30;
+  }
+
+  .spatial-window[data-snapped-y='top']::after,
+  .spatial-window[data-snapped-y='bottom']::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 2px;
+    background: var(--accent);
+    pointer-events: none;
+    z-index: 30;
+  }
+
+  .spatial-window[data-snapped-y='top']::after {
+    top: -1px;
+  }
+
+  .spatial-window[data-snapped-y='bottom']::after {
+    bottom: -1px;
+  }
 }
 
 /* MapLibre: fold the canvas into the design system. */
@@ -897,15 +1037,25 @@ html[data-motion='off'] .shimmer::after {
   }
 
   .maplibregl-ctrl-attrib-button {
-    width: 44px !important;
-    height: 44px !important;
+    width: 30px !important;
+    height: 30px !important;
+    background-repeat: no-repeat !important;
+    background-position: center !important;
+    background-size: 18px 18px !important;
+  }
+
+  .maplibregl-ctrl-attrib.maplibregl-compact {
+    min-height: 30px;
+    line-height: 1.25;
+  }
+
+  .maplibregl-ctrl-attrib.maplibregl-compact-show {
+    padding: 3px 32px 3px 8px;
   }
 
   .maplibregl-ctrl-attrib a {
-    display: inline-flex;
-    min-width: 44px;
-    min-height: 44px;
-    align-items: center;
+    display: inline;
+    padding: 2px 1px;
   }
 
   .maplibregl-popup-close-button {
@@ -954,72 +1104,40 @@ html[data-motion='off'] .shimmer::after {
   font-size: 16px;
   padding: 2px 6px;
 }
-
-/* Station pin: a compact readout anchored to the map. */
-.station-pin {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 3px;
-  padding: 0;
-  background: none;
-  border: 0;
-  cursor: pointer;
-  font-family: var(--font-mono);
+.maplibregl-ctrl-attrib {
+  background: color-mix(in oklab, var(--panel) 88%, transparent) !important;
+  color: var(--fg-3) !important;
+  border: 1px solid var(--line) !important;
+  border-radius: var(--radius-control) !important;
+  box-shadow: none !important;
+  font-family: var(--font-sans) !important;
+  font-size: var(--text-caption) !important;
+}
+.maplibregl-ctrl-attrib a {
+  color: var(--fg-2) !important;
+}
+.maplibregl-ctrl-attrib-button {
+  background-color: transparent !important;
+  background-repeat: no-repeat !important;
+  background-position: center !important;
+  background-size: 18px 18px !important;
+  filter: invert(var(--map-ctrl-invert, 0));
+}
+.dark .maplibregl-ctrl-attrib-button {
+  --map-ctrl-invert: 1;
 }
 
-.station-pin__dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 99px;
-  background: var(--fg-3);
-  transition: background 0.15s ease;
+/* Keep the last column resize separator inside the table bounds so scrollable
+   tables do not pick up a 5 px horizontal overflow at desktop width. */
+thead th:last-child > [role='separator'][aria-orientation='vertical'] {
+  right: 0;
 }
-
-.station-pin__body {
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
-  padding: 2px 6px;
-  border: 1px solid var(--line-strong);
-  border-radius: 3px;
-  background: color-mix(in oklab, var(--panel) 90%, transparent);
-  box-shadow: var(--shadow);
-  transition:
-    border-color 0.15s ease,
-    transform 0.15s ease;
-}
-
-.station-pin__city {
-  font-size: 10px;
-  letter-spacing: 0.02em;
-  color: var(--fg-2);
-  max-width: 5.5rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.station-pin__temp {
-  font-size: 11px;
-  font-weight: 600;
+.maplibregl-ctrl-scale {
+  background: color-mix(in oklab, var(--panel) 88%, transparent) !important;
+  color: var(--fg-2) !important;
+  border-color: var(--line-strong) !important;
+  font-family: var(--font-sans) !important;
   font-variant-numeric: tabular-nums;
-  color: var(--fg);
-}
-
-.station-pin:hover .station-pin__body {
-  border-color: var(--accent);
-  transform: translateY(-1px);
-}
-
-.station-pin[data-selected='true'] .station-pin__dot {
-  background: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-
-.station-pin[data-selected='true'] .station-pin__body {
-  border-color: var(--accent);
-  background: var(--panel);
 }
 
 

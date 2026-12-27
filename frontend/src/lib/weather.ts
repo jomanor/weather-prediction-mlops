@@ -146,12 +146,17 @@ export function weatherIconName(
   return ICON_NAMES.get(describeWeather(code, isDay).icon) ?? 'cloud'
 }
 
+/**
+ * Colour Is Data: weather glyphs use fixed meteorological/status tokens, never
+ * the mutable UI `--accent` (so rain stays blue even when the user chooses the
+ * terracotta `teja` accent) and never series-reserved `--model`/`--aemet` hues.
+ */
 export const toneClass: Record<WeatherTone, string> = {
-  clear: 'text-aemet',
+  clear: 'text-warn',
   cloud: 'text-fg-2',
-  rain: 'text-accent',
-  snow: 'text-accent',
-  storm: 'text-model',
+  rain: 'text-rain-4',
+  snow: 'text-rain-5',
+  storm: 'text-bad',
   fog: 'text-fg-3',
   unknown: 'text-fg-3',
 }

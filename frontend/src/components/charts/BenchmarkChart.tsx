@@ -32,7 +32,7 @@ interface BenchmarkChartProps {
 }
 
 /**
- * Observed vs GBT vs AEMET on one temperature axis, through the same
+ * Observed vs ML model vs AEMET on one temperature axis, through the same
  * `TimeSeriesChart` as the station history: one zoom toolbar, one brush, one
  * tooltip and one interactive legend.
  *
@@ -116,7 +116,7 @@ export function BenchmarkChart({ points, height = 280, palette, onReset }: Bench
     () => [
       {
         id: 'value',
-        width: 46,
+        width: 54,
         domain: valueDomain,
         tickFormatter: (value: number) => formatMetricTick(value, 'temperature'),
         label: metricUnit('temperature', units),

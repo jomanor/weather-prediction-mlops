@@ -1,7 +1,7 @@
 import { Cloud, CloudMoon, CloudRain, CloudSun, Moon, MoonStar, Sun } from 'lucide-react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { describeWeather, weatherIconName, WEATHER_ICONS } from '@/lib/weather'
+import { describeWeather, toneClass, weatherIconName, WEATHER_ICONS } from '@/lib/weather'
 
 /* Local-time construction (not an ISO string) so the viewer-clock fallback is
  * asserted independently of the machine timezone. */
@@ -127,5 +127,20 @@ describe('map glyph set', () => {
     expect(Object.keys(WEATHER_ICONS)).toEqual(
       expect.arrayContaining(['moon', 'moon-star', 'cloud-moon']),
     )
+  })
+})
+
+describe('toneClass (Colour Is Data)', () => {
+  it('never ties weather tones to the mutable UI accent or reserved series hues', () => {
+    const classes = Object.values(toneClass)
+    for (const cls of classes) {
+      expect(cls).not.toContain('text-accent')
+      expect(cls).not.toContain('text-model')
+      expect(cls).not.toContain('text-aemet')
+    }
+    expect(toneClass.rain).toBe('text-rain-4')
+    expect(toneClass.snow).toBe('text-rain-5')
+    expect(toneClass.clear).toBe('text-warn')
+    expect(toneClass.storm).toBe('text-bad')
   })
 })

@@ -1,4 +1,3 @@
-/// <reference types="vitest/config" />
 import path from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
@@ -30,7 +29,9 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
-    chunkSizeWarningLimit: 900,
+    // `maplibre-gl` is an isolated, lazy-loaded WebGL map engine (~1.05 MB raw);
+    // the real entry payload budget (<= 320 kB on `index-*.js`) is enforced in CI.
+    chunkSizeWarningLimit: 1100,
     rollupOptions: {
       output: {
         // Only chunks that the entry genuinely needs are listed here. Naming a
@@ -40,13 +41,26 @@ export default defineConfig({
         // dynamically-imported module between the routes that use it, so
         // ``recharts`` needs no entry here.
         //
-        // ``maplibre`` is different: the map is ~350 kB gzip and changes far less
+        // Use a path-matching function so deep subpath imports like
+        // ``react-dom/client`` and ``scheduler`` land in the stable ``react``
+        // vendor chunk (not ``index.js`` or ``data.js``), while keeping any
+        // server-only subpath out of the initial entry preload.
+        //
+        // ``maplibre`` is different: the map is ~285 kB gzip and changes far less
         // often than the app, so it gets its own stable vendor chunk (still
         // fetched only when a map route renders).
-        manualChunks: {
-          react: ['react', 'react-dom', 'react-router-dom'],
-          data: ['@tanstack/react-query', 'zod'],
-          maplibre: ['maplibre-gl'],
+        manualChunks(id) {
+          const normalized = id.replace(/\\/g, '/')
+          if (!normalized.includes('/node_modules/')) return undefined
+          if (normalized.includes('/node_modules/maplibre-gl/')) return 'maplibre'
+          if (
+            /\/node_modules\/(react|scheduler|react-router|react-router-dom)\//.test(normalized) ||
+            (normalized.includes('/node_modules/react-dom/') && !normalized.includes('server'))
+          ) {
+            return 'react'
+          }
+          if (/\/node_modules\/(@tanstack\/|zod)\//.test(normalized)) return 'data'
+          return undefined
         },
       },
     },

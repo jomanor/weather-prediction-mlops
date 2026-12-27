@@ -17,6 +17,10 @@ const nullableString = z
   .nullish()
   .transform((value) => value ?? null)
 
+const optionalNullableNumber = z.number().nullish()
+const optionalNullableString = z.string().nullish()
+const optionalNullableBoolean = z.boolean().nullish()
+
 const isoDate = z.string()
 
 /**
@@ -99,8 +103,33 @@ export const seriesPointSchema = z.object({
   aemet: nullableNumber,
   residual_model: nullableNumber,
   residual_aemet: nullableNumber,
+  observed_rain_mm: optionalNullableNumber,
+  observed_will_rain: optionalNullableBoolean,
+  model_rain_prob: optionalNullableNumber,
 })
 export type SeriesPoint = z.infer<typeof seriesPointSchema>
+
+export const rainBenchmarkMetricsSchema = z.object({
+  n_samples: z
+    .number()
+    .nullish()
+    .transform((value) => value ?? 0),
+  rain_events: z
+    .number()
+    .nullish()
+    .transform((value) => value ?? 0),
+  prevalence: optionalNullableNumber,
+  model_brier: optionalNullableNumber,
+  climatology_brier: optionalNullableNumber,
+  persistence_brier: optionalNullableNumber,
+  brier_skill: optionalNullableNumber,
+  hit_rate: optionalNullableNumber,
+  recall: optionalNullableNumber,
+  false_alarm_rate: optionalNullableNumber,
+  mean_predicted_prob: optionalNullableNumber,
+  auc_roc: optionalNullableNumber,
+})
+export type RainBenchmarkMetrics = z.infer<typeof rainBenchmarkMetricsSchema>
 
 export const benchmarkSchema = z.object({
   city: z.string(),
@@ -113,6 +142,7 @@ export const benchmarkSchema = z.object({
   }),
   series: z.array(seriesPointSchema),
   metrics: z.object({ model: metricsSchema, aemet: metricsSchema }),
+  rain: rainBenchmarkMetricsSchema.nullish(),
 })
 export type Benchmark = z.infer<typeof benchmarkSchema>
 
@@ -125,8 +155,10 @@ export const benchmarkSummarySchema = z.object({
       n: z.number(),
       model: metricsSchema,
       aemet: metricsSchema,
+      rain: rainBenchmarkMetricsSchema.nullish(),
     }),
   ),
+  rain: rainBenchmarkMetricsSchema.nullish(),
 })
 export type BenchmarkSummary = z.infer<typeof benchmarkSummarySchema>
 
@@ -214,6 +246,7 @@ export const registryModelSchema = z.object({
       persistence_brier: nullableNumber,
       prevalence: nullableNumber,
       coverage: nullableNumber,
+      n_test: optionalNullableNumber,
     })
     .partial()
     .nullish()
@@ -248,8 +281,67 @@ export const registryModelSchema = z.object({
     .string()
     .nullish()
     .transform((value) => value ?? 'none'),
+  /* Additive MLOps model-card fields; legacy rows omit them cleanly. */
+  model_type: optionalNullableString,
+  artifact_format: optionalNullableString,
+  feature_importance: z.record(z.string(), z.number()).nullish(),
+  params: z.record(z.string(), z.unknown()).nullish(),
+  data_snapshot: z
+    .object({
+      rows: optionalNullableNumber,
+      from_ts: optionalNullableString,
+      to_ts: optionalNullableString,
+      cities: z.array(z.string()).nullish(),
+      city_count: optionalNullableNumber,
+      feature_count: optionalNullableNumber,
+      features: z.array(z.string()).nullish(),
+    })
+    .partial()
+    .passthrough()
+    .nullish(),
+  lineage: z
+    .object({
+      git_sha: optionalNullableString,
+      commit: optionalNullableString,
+      feature_schema_hash: optionalNullableString,
+      artifact_sha256: optionalNullableString,
+      artifact_bytes: optionalNullableNumber,
+      training_duration_seconds: optionalNullableNumber,
+      train_window_days: optionalNullableNumber,
+      seed: optionalNullableNumber,
+      runtime: z.record(z.string(), z.unknown()).nullish(),
+    })
+    .partial()
+    .passthrough()
+    .nullish(),
+  promotion: z
+    .object({
+      promoted_at: optionalNullableString,
+      promoted_by: optionalNullableString,
+      superseded_at: optionalNullableString,
+      superseded_via: optionalNullableString,
+      reason: optionalNullableString,
+    })
+    .partial()
+    .passthrough()
+    .nullish(),
+  calibration: z
+    .object({
+      method: optionalNullableString,
+      level: optionalNullableNumber,
+      coverage: optionalNullableNumber,
+      avg_width: optionalNullableNumber,
+      mean_width: optionalNullableNumber,
+      ece: optionalNullableNumber,
+      reliability_bins: z.array(z.record(z.string(), z.unknown())).nullish(),
+    })
+    .partial()
+    .passthrough()
+    .nullish(),
 })
+export const ModelInfoSchema = registryModelSchema
 export type RegistryModel = z.infer<typeof registryModelSchema>
+export type ModelInfo = RegistryModel
 
 export const modelsResponseSchema = z.object({
   count: z.number(),
@@ -264,28 +356,44 @@ export const stationsResponseSchema = z.object({
 export type StationsResponse = z.infer<typeof stationsResponseSchema>
 
 /**
- * `GET /api/map/stations` — GeoJSON FeatureCollection of the latest observation
- * per city. Coordinates are `[longitude, latitude]`.
+ * `GET /api/v1/map/stations` — GeoJSON FeatureCollection of the latest
+ * observation (and optional joined ML forecast) per city. Coordinates are
+ * `[longitude, latitude]`.
  */
+export const StationFeaturePropertiesSchema = z.object({
+  city: z.string(),
+  temperature: nullableNumber,
+  apparent_temperature: nullableNumber,
+  relative_humidity: nullableNumber,
+  wind_speed: nullableNumber,
+  wind_direction: nullableNumber,
+  precipitation: nullableNumber,
+  weather_code: nullableNumber,
+  /* Same nullable day/night flag as `currentWeatherSchema`. */
+  is_day: isDayFlag,
+  observed_at: isoDate,
+  /* Additive synoptic & ML forecast properties; legacy backends omit them. */
+  pressure: optionalNullableNumber,
+  cloud_cover: optionalNullableNumber,
+  predicted_temperature: optionalNullableNumber,
+  predicted_rain: optionalNullableNumber,
+  temp_lower: optionalNullableNumber,
+  temp_upper: optionalNullableNumber,
+  prediction_delta: optionalNullableNumber,
+  prediction_horizon: optionalNullableNumber,
+  prediction_stale: optionalNullableBoolean,
+  model_name: optionalNullableString,
+  model_version: optionalNullableString,
+})
+export type StationFeatureProperties = z.infer<typeof StationFeaturePropertiesSchema>
+
 export const stationFeatureSchema = z.object({
   type: z.literal('Feature'),
   geometry: z.object({
     type: z.literal('Point'),
     coordinates: z.tuple([z.number(), z.number()]),
   }),
-  properties: z.object({
-    city: z.string(),
-    temperature: nullableNumber,
-    apparent_temperature: nullableNumber,
-    relative_humidity: nullableNumber,
-    wind_speed: nullableNumber,
-    wind_direction: nullableNumber,
-    precipitation: nullableNumber,
-    weather_code: nullableNumber,
-    /* Same nullable day/night flag as `currentWeatherSchema`. */
-    is_day: isDayFlag,
-    observed_at: isoDate,
-  }),
+  properties: StationFeaturePropertiesSchema,
 })
 export type StationFeature = z.infer<typeof stationFeatureSchema>
 
@@ -396,11 +504,24 @@ const sampleCount = z
   .nullish()
   .transform((value) => value ?? 0)
 
+/** Per-sector sample counts by Beaufort-aligned km/h speed bands. */
+export const windSpeedBandsSchema = z.object({
+  calm: sampleCount,
+  light: sampleCount,
+  moderate: sampleCount,
+  strong: sampleCount,
+  gale: sampleCount,
+})
+export type WindSpeedBands = z.infer<typeof windSpeedBandsSchema>
+
 /** `GET /api/analytics/wind-rose` — 16 direction sectors, speed km/h. */
 export const windRoseSectorSchema = z.object({
   sector: z.number(),
   count: sampleCount,
   mean_speed: nullableNumber,
+  avg_speed: optionalNullableNumber,
+  max_speed: optionalNullableNumber,
+  bands: windSpeedBandsSchema.nullish(),
 })
 export type WindRoseSector = z.infer<typeof windRoseSectorSchema>
 

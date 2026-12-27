@@ -70,7 +70,7 @@ describe('BenchmarkChart uses the shared chart base', () => {
     renderChart()
     expect(screen.getByRole('group', { name: 'Zoom del gráfico' })).toBeInTheDocument()
     expect(screen.getAllByRole('slider')).toHaveLength(2)
-    for (const label of ['Observado', 'GBT', 'AEMET']) {
+    for (const label of ['Observado', 'Modelo', 'AEMET']) {
       expect(screen.getByRole('button', { name: label })).toHaveAttribute('aria-pressed', 'true')
     }
   })
@@ -133,7 +133,7 @@ describe.each([390, 1440])('BenchmarkChart interactions at %i px', (width) => {
 
     const tooltip = container.querySelector('.recharts-tooltip-wrapper')
     expect(tooltip?.textContent).toContain('Observado')
-    expect(tooltip?.textContent).toContain('GBT')
+    expect(tooltip?.textContent).toContain('Modelo')
   })
 
   it('draws every line as one continuous monotone path across a missing sample', () => {

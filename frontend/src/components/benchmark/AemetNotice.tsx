@@ -34,13 +34,13 @@ export function AemetNotice({
     ? 'AEMET no cubre estaciones de EE. UU.'
     : 'Benchmark AEMET no disponible'
   const description = outsideCoverage
-    ? 'Esta estación está fuera de la red de AEMET OpenData (España). Solo se compara la observación con el modelo GBT; no se inventan datos de AEMET.'
+    ? 'Esta estación está fuera de la red de AEMET OpenData (España). Solo se compara la observación con el modelo predictivo; no se inventan datos de AEMET.'
     : (error ?? 'La API de AEMET OpenData no ha devuelto datos para esta estación.')
 
   if (variant === 'inline') {
     return (
       <div className="flex items-start gap-2 border-t border-line px-4 py-3 text-label leading-relaxed">
-        <Info className="mt-0.5 h-3 w-3 shrink-0 text-warn" />
+        <Info aria-hidden="true" className="mt-0.5 h-3 w-3 shrink-0 text-warn" />
         <div>
           <p className="font-medium text-fg">{title}</p>
           <p className="mt-0.5 text-fg-3">{description}</p>
@@ -52,11 +52,11 @@ export function AemetNotice({
   return (
     <div
       className={cn(
-        'flex items-start gap-2.5 rounded-[var(--radius-panel)] border border-warn/35 bg-warn/5 px-4 py-3',
+        'flex items-start gap-2.5 rounded-panel border border-warn/35 bg-warn/5 px-4 py-3',
       )}
       role="status"
     >
-      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warn" />
+      <AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warn" />
       <div className="text-body leading-relaxed">
         <p className="font-medium text-fg">{title}</p>
         <p className="mt-0.5 text-fg-2">{description}</p>

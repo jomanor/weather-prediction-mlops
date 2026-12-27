@@ -1,9 +1,16 @@
 import { useQuery, type UseQueryOptions, type UseQueryResult } from '@tanstack/react-query'
+import { useMemo } from 'react'
 import { z } from 'zod'
 
 import { ANALYTICS_BOUNDS, clampDays } from '@/lib/analytics'
 
-import { CACHE_RETENTION, DEFAULT_STALE_TIME, FRESHNESS } from './cache'
+import {
+  CACHE_RETENTION,
+  DEFAULT_STALE_TIME,
+  FRESHNESS,
+  readWarmSnapshot,
+  writeWarmSnapshot,
+} from './cache'
 import { apiGet, apiGetWithDataAge, type DataAgeResponse } from './client'
 import {
   benchmarkSummarySchema,
@@ -12,7 +19,15 @@ import {
   seriesResponseSchema,
   weatherQualitySchema,
   windRoseSchema,
+  type City,
 } from './schemas'
+
+const citiesArraySchema = z.array(citySchema)
+
+function sortCitiesEs(cities: City[]): City[] {
+  if (!Array.isArray(cities)) return cities
+  return [...cities].sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }))
+}
 
 /**
  * Shared query layer.
@@ -43,6 +58,10 @@ interface ApiQueryOptions<T> {
   staleTime?: number
   allowNotFound?: boolean
   retry?: UseQueryOptions<T, Error, T, readonly unknown[]>['retry']
+  select?: UseQueryOptions<T, Error, T, readonly unknown[]>['select']
+  /** Optional `localStorage` warm snapshot key under `meteoml.snap.v1.*`. */
+  snapshotKey?: string
+  snapshotMaxAgeMs?: number
 }
 
 /** Shared `useQuery` wrapper: typed path, schema validation and sane defaults. */
@@ -52,13 +71,23 @@ export function useApiQuery<T>(
   schema: z.ZodType<T, z.ZodTypeDef, unknown>,
   options: ApiQueryOptions<T> = {},
 ) {
-  const { allowNotFound, ...rest } = options
+  const { allowNotFound, snapshotKey, snapshotMaxAgeMs, ...rest } = options
+  const snapshot = useMemo(
+    () => (snapshotKey ? readWarmSnapshot(snapshotKey, schema, snapshotMaxAgeMs) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- hydrate once per snapshot key mount
+    [snapshotKey, snapshotMaxAgeMs],
+  )
   return useQuery<T, Error, T, readonly unknown[]>({
     queryKey: key,
-    queryFn: ({ signal }) => apiGet(path, schema, { signal, allowNotFound }),
+    queryFn: async ({ signal }) => {
+      const data = await apiGet(path, schema, { signal, allowNotFound })
+      if (snapshotKey) writeWarmSnapshot(snapshotKey, data, schema)
+      return data
+    },
+    initialData: snapshot?.data,
+    initialDataUpdatedAt: snapshot?.updatedAt,
     staleTime: DEFAULT_STALE_TIME,
     gcTime: CACHE_RETENTION,
-    retry: 1,
     ...rest,
   })
 }
@@ -92,15 +121,25 @@ export function useApiQueryWithDataAge<T>(
   key: readonly unknown[],
   path: string,
   schema: z.ZodType<T, z.ZodTypeDef, unknown>,
-  options: ApiQueryOptions<T> = {},
+  options: Omit<ApiQueryOptions<T>, 'select'> = {},
 ): ApiQueryWithDataAgeResult<T> {
-  const { allowNotFound, ...rest } = options
+  const { allowNotFound, snapshotKey, snapshotMaxAgeMs, ...rest } = options
+  const snapshot = useMemo(
+    () => (snapshotKey ? readWarmSnapshot(snapshotKey, schema, snapshotMaxAgeMs) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- hydrate once per snapshot key mount
+    [snapshotKey, snapshotMaxAgeMs],
+  )
   const query = useQuery<DataAgeResponse<T>, Error, DataAgeResponse<T>, readonly unknown[]>({
     queryKey: key,
-    queryFn: ({ signal }) => apiGetWithDataAge(path, schema, { signal, allowNotFound }),
+    queryFn: async ({ signal }) => {
+      const result = await apiGetWithDataAge(path, schema, { signal, allowNotFound })
+      if (snapshotKey) writeWarmSnapshot(snapshotKey, result.data, schema)
+      return result
+    },
+    initialData: snapshot ? { data: snapshot.data, dataAgeSeconds: null } : undefined,
+    initialDataUpdatedAt: snapshot?.updatedAt,
     staleTime: DEFAULT_STALE_TIME,
     gcTime: CACHE_RETENTION,
-    retry: 1,
     ...rest,
   })
 
@@ -115,8 +154,10 @@ export function useApiQueryWithDataAge<T>(
 
 /** Station registry; used by the shell search, the overview and the charts. */
 export const useCities = () =>
-  useApiQuery(queryKeys.cities, '/cities', z.array(citySchema), {
+  useApiQuery(queryKeys.cities, '/cities', citiesArraySchema, {
     staleTime: FRESHNESS.registry,
+    snapshotKey: 'cities',
+    select: sortCitiesEs,
   })
 
 /** National MAE roll-up shared by the overview and the benchmark page. */

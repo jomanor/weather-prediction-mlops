@@ -14,6 +14,7 @@ interface SegmentedProps<T extends string | number> {
   options: readonly SegmentedOption<T>[]
   label?: string
   className?: string
+  'data-nav-layout-toggle'?: string
 }
 
 export function Segmented<T extends string | number>({
@@ -22,6 +23,7 @@ export function Segmented<T extends string | number>({
   options,
   label,
   className,
+  'data-nav-layout-toggle': dataNavLayoutToggle,
 }: SegmentedProps<T>) {
   const buttons = useRef<(HTMLButtonElement | null)[]>([])
   const selectedIndex = Math.max(
@@ -57,8 +59,9 @@ export function Segmented<T extends string | number>({
     <div
       role="radiogroup"
       aria-label={label}
+      data-nav-layout-toggle={dataNavLayoutToggle}
       className={cn(
-        'inline-flex items-stretch rounded-control border border-line bg-panel p-0',
+        'inline-flex items-stretch gap-0.5 rounded-control border border-line bg-panel p-0.5',
         className,
       )}
     >
@@ -81,12 +84,20 @@ export function Segmented<T extends string | number>({
             onClick={() => onChange(option.value)}
             onKeyDown={(event) => onKeyDown(event, index)}
             className={cn(
-              'nums motion-ui min-h-11 min-w-11 rounded-chip px-2.5 py-1.5 text-label font-semibold md:min-h-0 md:min-w-0 md:px-2 md:py-1 pointer-coarse:min-h-11 pointer-coarse:min-w-11',
+              'nums motion-ui press-tactile inline-flex min-h-11 min-w-10 items-center justify-center rounded-chip border px-2 py-1.5 text-label font-semibold sm:min-w-11 sm:px-2.5 md:min-h-0 md:min-w-0 md:px-2 md:py-1 pointer-coarse:min-h-11',
               'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent',
-              active ? 'bg-panel-2 text-fg' : 'text-fg-3 hover:text-fg-2',
+              active
+                ? 'border-line-strong bg-panel-2 text-fg shadow-ui'
+                : 'border-transparent text-fg-3 hover:text-fg active:scale-[0.97] motion-reduce:active:scale-100',
             )}
           >
-            {option.title ? <span aria-hidden>{option.label}</span> : option.label}
+            {option.title ? (
+              <span aria-hidden className="inline-flex items-center justify-center">
+                {option.label}
+              </span>
+            ) : (
+              option.label
+            )}
           </button>
         )
       })}

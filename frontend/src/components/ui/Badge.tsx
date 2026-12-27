@@ -22,11 +22,13 @@ const TONES: Record<Tone, string> = {
 export function Badge({
   children,
   tone = 'neutral',
+  dense = false,
   className,
   title,
 }: {
   children: ReactNode
   tone?: Tone
+  dense?: boolean
   className?: string
   title?: string
 }) {
@@ -34,7 +36,8 @@ export function Badge({
     <span
       title={title}
       className={cn(
-        'inline-flex items-center gap-1 rounded-control border px-2 py-1 font-sans text-caption font-semibold tracking-normal',
+        'inline-flex items-center gap-1 rounded-control border font-sans text-caption font-semibold tracking-normal',
+        dense ? 'px-1 py-0.5 leading-none' : 'px-1.5 py-0.5',
         TONES[tone],
         className,
       )}

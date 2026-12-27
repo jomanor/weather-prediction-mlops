@@ -1,6 +1,26 @@
 import { QueryClient } from '@tanstack/react-query'
 
 import { CACHE_RETENTION, DEFAULT_STALE_TIME } from '@/api/cache'
+import { ApiError } from '@/api/client'
+
+export const TRANSIENT_MAX_RETRIES = 3
+
+/**
+ * Retry transient cold-start/network/gateway errors up to 3 times while
+ * failing fast on deterministic 4xx client errors (400/401/403/404/422).
+ */
+export function shouldRetryQuery(failureCount: number, error: unknown): boolean {
+  if (failureCount >= TRANSIENT_MAX_RETRIES) return false
+  if (typeof ApiError === 'function' && error instanceof ApiError) {
+    return error.isTransient
+  }
+  return true
+}
+
+/** Exponential backoff across the 3 retry attempts: 2 s, 4 s, 8 s. */
+export function transientRetryDelay(attemptIndex: number): number {
+  return Math.min(2_000 * 2 ** attemptIndex, 8_000)
+}
 
 /**
  * The app's single query cache.
@@ -18,7 +38,8 @@ export function createQueryClient(): QueryClient {
         refetchOnWindowFocus: true,
         staleTime: DEFAULT_STALE_TIME,
         gcTime: CACHE_RETENTION,
-        retry: 1,
+        retry: shouldRetryQuery,
+        retryDelay: transientRetryDelay,
       },
     },
   })

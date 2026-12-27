@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { cloneElement, type ReactElement } from 'react'
 import type * as RechartsModule from 'recharts'
 import { describe, expect, it, vi } from 'vitest'
@@ -57,7 +58,10 @@ function rowsOf(start: number, count: number): TimeSeriesRow[] {
   }))
 }
 
-function chart(rows: TimeSeriesRow[]) {
+function chart(
+  rows: TimeSeriesRow[],
+  overrides: Partial<Parameters<typeof TimeSeriesChart>[0]> = {},
+) {
   return (
     <TimeSeriesChart
       rows={rows}
@@ -67,6 +71,7 @@ function chart(rows: TimeSeriesRow[]) {
       tooltip={{ title: () => 'hora', format: (entry) => String(entry.value) }}
       xTickFormatter={(value) => String(value)}
       empty={<p>Sin datos</p>}
+      {...overrides}
     />
   )
 }
@@ -102,5 +107,42 @@ describe('TimeSeriesChart motion', () => {
 
     rerender(chart(rowsOf(START, 5)))
     expect(screen.getByTestId('chart-crossfade')).not.toBe(layer)
+  })
+})
+
+describe('TimeSeriesChart header legend and controlled series visibility', () => {
+  it('renders interactive legend chips above the plot when legendPosition is top', () => {
+    render(chart(rowsOf(START, 4), { legendPosition: 'top' }))
+    const chip = screen.getByRole('button', { name: 'Observado' })
+    const surface = screen.getByTestId('chart-surface')
+    expect(chip.compareDocumentPosition(surface) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('forwards controlled visibility toggles while still protecting the last visible series', async () => {
+    const onToggle = vi.fn()
+    const twoSeries: TimeSeriesSeries[] = [
+      ...SERIES,
+      {
+        key: 'forecast',
+        toggle: 'forecast',
+        dataKey: 'temperature',
+        name: 'Pronóstico',
+        kind: 'line',
+        color: palette.model,
+        dot: { r: 3, strokeWidth: 1.5, fill: palette.panel, stroke: palette.model },
+        axis: 'value',
+      },
+    ]
+
+    render(
+      chart(rowsOf(START, 4), {
+        series: twoSeries,
+        hidden: [],
+        onToggleSeries: onToggle,
+      }),
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: 'Pronóstico' }))
+    expect(onToggle).toHaveBeenCalledWith('forecast')
   })
 })

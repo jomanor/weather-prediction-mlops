@@ -18,7 +18,7 @@ export interface paths {
         /**
          * Analytics Diurnal
          * @deprecated
-         * @description All canonical cities x local hour 0..23 mean temperature.
+         * @description Active registry cities (optionally filtered) x local hour 0..23 mean temperature.
          */
         get: operations["analytics_diurnal_api_analytics_diurnal_get"];
         put?: never;
@@ -39,7 +39,7 @@ export interface paths {
         /**
          * Analytics Wind Rose
          * @deprecated
-         * @description 16-sector wind rose, count and mean speed in km/h.
+         * @description 16-sector wind rose: count, mean/max speed (km/h), and Beaufort speed bands.
          */
         get: operations["analytics_wind_rose_api_analytics_wind_rose_get"];
         put?: never;
@@ -207,20 +207,29 @@ export interface paths {
          * Map Aircraft
          * @deprecated
          * @description Live aircraft over the viewport, proxied from OpenSky Network.
-         *
-         *     OpenSky's anonymous budget is **400 credits/day** with a state-vector
-         *     resolution of **10 seconds**; a ``/states/all`` call spends several of those
-         *     credits. The bbox is rounded to one decimal and cached for
-         *     ``AIR_TRAFFIC_TTL_SECONDS`` (60 s) per process, so repeated polling of the
-         *     same view is free. A cache hit never touches the network.
-         *
-         *     A viewport wider than 10° on either axis is rejected with 400
-         *     (``bbox_too_large``) instead of paying for a continental query. Upstream
-         *     429/5xx/timeout/invalid payloads become a machine-readable 503
-         *     (``air_traffic_unavailable``); the handler never lets an OpenSky exception
-         *     escape.
          */
         get: operations["map_aircraft_api_map_aircraft_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/map/spain-live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Map Spain Live
+         * @deprecated
+         * @description Zero-storage 120-city real-time Spain weather mesh via 1 batched Open-Meteo call.
+         */
+        get: operations["map_spain_live_api_map_spain_live_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -239,7 +248,7 @@ export interface paths {
         /**
          * Map Stations
          * @deprecated
-         * @description Latest observation per city, joined against station coordinates.
+         * @description Latest observation per registered city joined against latest ML forecast.
          */
         get: operations["map_stations_api_map_stations_get"];
         put?: never;
@@ -260,32 +269,7 @@ export interface paths {
         /**
          * Metrics
          * @deprecated
-         * @description Totals, per-route percentiles and the p95 SLO verdict for this process.
-         *
-         *     ``routes`` is keyed by ``(method, route template)`` — the template the app
-         *     declares, never the served path — with an unmatched request (404 before
-         *     routing) in ``<unmatched>``. The method column is normalized to
-         *     GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS; any other token is ``<other>``, and
-         *     the table is capped at ``MAX_ROUTES`` entries in total, with everything past
-         *     the cap folded into one ``(<other>, <other>)`` row. Query strings, city
-         *     names, request ids and client-supplied method text are never recorded, so
-         *     the payload is safe to serve publicly. ``error_count`` counts 5xx only.
-         *
-         *     Percentiles are **bucket upper bounds** (no interpolation): 5/10/25/50/100/
-         *     250/500/1000/2500/5000/10000 ms, so a 30 ms request is reported as 50 ms and
-         *     the estimate is never below the true value. One above 10 000 ms reports the
-         *     largest duration seen on that route.
-         *
-         *     ``/metrics`` is counted like every other route; the request reading this
-         *     payload is counted once its own response is complete, so it shows up from
-         *     the next call on. The response is ``Cache-Control: no-store``.
-         *
-         *     ``database.indexes`` is the one non-counter key: ``app.state.index_status``
-         *     (see ``main._prepare_database``) as ``{"ok": bool|null, "error": str|null}``,
-         *     ``null`` while the background index task has not run. It is reported here and
-         *     not in ``/health/ready`` on purpose: a missing index slows reads down, it does
-         *     not make the instance unable to serve, and readiness failure would have Render
-         *     restart a working process.
+         * @description Totals, per-route percentiles, cache stats, upstreams, and the p95 SLO verdict.
          */
         get: operations["metrics_api_metrics_get"];
         put?: never;
@@ -306,14 +290,72 @@ export interface paths {
         /**
          * List Models
          * @deprecated
-         * @description Registry listing; ``?slim=1`` is the list view's payload.
-         *
-         *     ``slim`` drops the slice arrays (84 % of the full listing at 75 artefacts)
-         *     and keeps ``drift_psi_max``, which is every fact the registry table draws.
-         *     The two shapes are cached under separate keys so a slim request can never
-         *     serve a document that lost its slices to a caller that asked for them.
+         * @description Registry listing prioritized ``production -> staging -> superseded``.
          */
         get: operations["list_models_api_models_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/drift": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Models Drift
+         * @deprecated
+         * @description Feature drift telemetry combining ``drift_reports`` and active production PSI.
+         */
+        get: operations["models_drift_api_models_drift_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/shadow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Models Shadow
+         * @deprecated
+         * @description Live Champion vs Challenger shadow A/B comparisons from ``model_shadow``.
+         */
+        get: operations["models_shadow_api_models_shadow_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/verification": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Models Verification
+         * @deprecated
+         * @description Closed-loop production forecast verification from ``prediction_errors``.
+         */
+        get: operations["models_verification_api_models_verification_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -371,7 +413,7 @@ export interface paths {
         };
         /**
          * Analytics Diurnal
-         * @description All canonical cities x local hour 0..23 mean temperature.
+         * @description Active registry cities (optionally filtered) x local hour 0..23 mean temperature.
          */
         get: operations["analytics_diurnal_api_v1_analytics_diurnal_get"];
         put?: never;
@@ -391,7 +433,7 @@ export interface paths {
         };
         /**
          * Analytics Wind Rose
-         * @description 16-sector wind rose, count and mean speed in km/h.
+         * @description 16-sector wind rose: count, mean/max speed (km/h), and Beaufort speed bands.
          */
         get: operations["analytics_wind_rose_api_v1_analytics_wind_rose_get"];
         put?: never;
@@ -538,20 +580,28 @@ export interface paths {
         /**
          * Map Aircraft
          * @description Live aircraft over the viewport, proxied from OpenSky Network.
-         *
-         *     OpenSky's anonymous budget is **400 credits/day** with a state-vector
-         *     resolution of **10 seconds**; a ``/states/all`` call spends several of those
-         *     credits. The bbox is rounded to one decimal and cached for
-         *     ``AIR_TRAFFIC_TTL_SECONDS`` (60 s) per process, so repeated polling of the
-         *     same view is free. A cache hit never touches the network.
-         *
-         *     A viewport wider than 10° on either axis is rejected with 400
-         *     (``bbox_too_large``) instead of paying for a continental query. Upstream
-         *     429/5xx/timeout/invalid payloads become a machine-readable 503
-         *     (``air_traffic_unavailable``); the handler never lets an OpenSky exception
-         *     escape.
          */
         get: operations["map_aircraft_api_v1_map_aircraft_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/map/spain-live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Map Spain Live
+         * @description Zero-storage 120-city real-time Spain weather mesh via 1 batched Open-Meteo call.
+         */
+        get: operations["map_spain_live_api_v1_map_spain_live_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -569,7 +619,7 @@ export interface paths {
         };
         /**
          * Map Stations
-         * @description Latest observation per city, joined against station coordinates.
+         * @description Latest observation per registered city joined against latest ML forecast.
          */
         get: operations["map_stations_api_v1_map_stations_get"];
         put?: never;
@@ -589,32 +639,7 @@ export interface paths {
         };
         /**
          * Metrics
-         * @description Totals, per-route percentiles and the p95 SLO verdict for this process.
-         *
-         *     ``routes`` is keyed by ``(method, route template)`` — the template the app
-         *     declares, never the served path — with an unmatched request (404 before
-         *     routing) in ``<unmatched>``. The method column is normalized to
-         *     GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS; any other token is ``<other>``, and
-         *     the table is capped at ``MAX_ROUTES`` entries in total, with everything past
-         *     the cap folded into one ``(<other>, <other>)`` row. Query strings, city
-         *     names, request ids and client-supplied method text are never recorded, so
-         *     the payload is safe to serve publicly. ``error_count`` counts 5xx only.
-         *
-         *     Percentiles are **bucket upper bounds** (no interpolation): 5/10/25/50/100/
-         *     250/500/1000/2500/5000/10000 ms, so a 30 ms request is reported as 50 ms and
-         *     the estimate is never below the true value. One above 10 000 ms reports the
-         *     largest duration seen on that route.
-         *
-         *     ``/metrics`` is counted like every other route; the request reading this
-         *     payload is counted once its own response is complete, so it shows up from
-         *     the next call on. The response is ``Cache-Control: no-store``.
-         *
-         *     ``database.indexes`` is the one non-counter key: ``app.state.index_status``
-         *     (see ``main._prepare_database``) as ``{"ok": bool|null, "error": str|null}``,
-         *     ``null`` while the background index task has not run. It is reported here and
-         *     not in ``/health/ready`` on purpose: a missing index slows reads down, it does
-         *     not make the instance unable to serve, and readiness failure would have Render
-         *     restart a working process.
+         * @description Totals, per-route percentiles, cache stats, upstreams, and the p95 SLO verdict.
          */
         get: operations["metrics_api_v1_metrics_get"];
         put?: never;
@@ -634,14 +659,69 @@ export interface paths {
         };
         /**
          * List Models
-         * @description Registry listing; ``?slim=1`` is the list view's payload.
-         *
-         *     ``slim`` drops the slice arrays (84 % of the full listing at 75 artefacts)
-         *     and keeps ``drift_psi_max``, which is every fact the registry table draws.
-         *     The two shapes are cached under separate keys so a slim request can never
-         *     serve a document that lost its slices to a caller that asked for them.
+         * @description Registry listing prioritized ``production -> staging -> superseded``.
          */
         get: operations["list_models_api_v1_models_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/models/drift": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Models Drift
+         * @description Feature drift telemetry combining ``drift_reports`` and active production PSI.
+         */
+        get: operations["models_drift_api_v1_models_drift_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/models/shadow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Models Shadow
+         * @description Live Champion vs Challenger shadow A/B comparisons from ``model_shadow``.
+         */
+        get: operations["models_shadow_api_v1_models_shadow_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/models/verification": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Models Verification
+         * @description Closed-loop production forecast verification from ``prediction_errors``.
+         */
+        get: operations["models_verification_api_v1_models_verification_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -745,9 +825,6 @@ export interface paths {
         /**
          * Weather Quality
          * @description Per-city completeness/gap/null/age meter over ``weather_features``.
-         *
-         *     Cached with the shared helper so it gets an ETag and ``Cache-Control`` like
-         *     every other read route; the window is part of the cache key.
          */
         get: operations["weather_quality_api_v1_weather_quality_get"];
         put?: never;
@@ -767,7 +844,7 @@ export interface paths {
         };
         /**
          * Weather Series
-         * @description One bulk query for up to 15 cities; one compact series per city.
+         * @description One bulk query for up to 60 cities; one compact series per city.
          */
         get: operations["weather_series_api_v1_weather_series_get"];
         put?: never;
@@ -849,9 +926,6 @@ export interface paths {
          * Weather Quality
          * @deprecated
          * @description Per-city completeness/gap/null/age meter over ``weather_features``.
-         *
-         *     Cached with the shared helper so it gets an ETag and ``Cache-Control`` like
-         *     every other read route; the window is part of the cache key.
          */
         get: operations["weather_quality_api_weather_quality_get"];
         put?: never;
@@ -872,7 +946,7 @@ export interface paths {
         /**
          * Weather Series
          * @deprecated
-         * @description One bulk query for up to 15 cities; one compact series per city.
+         * @description One bulk query for up to 60 cities; one compact series per city.
          */
         get: operations["weather_series_api_weather_series_get"];
         put?: never;
@@ -920,7 +994,7 @@ export interface components {
         };
         /**
          * AircraftCollection
-         * @description ``GET /api/map/aircraft``: a snapshot for one viewport, nearest first.
+         * @description ``GET /api/v1/map/aircraft``: a snapshot for one viewport, nearest first.
          */
         AircraftCollection: {
             /** Aircraft */
@@ -950,6 +1024,7 @@ export interface components {
             /** Hours */
             hours: number;
             metrics: components["schemas"]["MetricsPair"];
+            rain?: components["schemas"]["RainBenchmarkMetrics"] | null;
             /** Series */
             series: components["schemas"]["SeriesPoint"][];
         };
@@ -964,6 +1039,31 @@ export interface components {
              * Format: date-time
              */
             generated_at: string;
+            rain?: components["schemas"]["RainBenchmarkMetrics"] | null;
+        };
+        /** CacheMetrics */
+        CacheMetrics: {
+            core: components["schemas"]["CachePoolMetrics"];
+            /** Hit Rate */
+            hit_rate?: number | null;
+            proxy: components["schemas"]["CachePoolMetrics"];
+            /** Total Hits */
+            total_hits: number;
+            /** Total Misses */
+            total_misses: number;
+        };
+        /** CachePoolMetrics */
+        CachePoolMetrics: {
+            /** Entries */
+            entries: number;
+            /** Evictions */
+            evictions: number;
+            /** Hits */
+            hits: number;
+            /** Max Entries */
+            max_entries: number;
+            /** Misses */
+            misses: number;
         };
         /**
          * City
@@ -996,6 +1096,7 @@ export interface components {
             model: components["schemas"]["Metrics"];
             /** N */
             n: number;
+            rain?: components["schemas"]["RainBenchmarkMetrics"] | null;
         };
         /**
          * CityQuality
@@ -1037,6 +1138,46 @@ export interface components {
             latest_timestamp?: string | null;
             /** Points */
             points: components["schemas"]["CurrentWeather"][];
+        };
+        /** CityVerification */
+        CityVerification: {
+            /** Bias */
+            bias?: number | null;
+            /** City */
+            city: string;
+            /** Interval Coverage */
+            interval_coverage?: number | null;
+            /** Interval Level */
+            interval_level?: number | null;
+            /**
+             * Interval N
+             * @default 0
+             */
+            interval_n: number;
+            /** Latest Target At */
+            latest_target_at?: string | null;
+            /** Mae */
+            mae?: number | null;
+            /** Mean Interval Width */
+            mean_interval_width?: number | null;
+            /**
+             * N Samples
+             * @default 0
+             */
+            n_samples: number;
+            /** Persistence Mae */
+            persistence_mae?: number | null;
+            /** Rain Brier */
+            rain_brier?: number | null;
+            /**
+             * Rain N
+             * @default 0
+             */
+            rain_n: number;
+            /** Rmse */
+            rmse?: number | null;
+            /** Skill Score */
+            skill_score?: number | null;
         };
         /**
          * CurrentWeather
@@ -1098,6 +1239,35 @@ export interface components {
             /** Stations */
             stations: components["schemas"]["CurrentWeather"][];
         };
+        /** DailyVerificationPoint */
+        DailyVerificationPoint: {
+            /** Bias */
+            bias?: number | null;
+            /** Date */
+            date: string;
+            /** Interval Coverage */
+            interval_coverage?: number | null;
+            /** Mae */
+            mae?: number | null;
+            /**
+             * N Samples
+             * @default 0
+             */
+            n_samples: number;
+            /** Rmse */
+            rmse?: number | null;
+        };
+        /** DatabaseIndexStatus */
+        DatabaseIndexStatus: {
+            /** Error */
+            error?: string | null;
+            /** Ok */
+            ok?: boolean | null;
+        };
+        /** DatabaseStatus */
+        DatabaseStatus: {
+            indexes: components["schemas"]["DatabaseIndexStatus"];
+        };
         /** DiurnalCell */
         DiurnalCell: {
             /** City */
@@ -1124,6 +1294,96 @@ export interface components {
              */
             generated_at: string;
         };
+        /** DriftReportSummary */
+        DriftReportSummary: {
+            /** Features */
+            features?: components["schemas"]["FeatureDrift"][];
+            /** Generated At */
+            generated_at?: string | null;
+            /**
+             * Status
+             * @default unknown
+             * @enum {string}
+             */
+            status: "ok" | "warn" | "drift" | "unknown";
+            /** Window Days */
+            window_days?: number | null;
+        };
+        /** DriftResponse */
+        DriftResponse: {
+            /** Features */
+            features?: components["schemas"]["FeatureDrift"][];
+            /**
+             * Generated At
+             * Format: date-time
+             */
+            generated_at: string;
+            /**
+             * Has Live Report
+             * @default false
+             */
+            has_live_report: boolean;
+            live_report?: components["schemas"]["DriftReportSummary"] | null;
+            /** Max Psi */
+            max_psi?: number | null;
+            /** Production Models */
+            production_models?: components["schemas"]["ModelDriftEntry"][];
+            /**
+             * Status
+             * @default unknown
+             * @enum {string}
+             */
+            status: "ok" | "warn" | "drift" | "unknown";
+        };
+        /**
+         * ErrorDetail
+         * @description Canonical error object returned for every 4xx/5xx API failure.
+         */
+        ErrorDetail: {
+            /** Code */
+            code: string;
+            /**
+             * Fields
+             * @default null
+             */
+            fields: components["schemas"]["ValidationFieldError"][] | null;
+            /** Message */
+            message: string;
+            /** Request Id */
+            request_id: string;
+        };
+        /**
+         * ErrorEnvelope
+         * @description Canonical error envelope: ``{"error": {"code", "message", "request_id"}}``.
+         */
+        ErrorEnvelope: {
+            error: components["schemas"]["ErrorDetail"];
+        };
+        /** FeatureDrift */
+        FeatureDrift: {
+            /** Feature */
+            feature: string;
+            /** Ks Pvalue */
+            ks_pvalue?: number | null;
+            /** Ks Stat */
+            ks_stat?: number | null;
+            /** Psi */
+            psi?: number | null;
+            /**
+             * Source
+             * @default production_registry
+             * @enum {string}
+             */
+            source: "live_report" | "production_registry";
+            /**
+             * Status
+             * @default unknown
+             * @enum {string}
+             */
+            status: "ok" | "warn" | "drift" | "unknown";
+            /** Wasserstein */
+            wasserstein?: number | null;
+        };
         /**
          * GeoResult
          * @description One place returned by the Open-Meteo geocoding proxy.
@@ -1144,11 +1404,6 @@ export interface components {
         GeoSearchResponse: {
             /** Results */
             results: components["schemas"]["GeoResult"][];
-        };
-        /** HTTPValidationError */
-        HTTPValidationError: {
-            /** Detail */
-            detail?: components["schemas"]["ValidationError"][];
         };
         /**
          * HealthResponse
@@ -1183,6 +1438,46 @@ export interface components {
             /** Points */
             points: components["schemas"]["CurrentWeather"][];
         };
+        /** HorizonVerification */
+        HorizonVerification: {
+            /** Bias */
+            bias?: number | null;
+            /** Horizon Hours */
+            horizon_hours: number;
+            /** Interval Coverage */
+            interval_coverage?: number | null;
+            /** Interval Level */
+            interval_level?: number | null;
+            /**
+             * Interval N
+             * @default 0
+             */
+            interval_n: number;
+            /** Latest Target At */
+            latest_target_at?: string | null;
+            /** Mae */
+            mae?: number | null;
+            /** Mean Interval Width */
+            mean_interval_width?: number | null;
+            /**
+             * N Samples
+             * @default 0
+             */
+            n_samples: number;
+            /** Persistence Mae */
+            persistence_mae?: number | null;
+            /** Rain Brier */
+            rain_brier?: number | null;
+            /**
+             * Rain N
+             * @default 0
+             */
+            rain_n: number;
+            /** Rmse */
+            rmse?: number | null;
+            /** Skill Score */
+            skill_score?: number | null;
+        };
         /** LatestPredictionsResponse */
         LatestPredictionsResponse: {
             /** Count */
@@ -1211,9 +1506,72 @@ export interface components {
             aemet: components["schemas"]["Metrics"];
             model: components["schemas"]["Metrics"];
         };
+        /** MetricsResponse */
+        MetricsResponse: {
+            cache: components["schemas"]["CacheMetrics"];
+            database: components["schemas"]["DatabaseStatus"];
+            requests: components["schemas"]["RequestTotals"];
+            /** Routes */
+            routes: components["schemas"]["RouteMetric"][];
+            slo: components["schemas"]["SloStatus"];
+            /** Started At */
+            started_at: string;
+            /** Upstreams */
+            upstreams?: {
+                [key: string]: components["schemas"]["UpstreamCircuitStatus"];
+            };
+            /** Uptime Seconds */
+            uptime_seconds: number;
+        };
+        /**
+         * ModelCalibration
+         * @description Out-of-sample conformal interval or probability calibration diagnostics.
+         */
+        ModelCalibration: {
+            /** Avg Width */
+            avg_width?: number | null;
+            /** Coverage */
+            coverage?: number | null;
+            /** Ece */
+            ece?: number | null;
+            /** Level */
+            level?: number | null;
+            /** Mean Width */
+            mean_width?: number | null;
+            /** Method */
+            method?: string | null;
+            /** Reliability Bins */
+            reliability_bins?: {
+                [key: string]: unknown;
+            }[] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ModelDataSnapshot
+         * @description Training frame snapshot metadata.
+         */
+        ModelDataSnapshot: {
+            /** Cities */
+            cities?: string[] | null;
+            /** City Count */
+            city_count?: number | null;
+            /** Feature Count */
+            feature_count?: number | null;
+            /** Features */
+            features?: string[] | null;
+            /** From Ts */
+            from_ts?: string | null;
+            /** Rows */
+            rows?: number | null;
+            /** To Ts */
+            to_ts?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /**
          * ModelDiagnostics
-         * @description Temporal-test-split slice diagnostics + train→test drift PSI (Batch 4).
+         * @description Temporal-test-split slice diagnostics + train->test drift PSI (Batch 4).
          *
          *     Additive: ``model_registry`` documents written before Batch 4 have no
          *     ``diagnostics`` key, and the mapping keeps them ``None`` rather than
@@ -1231,9 +1589,33 @@ export interface components {
                 [key: string]: number | null;
             };
         };
+        /** ModelDriftEntry */
+        ModelDriftEntry: {
+            /** Drift Psi */
+            drift_psi?: {
+                [key: string]: number | null;
+            };
+            /** Drift Psi Max */
+            drift_psi_max?: number | null;
+            /** Horizon Hours */
+            horizon_hours?: number | null;
+            /** Model Name */
+            model_name: string;
+            /**
+             * Status
+             * @default unknown
+             * @enum {string}
+             */
+            status: "ok" | "warn" | "drift" | "unknown";
+            /** Target */
+            target?: string | null;
+            /** Version */
+            version?: string | null;
+        };
         /**
          * ModelInfo
          * @example {
+         *       "artifact_format": "joblib-v1",
          *       "commit": "GITHUB_SHA or \"unknown\"",
          *       "created_at": "2026-09-23T02:00:00Z",
          *       "horizon_hours": 1,
@@ -1244,9 +1626,11 @@ export interface components {
          *       },
          *       "metrics": {
          *         "mae": 1.12,
+         *         "n_test": 11680,
          *         "r2": 0.91,
          *         "rmse": 1.44
          *       },
+         *       "model_type": "HistGradientBoostingRegressor",
          *       "name": "temp_prediction_1h_GradientBoostedTrees",
          *       "split": {
          *         "kind": "temporal",
@@ -1260,22 +1644,38 @@ export interface components {
          *     }
          */
         ModelInfo: {
+            /** Artifact Format */
+            artifact_format?: string | null;
+            calibration?: components["schemas"]["ModelCalibration"] | null;
             /** Commit */
             commit?: string | null;
             /** Created At */
             created_at?: string | null;
+            data_snapshot?: components["schemas"]["ModelDataSnapshot"] | null;
             diagnostics?: components["schemas"]["ModelDiagnostics"] | null;
             /** Drift Psi Max */
             drift_psi_max?: number | null;
+            /** Feature Importance */
+            feature_importance?: {
+                [key: string]: number;
+            } | null;
             /** Horizon Hours */
             horizon_hours?: number | null;
             /** Interval */
             interval?: {
                 [key: string]: unknown;
             } | null;
+            lineage?: components["schemas"]["ModelLineage"] | null;
             metrics?: components["schemas"]["ModelMetrics"] | null;
+            /** Model Type */
+            model_type?: string | null;
             /** Name */
             name: string;
+            /** Params */
+            params?: {
+                [key: string]: unknown;
+            } | null;
+            promotion?: components["schemas"]["ModelPromotion"] | null;
             /** Split */
             split?: {
                 [key: string]: unknown;
@@ -1286,6 +1686,34 @@ export interface components {
             target?: string | null;
             /** Version */
             version?: string | null;
+        };
+        /**
+         * ModelLineage
+         * @description Artifact integrity and reproducibility lineage metadata.
+         */
+        ModelLineage: {
+            /** Artifact Bytes */
+            artifact_bytes?: number | null;
+            /** Artifact Sha256 */
+            artifact_sha256?: string | null;
+            /** Commit */
+            commit?: string | null;
+            /** Feature Schema Hash */
+            feature_schema_hash?: string | null;
+            /** Git Sha */
+            git_sha?: string | null;
+            /** Runtime */
+            runtime?: {
+                [key: string]: unknown;
+            } | null;
+            /** Seed */
+            seed?: number | null;
+            /** Train Window Days */
+            train_window_days?: number | null;
+            /** Training Duration Seconds */
+            training_duration_seconds?: number | null;
+        } & {
+            [key: string]: unknown;
         };
         /** ModelMetrics */
         ModelMetrics: {
@@ -1301,6 +1729,8 @@ export interface components {
             coverage?: number | null;
             /** Mae */
             mae?: number | null;
+            /** N Test */
+            n_test?: number | null;
             /** Persistence Brier */
             persistence_brier?: number | null;
             /** Persistence Rmse */
@@ -1315,6 +1745,22 @@ export interface components {
             skill_reference?: string | null;
             /** Skill Score */
             skill_score?: number | null;
+        };
+        /**
+         * ModelPromotion
+         * @description Promotion/supersession audit metadata written by ``scripts/promote_model.py``.
+         */
+        ModelPromotion: {
+            /** Promoted At */
+            promoted_at?: string | null;
+            /** Promoted By */
+            promoted_by?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Superseded At */
+            superseded_at?: string | null;
+            /** Superseded Via */
+            superseded_via?: string | null;
         };
         /** ModelsResponse */
         ModelsResponse: {
@@ -1387,14 +1833,107 @@ export interface components {
             /** Temp Upper */
             temp_upper?: number | null;
         };
+        /**
+         * RainBenchmarkMetrics
+         * @description Probabilistic & binary rain verification metrics over aligned valid times.
+         */
+        RainBenchmarkMetrics: {
+            /** Auc Roc */
+            auc_roc?: number | null;
+            /** Brier Skill */
+            brier_skill?: number | null;
+            /** Climatology Brier */
+            climatology_brier?: number | null;
+            /** False Alarm Rate */
+            false_alarm_rate?: number | null;
+            /** Hit Rate */
+            hit_rate?: number | null;
+            /** Mean Predicted Prob */
+            mean_predicted_prob?: number | null;
+            /** Model Brier */
+            model_brier?: number | null;
+            /**
+             * N Samples
+             * @default 0
+             */
+            n_samples: number;
+            /** Persistence Brier */
+            persistence_brier?: number | null;
+            /** Prevalence */
+            prevalence?: number | null;
+            /**
+             * Rain Events
+             * @default 0
+             */
+            rain_events: number;
+            /** Recall */
+            recall?: number | null;
+        };
+        /**
+         * ReadyResponse
+         * @description Operational readiness probe payload (200 ok / 503 unavailable).
+         */
+        ReadyResponse: {
+            /** Database */
+            database: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "unavailable";
+        };
+        /** RequestTotals */
+        RequestTotals: {
+            /** By Status Class */
+            by_status_class?: {
+                [key: string]: number;
+            };
+            /** Cache Hit Rate */
+            cache_hit_rate?: number | null;
+            /** Cache Hits */
+            cache_hits: number;
+            /** Cache Misses */
+            cache_misses: number;
+            /** Errors 5Xx */
+            errors_5xx: number;
+            /** Total */
+            total: number;
+        };
+        /** RouteMetric */
+        RouteMetric: {
+            /** Cache Hit Rate */
+            cache_hit_rate?: number | null;
+            /** Count */
+            count: number;
+            /** Error Count */
+            error_count: number;
+            /** Max Ms */
+            max_ms: number;
+            /** Method */
+            method: string;
+            /** P50 Ms */
+            p50_ms?: number | null;
+            /** P95 Ms */
+            p95_ms?: number | null;
+            /** P99 Ms */
+            p99_ms?: number | null;
+            /** Route */
+            route: string;
+        };
         /** SeriesPoint */
         SeriesPoint: {
             /** Aemet */
             aemet?: number | null;
             /** Model */
             model?: number | null;
+            /** Model Rain Prob */
+            model_rain_prob?: number | null;
             /** Observed */
             observed?: number | null;
+            /** Observed Rain Mm */
+            observed_rain_mm?: number | null;
+            /** Observed Will Rain */
+            observed_will_rain?: boolean | null;
             /** Residual Aemet */
             residual_aemet?: number | null;
             /** Residual Model */
@@ -1413,6 +1952,82 @@ export interface components {
             count: number;
             /** Hours */
             hours: number;
+        };
+        /** ShadowComparison */
+        ShadowComparison: {
+            /** Horizon Hours */
+            horizon_hours: number;
+            /** Last Source Timestamp */
+            last_source_timestamp?: string | null;
+            /**
+             * N Samples
+             * @default 0
+             */
+            n_samples: number;
+            /** Production Model Name */
+            production_model_name?: string | null;
+            /** Production Model Version */
+            production_model_version?: string | null;
+            /** Rain Disagreement Rate */
+            rain_disagreement_rate?: number | null;
+            /** Rain Prob Delta Mean */
+            rain_prob_delta_mean?: number | null;
+            /** Shadow Model Name */
+            shadow_model_name?: string | null;
+            /** Shadow Model Version */
+            shadow_model_version?: string | null;
+            /** Target */
+            target: string;
+            /** Temp Abs Delta Max */
+            temp_abs_delta_max?: number | null;
+            /** Temp Abs Delta Mean */
+            temp_abs_delta_mean?: number | null;
+            /** Updated At */
+            updated_at?: string | null;
+        };
+        /** ShadowResponse */
+        ShadowResponse: {
+            /** Comparisons */
+            comparisons?: components["schemas"]["ShadowComparison"][];
+            /** Count */
+            count: number;
+            /**
+             * Generated At
+             * Format: date-time
+             */
+            generated_at: string;
+            summary: components["schemas"]["ShadowSummary"];
+        };
+        /** ShadowSummary */
+        ShadowSummary: {
+            /** Max Temp Abs Delta */
+            max_temp_abs_delta?: number | null;
+            /** Mean Rain Disagreement Rate */
+            mean_rain_disagreement_rate?: number | null;
+            /** Mean Rain Prob Delta */
+            mean_rain_prob_delta?: number | null;
+            /** Mean Temp Abs Delta */
+            mean_temp_abs_delta?: number | null;
+            /**
+             * Rain Pairs
+             * @default 0
+             */
+            rain_pairs: number;
+            /**
+             * Temperature Pairs
+             * @default 0
+             */
+            temperature_pairs: number;
+            /**
+             * Total Pairs
+             * @default 0
+             */
+            total_pairs: number;
+            /**
+             * Total Samples
+             * @default 0
+             */
+            total_samples: number;
         };
         /**
          * SliceMetric
@@ -1437,6 +2052,99 @@ export interface components {
             n: number;
             /** Rmse */
             rmse?: number | null;
+        };
+        /** SloStatus */
+        SloStatus: {
+            /** Latency P95 Ms Target */
+            latency_p95_ms_target: number;
+            /** Met */
+            met: boolean;
+            /** P95 Ms */
+            p95_ms?: number | null;
+        };
+        /** SpainLiveFeature */
+        SpainLiveFeature: {
+            geometry: components["schemas"]["StationPoint"];
+            properties: components["schemas"]["SpainLiveProperties"];
+            /**
+             * Type
+             * @default Feature
+             * @constant
+             */
+            type: "Feature";
+        };
+        /**
+         * SpainLiveFeatureCollection
+         * @description ``GET /api/v1/map/spain-live``: zero-storage 120-city Spain GeoJSON mesh.
+         */
+        SpainLiveFeatureCollection: {
+            /** Count */
+            count: number;
+            /**
+             * Degraded
+             * @default false
+             */
+            degraded: boolean;
+            /** Features */
+            features: components["schemas"]["SpainLiveFeature"][];
+            /**
+             * Fetched At
+             * Format: date-time
+             */
+            fetched_at: string;
+            /**
+             * Source
+             * @default open-meteo
+             * @enum {string}
+             */
+            source: "open-meteo" | "stale-cache" | "persisted-stations" | "unavailable";
+            /**
+             * Type
+             * @default FeatureCollection
+             * @constant
+             */
+            type: "FeatureCollection";
+        };
+        /**
+         * SpainLiveProperties
+         * @description Real-time weather properties for one station in the 120-city Spain mesh.
+         */
+        SpainLiveProperties: {
+            /** Apparent Temperature */
+            apparent_temperature?: number | null;
+            /** Cloud Cover */
+            cloud_cover?: number | null;
+            /** Community */
+            community: string;
+            /** Elevation */
+            elevation?: number | null;
+            /** Humidity */
+            humidity?: number | null;
+            /** Name */
+            name: string;
+            /**
+             * Observed At
+             * Format: date-time
+             */
+            observed_at: string;
+            /** Precipitation */
+            precipitation?: number | null;
+            /** Pressure */
+            pressure?: number | null;
+            /** Province */
+            province: string;
+            /** Rain */
+            rain?: number | null;
+            /** Temperature */
+            temperature?: number | null;
+            /** Weather Code */
+            weather_code?: number | null;
+            /** Wind Direction */
+            wind_direction?: number | null;
+            /** Wind Gusts */
+            wind_gusts?: number | null;
+            /** Wind Speed */
+            wind_speed?: number | null;
         };
         /** StationCollection */
         StationCollection: {
@@ -1472,7 +2180,10 @@ export interface components {
          */
         StationPoint: {
             /** Coordinates */
-            coordinates: number[];
+            coordinates: [
+                number,
+                number
+            ];
             /**
              * Type
              * @default Point
@@ -1486,8 +2197,14 @@ export interface components {
             apparent_temperature?: number | null;
             /** City */
             city: string;
+            /** Cloud Cover */
+            cloud_cover?: number | null;
             /** Is Day */
             is_day?: number | null;
+            /** Model Name */
+            model_name?: string | null;
+            /** Model Version */
+            model_version?: string | null;
             /**
              * Observed At
              * Format: date-time
@@ -1495,8 +2212,24 @@ export interface components {
             observed_at: string;
             /** Precipitation */
             precipitation?: number | null;
+            /** Predicted Rain */
+            predicted_rain?: number | null;
+            /** Predicted Temperature */
+            predicted_temperature?: number | null;
+            /** Prediction Delta */
+            prediction_delta?: number | null;
+            /** Prediction Horizon */
+            prediction_horizon?: number | null;
+            /** Prediction Stale */
+            prediction_stale?: boolean | null;
+            /** Pressure */
+            pressure?: number | null;
             /** Relative Humidity */
             relative_humidity?: number | null;
+            /** Temp Lower */
+            temp_lower?: number | null;
+            /** Temp Upper */
+            temp_upper?: number | null;
             /** Temperature */
             temperature?: number | null;
             /** Weather Code */
@@ -1506,18 +2239,86 @@ export interface components {
             /** Wind Speed */
             wind_speed?: number | null;
         };
-        /** ValidationError */
-        ValidationError: {
-            /** Context */
-            ctx?: Record<string, never>;
-            /** Input */
-            input?: unknown;
-            /** Location */
-            loc: (string | number)[];
-            /** Message */
+        /** UpstreamCircuitStatus */
+        UpstreamCircuitStatus: {
+            /** Consecutive Failures */
+            consecutive_failures: number;
+            /** Retry After Seconds */
+            retry_after_seconds: number;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "closed" | "open" | "half_open";
+        };
+        /**
+         * ValidationFieldError
+         * @description Reduced Pydantic validation detail (no submitted input or ctx echo).
+         */
+        ValidationFieldError: {
+            /** Loc */
+            loc: string[];
+            /** Msg */
             msg: string;
-            /** Error Type */
+            /** Type */
             type: string;
+        };
+        /** VerificationMetrics */
+        VerificationMetrics: {
+            /** Bias */
+            bias?: number | null;
+            /** Interval Coverage */
+            interval_coverage?: number | null;
+            /** Interval Level */
+            interval_level?: number | null;
+            /**
+             * Interval N
+             * @default 0
+             */
+            interval_n: number;
+            /** Mae */
+            mae?: number | null;
+            /** Mean Interval Width */
+            mean_interval_width?: number | null;
+            /**
+             * N Samples
+             * @default 0
+             */
+            n_samples: number;
+            /** Persistence Mae */
+            persistence_mae?: number | null;
+            /** Rain Brier */
+            rain_brier?: number | null;
+            /**
+             * Rain N
+             * @default 0
+             */
+            rain_n: number;
+            /** Rmse */
+            rmse?: number | null;
+            /** Skill Score */
+            skill_score?: number | null;
+        };
+        /** VerificationResponse */
+        VerificationResponse: {
+            /** By City */
+            by_city?: components["schemas"]["CityVerification"][];
+            /** By Horizon */
+            by_horizon?: components["schemas"]["HorizonVerification"][];
+            /** City */
+            city?: string | null;
+            /** Days */
+            days: number;
+            /**
+             * Generated At
+             * Format: date-time
+             */
+            generated_at: string;
+            /** Horizon Hours */
+            horizon_hours?: number | null;
+            overall: components["schemas"]["VerificationMetrics"];
+            /** Recent Trend */
+            recent_trend?: components["schemas"]["DailyVerificationPoint"][];
         };
         /**
          * WeatherQuality
@@ -1566,15 +2367,57 @@ export interface components {
         };
         /** WindSector */
         WindSector: {
+            /** Avg Speed */
+            avg_speed?: number | null;
+            bands?: components["schemas"]["WindSpeedBands"] | null;
             /**
              * Count
              * @default 0
              */
             count: number;
+            /** Max Speed */
+            max_speed?: number | null;
             /** Mean Speed */
             mean_speed?: number | null;
             /** Sector */
             sector: number;
+        };
+        /**
+         * WindSpeedBands
+         * @description Per-sector sample counts by km/h speed band (Beaufort-aligned).
+         *
+         *     - ``calm``: ``< 5 km/h``
+         *     - ``light``: ``5 <= speed < 15 km/h``
+         *     - ``moderate``: ``15 <= speed < 30 km/h``
+         *     - ``strong``: ``30 <= speed < 50 km/h``
+         *     - ``gale``: ``>= 50 km/h``
+         */
+        WindSpeedBands: {
+            /**
+             * Calm
+             * @default 0
+             */
+            calm: number;
+            /**
+             * Gale
+             * @default 0
+             */
+            gale: number;
+            /**
+             * Light
+             * @default 0
+             */
+            light: number;
+            /**
+             * Moderate
+             * @default 0
+             */
+            moderate: number;
+            /**
+             * Strong
+             * @default 0
+             */
+            strong: number;
         };
     };
     responses: never;
@@ -1588,8 +2431,10 @@ export interface operations {
     analytics_diurnal_api_analytics_diurnal_get: {
         parameters: {
             query?: {
-                /** @description Lookback window in days (7-365) */
+                /** @description Lookback window in days (1-365) */
                 days?: number;
+                /** @description Optional comma-separated city names filtered against the active station registry */
+                cities?: string | null;
             };
             header?: never;
             path?: never;
@@ -1612,7 +2457,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -1622,7 +2467,7 @@ export interface operations {
             query: {
                 /** @description City name */
                 city: string;
-                /** @description Lookback window in days (7-365) */
+                /** @description Lookback window in days (1-365) */
                 days?: number;
             };
             header?: never;
@@ -1646,7 +2491,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -1656,6 +2501,8 @@ export interface operations {
             query?: {
                 /** @description Hours to compare (max 168) */
                 hours?: number;
+                /** @description Forecast horizon to benchmark (hours, 1-24) */
+                horizon?: number;
             };
             header?: never;
             path?: never;
@@ -1678,7 +2525,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -1688,9 +2535,12 @@ export interface operations {
             query?: {
                 /** @description Hours to compare (max 168) */
                 hours?: number;
+                /** @description Forecast horizon to benchmark (hours, 1-24) */
+                horizon?: number;
             };
             header?: never;
             path: {
+                /** @description City name */
                 city: string;
             };
             cookie?: never;
@@ -1712,7 +2562,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -1765,7 +2615,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -1778,6 +2628,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description City name */
                 name: string;
             };
             cookie?: never;
@@ -1797,7 +2648,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -1829,7 +2680,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -1869,7 +2720,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ReadyResponse"];
+                };
+            };
+            /** @description MongoDB is not reachable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadyResponse"];
                 };
             };
         };
@@ -1877,7 +2737,7 @@ export interface operations {
     map_aircraft_api_map_aircraft_get: {
         parameters: {
             query: {
-                /** @description Viewport as minLon,minLat,maxLon,maxLat (at most 10° on each axis). */
+                /** @description Viewport as minLon,minLat,maxLon,maxLat (at most 10 deg on each axis). */
                 bbox: string;
             };
             header?: never;
@@ -1908,8 +2768,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
+            };
+            /** @description Caller rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description OpenSky unavailable or the overlay is disabled */
             503: {
@@ -1920,9 +2787,46 @@ export interface operations {
             };
         };
     };
-    map_stations_api_map_stations_get: {
+    map_spain_live_api_map_spain_live_get: {
         parameters: {
             query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpainLiveFeatureCollection"];
+                };
+            };
+            /** @description Caller rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The Spain live weather mesh is disabled */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    map_stations_api_map_stations_get: {
+        parameters: {
+            query?: {
+                /** @description Forecast horizon (hours) joined onto each station feature */
+                horizon?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1938,11 +2842,23 @@ export interface operations {
                     "application/json": components["schemas"]["StationCollection"];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     metrics_api_metrics_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Response format override (defaults to Accept header negotiation). */
+                format?: ("json" | "prometheus") | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1955,7 +2871,17 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["MetricsResponse"];
+                    "text/plain": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -1965,6 +2891,8 @@ export interface operations {
             query?: {
                 /** @description Omit the per-slice diagnostics block; keep its maximum drift PSI. */
                 slim?: boolean;
+                /** @description Optional lifecycle stage filter (production, staging, superseded). */
+                stage?: ("production" | "staging" | "superseded") | null;
             };
             header?: never;
             path?: never;
@@ -1987,7 +2915,95 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    models_drift_api_models_drift_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriftResponse"];
+                };
+            };
+        };
+    };
+    models_shadow_api_models_shadow_get: {
+        parameters: {
+            query?: {
+                /** @description Maximum shadow comparison records (1-200) */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShadowResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    models_verification_api_models_verification_get: {
+        parameters: {
+            query?: {
+                /** @description Lookback window in days (1-365) */
+                days?: number;
+                /** @description Optional forecast horizon filter (hours) */
+                horizon?: number | null;
+                /** @description Optional station name filter */
+                city?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerificationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2019,7 +3035,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2034,6 +3050,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description City name */
                 city: string;
             };
             cookie?: never;
@@ -2055,7 +3072,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2063,8 +3080,10 @@ export interface operations {
     analytics_diurnal_api_v1_analytics_diurnal_get: {
         parameters: {
             query?: {
-                /** @description Lookback window in days (7-365) */
+                /** @description Lookback window in days (1-365) */
                 days?: number;
+                /** @description Optional comma-separated city names filtered against the active station registry */
+                cities?: string | null;
             };
             header?: never;
             path?: never;
@@ -2087,7 +3106,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2097,7 +3116,7 @@ export interface operations {
             query: {
                 /** @description City name */
                 city: string;
-                /** @description Lookback window in days (7-365) */
+                /** @description Lookback window in days (1-365) */
                 days?: number;
             };
             header?: never;
@@ -2121,7 +3140,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2131,6 +3150,8 @@ export interface operations {
             query?: {
                 /** @description Hours to compare (max 168) */
                 hours?: number;
+                /** @description Forecast horizon to benchmark (hours, 1-24) */
+                horizon?: number;
             };
             header?: never;
             path?: never;
@@ -2153,7 +3174,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2163,9 +3184,12 @@ export interface operations {
             query?: {
                 /** @description Hours to compare (max 168) */
                 hours?: number;
+                /** @description Forecast horizon to benchmark (hours, 1-24) */
+                horizon?: number;
             };
             header?: never;
             path: {
+                /** @description City name */
                 city: string;
             };
             cookie?: never;
@@ -2187,7 +3211,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2240,7 +3264,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2253,6 +3277,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description City name */
                 name: string;
             };
             cookie?: never;
@@ -2272,7 +3297,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2304,7 +3329,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2344,7 +3369,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ReadyResponse"];
+                };
+            };
+            /** @description MongoDB is not reachable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadyResponse"];
                 };
             };
         };
@@ -2352,7 +3386,7 @@ export interface operations {
     map_aircraft_api_v1_map_aircraft_get: {
         parameters: {
             query: {
-                /** @description Viewport as minLon,minLat,maxLon,maxLat (at most 10° on each axis). */
+                /** @description Viewport as minLon,minLat,maxLon,maxLat (at most 10 deg on each axis). */
                 bbox: string;
             };
             header?: never;
@@ -2383,8 +3417,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
+            };
+            /** @description Caller rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description OpenSky unavailable or the overlay is disabled */
             503: {
@@ -2395,9 +3436,46 @@ export interface operations {
             };
         };
     };
-    map_stations_api_v1_map_stations_get: {
+    map_spain_live_api_v1_map_spain_live_get: {
         parameters: {
             query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpainLiveFeatureCollection"];
+                };
+            };
+            /** @description Caller rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The Spain live weather mesh is disabled */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    map_stations_api_v1_map_stations_get: {
+        parameters: {
+            query?: {
+                /** @description Forecast horizon (hours) joined onto each station feature */
+                horizon?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2413,11 +3491,23 @@ export interface operations {
                     "application/json": components["schemas"]["StationCollection"];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     metrics_api_v1_metrics_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Response format override (defaults to Accept header negotiation). */
+                format?: ("json" | "prometheus") | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2430,7 +3520,17 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["MetricsResponse"];
+                    "text/plain": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2440,6 +3540,8 @@ export interface operations {
             query?: {
                 /** @description Omit the per-slice diagnostics block; keep its maximum drift PSI. */
                 slim?: boolean;
+                /** @description Optional lifecycle stage filter (production, staging, superseded). */
+                stage?: ("production" | "staging" | "superseded") | null;
             };
             header?: never;
             path?: never;
@@ -2462,7 +3564,95 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    models_drift_api_v1_models_drift_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriftResponse"];
+                };
+            };
+        };
+    };
+    models_shadow_api_v1_models_shadow_get: {
+        parameters: {
+            query?: {
+                /** @description Maximum shadow comparison records (1-200) */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShadowResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    models_verification_api_v1_models_verification_get: {
+        parameters: {
+            query?: {
+                /** @description Lookback window in days (1-365) */
+                days?: number;
+                /** @description Optional forecast horizon filter (hours) */
+                horizon?: number | null;
+                /** @description Optional station name filter */
+                city?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerificationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2494,7 +3684,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2509,6 +3699,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description City name */
                 city: string;
             };
             cookie?: never;
@@ -2530,7 +3721,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2560,6 +3751,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description City name */
                 city: string;
             };
             cookie?: never;
@@ -2581,7 +3773,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2596,6 +3788,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description City name */
                 city: string;
             };
             cookie?: never;
@@ -2617,7 +3810,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2649,7 +3842,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2657,7 +3850,7 @@ export interface operations {
     weather_series_api_v1_weather_series_get: {
         parameters: {
             query: {
-                /** @description Comma-separated city names (1-15) */
+                /** @description Comma-separated city names (1-60) */
                 cities: string;
                 /** @description Hours of data (max 168 = 1 week) */
                 hours?: number;
@@ -2687,7 +3880,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2717,6 +3910,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description City name */
                 city: string;
             };
             cookie?: never;
@@ -2738,7 +3932,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2753,6 +3947,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description City name */
                 city: string;
             };
             cookie?: never;
@@ -2774,7 +3969,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2806,7 +4001,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2814,7 +4009,7 @@ export interface operations {
     weather_series_api_weather_series_get: {
         parameters: {
             query: {
-                /** @description Comma-separated city names (1-15) */
+                /** @description Comma-separated city names (1-60) */
                 cities: string;
                 /** @description Hours of data (max 168 = 1 week) */
                 hours?: number;
@@ -2844,7 +4039,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

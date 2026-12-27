@@ -17,6 +17,10 @@ export interface ChartPalette {
   accent: string
   /** Quantitative rain magnitude (`--rain-3`); never a series identity. */
   rain: string
+  /** Diverging residual bars: warm terracotta when predicted > observed (`--bad`). */
+  residualPositive: string
+  /** Diverging residual bars: cool ocean blue when predicted < observed (`--rain-4`). */
+  residualNegative: string
 }
 
 const FALLBACK: ChartPalette = {
@@ -35,6 +39,8 @@ const FALLBACK: ChartPalette = {
   bad: '#f2604f',
   accent: '#48b7f3',
   rain: '#4ea3d4',
+  residualPositive: '#f2604f',
+  residualNegative: '#57a8d8',
 }
 
 function readVar(name: string, fallback: string): string {
@@ -59,7 +65,6 @@ export function readCssVar(name: string, fallback: string): string {
  * stay the single source of truth for both the DOM and the SVG charts.
  */
 export function readChartPalette(isDark: boolean): ChartPalette {
-  void isDark
   return {
     observed: readVar('--obs', FALLBACK.observed),
     model: readVar('--model', FALLBACK.model),
@@ -76,6 +81,8 @@ export function readChartPalette(isDark: boolean): ChartPalette {
     bad: readVar('--bad', FALLBACK.bad),
     accent: readVar('--accent', FALLBACK.accent),
     rain: readVar('--rain-3', FALLBACK.rain),
+    residualPositive: readVar('--bad', isDark ? '#f2604f' : '#c0392b'),
+    residualNegative: readVar('--rain-4', isDark ? '#57a8d8' : '#2373b0'),
   }
 }
 
@@ -90,11 +97,17 @@ export function readChartPalette(isDark: boolean): ChartPalette {
  */
 export const CHART_MARGIN = { top: 8, right: 10, bottom: 0, left: 0 } as const
 
-/** Axis tick type shared by every chart, so the scale reads as one system. */
-export const CHART_FONT = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+/** Axis tick type shared by every chart: Source Sans 3 with tabular figures. */
+export const CHART_FONT = "var(--font-sans, 'Source Sans 3', ui-sans-serif, system-ui, sans-serif)"
 
-/** Tick size is the 10 px step of the type scale, not a chart-local value. */
-export const CHART_TICK_SIZE = 10
+/** Tick size matches the 12 px caption step of the seven-role type scale. */
+export const CHART_TICK_SIZE = 12
+
+/** Inline SVG typography style so tick digits stay aligned on live updates. */
+export const CHART_TABULAR_STYLE = {
+  fontVariantNumeric: 'tabular-nums',
+  fontFeatureSettings: '"tnum" 1',
+} as const
 
 /** Fixed dash per series identity. Observed stays solid. */
 export const SERIES_DASH = {
@@ -120,12 +133,17 @@ export function seriesStyle(key: SeriesKey, palette: ChartPalette) {
 export function chartAxisProps(palette: ChartPalette, tickSize: number = CHART_TICK_SIZE) {
   return {
     stroke: palette.axis,
-    tick: { fill: palette.textMuted, fontSize: tickSize, fontFamily: CHART_FONT },
+    tick: {
+      fill: palette.textMuted,
+      fontSize: tickSize,
+      fontFamily: CHART_FONT,
+      className: 'nums',
+      style: CHART_TABULAR_STYLE,
+    },
     tickLine: false as const,
   }
 }
 
-/** Rotated axis title: the unit is part of the scale, not a floating caption. */
 /**
  * Horizontal unit caption in the axis gutter.
  *
@@ -147,6 +165,7 @@ export function chartAxisLabel(
     fill: palette.textMuted,
     fontSize: CHART_TICK_SIZE,
     fontFamily: CHART_FONT,
+    style: CHART_TABULAR_STYLE,
   }
 }
 
@@ -167,7 +186,7 @@ export function chartBarCursor(palette: ChartPalette) {
 
 export const SERIES_LABELS = {
   observed: 'Observado',
-  model: 'GBT',
+  model: 'Modelo',
   aemet: 'AEMET',
 } as const
 

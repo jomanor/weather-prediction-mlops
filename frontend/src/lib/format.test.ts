@@ -5,7 +5,12 @@ import {
   compassPoint,
   convertTemperature,
   formatAgeHours,
+  formatCoordinates,
+  formatCount,
+  formatLatitude,
+  formatLongitude,
   formatNumber,
+  formatPercent,
   formatRelative,
   formatSigned,
   formatTemperature,
@@ -118,5 +123,40 @@ describe('negative zero', () => {
     expect(formatNumber(-0, 1)).toBe('0,0')
     expect(formatTemperature(-0, 'metric')).toBe('0,0°')
     expect(formatWind(-0, 'metric')).toBe('0,0 km/h')
+  })
+})
+
+describe('formatCoordinates', () => {
+  it('formats Spanish meteorological latitude/longitude with N/S and E/O hemispheres', () => {
+    expect(formatLatitude(40.4168)).toBe('40,42°N')
+    expect(formatLatitude(-34.05)).toBe('34,05°S')
+    expect(formatLongitude(-3.7038)).toBe('3,70°O')
+    expect(formatLongitude(2.1734)).toBe('2,17°E')
+    expect(formatCoordinates(40.4168, -3.7038)).toBe('40,42°N · 3,70°O')
+    expect(formatCoordinates(41.3874, 2.1686)).toBe('41,39°N · 2,17°E')
+  })
+
+  it('normalises negative zero and returns the placeholder when either coordinate is missing', () => {
+    expect(formatCoordinates(-0, -0)).toBe('0,00°N · 0,00°E')
+    expect(formatCoordinates(null, -3.7)).toBe('—')
+    expect(formatCoordinates(40.4, undefined)).toBe('—')
+    expect(formatLatitude(Number.NaN)).toBe('—')
+    expect(formatLongitude(Number.POSITIVE_INFINITY)).toBe('—')
+  })
+})
+
+describe('formatPercent and formatCount', () => {
+  it('formats percentages with es-ES decimal separator and guards missing values', () => {
+    expect(formatPercent(14)).toBe('14%')
+    expect(formatPercent(98.24, 1)).toBe('98,2%')
+    expect(formatPercent(-0, 1)).toBe('0,0%')
+    expect(formatPercent(null)).toBe('—')
+    expect(formatPercent(undefined)).toBe('—')
+  })
+
+  it('chooses singular or plural Spanish labels cleanly', () => {
+    expect(formatCount(1, 'estación', 'estaciones')).toBe('1 estación')
+    expect(formatCount(0, 'estación', 'estaciones')).toBe('0 estaciones')
+    expect(formatCount(14, 'estación', 'estaciones')).toBe('14 estaciones')
   })
 })

@@ -2,11 +2,13 @@ import { Suspense } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 
 import { AppShell } from '@/app/AppShell'
+import { ErrorBoundary } from '@/app/ErrorBoundary'
 import { FEATURES, REDIRECTS } from '@/app/registry'
 import { LoadingBlock } from '@/components/ui/Feedback'
 
 /** Route table generated from the feature registry, one lazy chunk per route. */
 export function AppRoutes() {
+  const location = useLocation()
   return (
     <Routes>
       <Route element={<AppShell />}>
@@ -19,9 +21,11 @@ export function AppRoutes() {
                 index={route.path === ''}
                 path={route.path || undefined}
                 element={
-                  <Suspense fallback={<LoadingBlock label="Cargando sección…" />}>
-                    <Page />
-                  </Suspense>
+                  <ErrorBoundary resetKey={`${location.pathname}${location.search}`}>
+                    <Suspense fallback={<LoadingBlock label="Cargando sección…" />}>
+                      <Page />
+                    </Suspense>
+                  </ErrorBoundary>
                 }
               />
             )

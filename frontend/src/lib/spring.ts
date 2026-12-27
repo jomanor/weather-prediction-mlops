@@ -1,24 +1,27 @@
 /**
- * The one hand-rolled spring (map-v3 §7): no dependency, no framework, and no
- * RAF loop once the value has settled.
+ * Hand-rolled physics engine for direct-manipulation map surfaces: no runtime
+ * dependency, no framework, and no RAF loop once the value has settled.
  *
- * The simulation uses a fixed 1/120 s step so the motion does not change with
- * the display's refresh rate; the wall clock only decides how many steps run
- * per frame, with the delta capped at 32 ms so a backgrounded tab cannot jump
- * straight to the end.
+ * Integration runs at a fixed 1/240 s step with a fractional time accumulator,
+ * so 60 Hz, 90 Hz, 120 Hz and 144 Hz panels produce identical trajectories.
+ * Callers supply `velocity` in `px/ms` (matching PointerEvent timestamps) and
+ * the solver converts once to `px/s` so spring stiffness/damping stay in
+ * consistent SI units.
  */
 
 export interface SpringOptions {
   from: number
   to: number
-  /** Units per ms; the sheet passes px/ms. */
+  /** Initial velocity in units per millisecond (e.g. `px/ms` from pointer drag). */
   velocity?: number
-  /** Default 500. */
+  /** Default 460. */
   stiffness?: number
-  /** Default 45: practically critical for mass 1. */
+  /** Default 42: critically damped for mass 1 (zero overshoot on button snaps). */
   damping?: number
   /** Default 1. */
   mass?: number
+  /** Safety ceiling in milliseconds before snapping cleanly to `to` (default 650). */
+  maxDurationMs?: number
   onUpdate: (value: number) => void
   onSettled?: () => void
 }
@@ -27,25 +30,56 @@ export interface SpringAnimation {
   cancel(): void
 }
 
-const STEP_SECONDS = 1 / 120
+/** Shared sheet presets: critically damped for buttons, lightly under-damped for flicks. */
+export const SPRING_PRESETS = {
+  sheetSnap: { stiffness: 460, damping: 42 },
+  sheetFlick: { stiffness: 460, damping: 36 },
+} as const
+
+const STEP_SECONDS = 1 / 240
 const MAX_DELTA_MS = 32
-/** A snap that would run longer is forced to its destination. */
-const MAX_DURATION_MS = 320
+const DEFAULT_MAX_DURATION_MS = 650
 const REST_DISTANCE = 0.1
-const REST_VELOCITY = 0.01
+/** 10 px/s === 0.01 px/ms. */
+const REST_VELOCITY = 10
+
+/**
+ * Apple WWDC exponential-decay momentum projection: given a release velocity
+ * in `px/ms`, returns the projected travel offset in `px` before friction
+ * stops the surface. Used to choose the target detent from where the gesture
+ * is headed rather than only where the finger lifted.
+ */
+export function projectMomentum(velocityPxPerMs: number, decelerationRate = 0.996): number {
+  if (!Number.isFinite(velocityPxPerMs) || decelerationRate <= 0 || decelerationRate >= 1) {
+    return 0
+  }
+  return (velocityPxPerMs * decelerationRate) / (1 - decelerationRate)
+}
+
+/**
+ * Asymptotic rubber-band resistance at a boundary: progressive damping that
+ * never hits a dead brick wall and stays strictly below `dimension`.
+ */
+export function rubberband(overshoot: number, dimension: number, constant = 0.55): number {
+  if (!Number.isFinite(overshoot) || !Number.isFinite(dimension) || dimension <= 0) return 0
+  return (overshoot * dimension * constant) / (dimension + constant * Math.abs(overshoot))
+}
 
 export function animateSpring({
   from,
   to,
   velocity = 0,
-  stiffness = 500,
-  damping = 45,
+  stiffness = SPRING_PRESETS.sheetSnap.stiffness,
+  damping = SPRING_PRESETS.sheetSnap.damping,
   mass = 1,
+  maxDurationMs = DEFAULT_MAX_DURATION_MS,
   onUpdate,
   onSettled,
 }: SpringOptions): SpringAnimation {
   let value = from
-  let speed = velocity
+  /* Convert px/ms -> px/s once so integration against STEP_SECONDS is exact. */
+  let speed = velocity * 1000
+  let accumulator = 0
   let frame: number | null = null
   let cancelled = false
   let previous = typeof performance !== 'undefined' ? performance.now() : Date.now()
@@ -53,8 +87,8 @@ export function animateSpring({
 
   const settle = () => {
     if (cancelled) return
-    /* Write the destination exactly: a spring that stops at 0.03 px leaves a
-       half-pixel seam on the sheet's top edge. */
+    /* Write the destination exactly: a spring stopping at 0.03 px leaves a
+       sub-pixel seam along the sheet's edge. */
     onUpdate(to)
     onSettled?.()
   }
@@ -67,16 +101,17 @@ export function animateSpring({
     previous = timestamp
     elapsed += delta
 
-    if (elapsed >= MAX_DURATION_MS) {
+    if (elapsed >= maxDurationMs) {
       settle()
       return
     }
 
-    const steps = Math.max(1, Math.round(delta / (STEP_SECONDS * 1000)))
-    for (let index = 0; index < steps && !cancelled; index += 1) {
+    accumulator += delta / 1000
+    while (accumulator + 1e-9 >= STEP_SECONDS && !cancelled) {
       const acceleration = (-stiffness * (value - to) - damping * speed) / mass
       speed += acceleration * STEP_SECONDS
       value += speed * STEP_SECONDS
+      accumulator = Math.max(0, accumulator - STEP_SECONDS)
     }
 
     if (Math.abs(value - to) < REST_DISTANCE && Math.abs(speed) < REST_VELOCITY) {
@@ -84,7 +119,8 @@ export function animateSpring({
       return
     }
 
-    onUpdate(value)
+    /* Sub-step linear interpolation eliminates refresh-rate phase jitter. */
+    onUpdate(value + speed * accumulator)
     frame = requestAnimationFrame(step)
   }
 

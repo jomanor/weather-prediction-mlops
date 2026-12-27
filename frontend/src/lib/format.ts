@@ -119,6 +119,36 @@ export function formatPercent(value: number | null | undefined, digits = 0): str
   return isNum(value) ? `${fixed(value, digits)}%` : EMPTY
 }
 
+export function formatCount(count: number, singular: string, plural: string): string {
+  return `${formatInteger(count)} ${count === 1 ? singular : plural}`
+}
+
+/** Locale-correct Spanish latitude: `40.4168` -> `"40,42°N"`, `-34.05` -> `"34,05°S"`. */
+export function formatLatitude(lat: number | null | undefined, digits = 2): string {
+  if (!isNum(lat)) return EMPTY
+  const normalized = Object.is(lat, -0) ? 0 : lat
+  const hemi = normalized < 0 ? 'S' : 'N'
+  return `${fixed(Math.abs(normalized), digits)}°${hemi}`
+}
+
+/** Locale-correct Spanish longitude: `-3.7038` -> `"3,70°O"`, `2.1734` -> `"2,17°E"`. */
+export function formatLongitude(lon: number | null | undefined, digits = 2): string {
+  if (!isNum(lon)) return EMPTY
+  const normalized = Object.is(lon, -0) ? 0 : lon
+  const hemi = normalized < 0 ? 'O' : 'E'
+  return `${fixed(Math.abs(normalized), digits)}°${hemi}`
+}
+
+/** Combined station coordinate pair in Spanish meteorological notation: `"40,42°N · 3,70°O"`. */
+export function formatCoordinates(
+  lat: number | null | undefined,
+  lon: number | null | undefined,
+  digits = 2,
+): string {
+  if (!isNum(lat) || !isNum(lon)) return EMPTY
+  return `${formatLatitude(lat, digits)} · ${formatLongitude(lon, digits)}`
+}
+
 export function formatSigned(value: number | null | undefined, digits = 2): string {
   if (!isNum(value)) return EMPTY
   const sign = value > 0 ? '+' : value < 0 ? '−' : ''

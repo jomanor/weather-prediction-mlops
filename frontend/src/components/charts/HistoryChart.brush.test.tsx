@@ -38,7 +38,8 @@ function point(index: number): WeatherPoint {
     city: 'Madrid',
     observed_at: new Date(START + index * HOUR).toISOString(),
     temperature: 20 + index,
-    precipitation: 0,
+    precipitation: index === 5 ? 1.4 : 0,
+    wind_speed: 10 + index,
   })
 }
 
@@ -49,11 +50,24 @@ const END_TS = new Date(POINTS[POINTS.length - 1].observed_at).getTime()
 const PREDICTIONS = [
   predictionSchema.parse({
     city: 'Madrid',
-    source_timestamp: '2026-09-25T09:00:00Z',
-    prediction_timestamp: '2026-09-25T20:00:00Z',
+    source_timestamp: '2026-09-25T20:00:00Z',
+    prediction_timestamp: '2026-09-25T20:05:00Z',
+    horizon_hours: 1,
     predicted_temperature: 30,
+    predicted_rain: 0.68,
     temp_lower: 28,
-    temp_upper: 33,
+    temp_upper: 32,
+    interval_level: 0.8,
+  }),
+  predictionSchema.parse({
+    city: 'Madrid',
+    source_timestamp: '2026-09-25T20:00:00Z',
+    prediction_timestamp: '2026-09-25T20:05:00Z',
+    horizon_hours: 3,
+    predicted_temperature: 31.5,
+    predicted_rain: 0.74,
+    temp_lower: 29,
+    temp_upper: 34,
     interval_level: 0.8,
   }),
 ]
@@ -180,30 +194,55 @@ describe.each([390, 1440])('HistoryChart interactions at %i px', (width) => {
     expect(sharedDomain()).toEqual([START_TS + HOUR, END_TS])
   })
 
-  it('shows the hovered hour and values', () => {
-    const { container } = renderChart()
-    fireEvent.mouseMove(container.querySelector('.recharts-wrapper') as Element, {
-      clientX: width / 2,
-      clientY: 100,
-    })
+  it('shows observed and predicted signals in the unified tooltip', async () => {
+    const { container } = renderChart(PREDICTIONS)
+    /* Enable Viento via header chip so all observed + forecast signals are verified in the tooltip. */
+    await userEvent.click(screen.getByRole('button', { name: 'Viento' }))
+    const wrapper = container.querySelector('.recharts-wrapper') as Element
 
+    /* Plot interior after left axes (temp 54 + wind 48) and right axes (prob 44 + rain 50 + margin 10). */
+    const plotLeft = 102
+    const plotRight = width - 104
+    const observedX = Math.round(plotLeft + (plotRight - plotLeft) * 0.35)
+    const forecastX = Math.round(plotLeft + (plotRight - plotLeft) * 0.92)
+
+    fireEvent.mouseMove(wrapper, { clientX: observedX, clientY: 100 })
     const tooltip = container.querySelector('.recharts-tooltip-wrapper')
     expect(tooltip?.textContent).toContain('Temperatura')
     expect(tooltip?.textContent).toContain('°C')
+    expect(tooltip?.textContent).toContain('Lluvia obs.')
+    expect(tooltip?.textContent).toContain('Viento')
+    expect(tooltip?.textContent).toContain('km/h')
+
+    /* Cancel Recharts' internal mouseMove throttle before hovering the forecast horizon. */
+    fireEvent.mouseLeave(wrapper)
+    fireEvent.mouseMove(wrapper, { clientX: forecastX, clientY: 100 })
+    expect(tooltip?.textContent).toContain('Pred. temp.')
+    expect(tooltip?.textContent).toContain('IC 80%')
+    expect(tooltip?.textContent).toContain('Pred. lluvia (%)')
+    expect(tooltip?.textContent).toMatch(/68%|74%/)
   })
 
-  it('hides and restores a series from the legend', async () => {
+  it('hides and restores temperature and rain prediction curves from the header legend', async () => {
     const { container } = renderChart(PREDICTIONS)
     const curves = () => container.querySelectorAll('.recharts-line-curve').length
     const before = curves()
+    expect(before).toBe(3) // Temperatura + Pred. temp. + Pred. lluvia (%)
 
-    const model = screen.getByRole('button', { name: 'Modelo' })
-    await userEvent.click(model)
-    expect(model).toHaveAttribute('aria-pressed', 'false')
+    const tempPred = screen.getByRole('button', { name: 'Pred. temp.' })
+    await userEvent.click(tempPred)
+    expect(tempPred).toHaveAttribute('aria-pressed', 'false')
     expect(curves()).toBe(before - 1)
 
-    await userEvent.click(model)
-    expect(model).toHaveAttribute('aria-pressed', 'true')
+    const rainPred = screen.getByRole('button', { name: 'Pred. lluvia (%)' })
+    await userEvent.click(rainPred)
+    expect(rainPred).toHaveAttribute('aria-pressed', 'false')
+    expect(curves()).toBe(before - 2)
+
+    await userEvent.click(rainPred)
+    await userEvent.click(tempPred)
+    expect(rainPred).toHaveAttribute('aria-pressed', 'true')
+    expect(tempPred).toHaveAttribute('aria-pressed', 'true')
     expect(curves()).toBe(before)
   })
 

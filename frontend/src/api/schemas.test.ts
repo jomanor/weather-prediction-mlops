@@ -4,11 +4,13 @@ import {
   benchmarkSchema,
   citySchema,
   currentWeatherSchema,
+  ModelInfoSchema,
   modelsResponseSchema,
   predictionSchema,
   registryModelSchema,
   seriesResponseSchema,
   stationCollectionSchema,
+  StationFeaturePropertiesSchema,
   stationsResponseSchema,
   weatherQualitySchema,
 } from '@/api/schemas'
@@ -411,6 +413,52 @@ describe('stationCollectionSchema (GET /map/stations)', () => {
     expect(stationCollectionSchema.parse(feature(1)).features[0].properties.is_day).toBe(1)
     expect(stationCollectionSchema.parse(feature(undefined)).features[0].properties.is_day).toBeNull()
   })
+
+  it('parses additive synoptic and ML forecast properties while keeping legacy payloads valid', () => {
+    const legacy = StationFeaturePropertiesSchema.parse({
+      city: 'Madrid',
+      observed_at: '2026-09-25T11:00:00Z',
+    })
+    expect(legacy.pressure).toBeUndefined()
+    expect(legacy.cloud_cover).toBeUndefined()
+    expect(legacy.predicted_temperature).toBeUndefined()
+    expect(legacy.predicted_rain).toBeUndefined()
+    expect(legacy.temp_lower).toBeUndefined()
+    expect(legacy.temp_upper).toBeUndefined()
+    expect(legacy.prediction_delta).toBeUndefined()
+    expect(legacy.prediction_horizon).toBeUndefined()
+    expect(legacy.prediction_stale).toBeUndefined()
+    expect(legacy.model_name).toBeUndefined()
+    expect(legacy.model_version).toBeUndefined()
+
+    const enriched = StationFeaturePropertiesSchema.parse({
+      city: 'Madrid',
+      temperature: 21.4,
+      observed_at: '2026-09-25T11:00:00Z',
+      pressure: 1016.2,
+      cloud_cover: 35,
+      predicted_temperature: 22.1,
+      predicted_rain: 0.12,
+      temp_lower: 20.6,
+      temp_upper: 23.6,
+      prediction_delta: 0.7,
+      prediction_horizon: 3,
+      prediction_stale: false,
+      model_name: 'temp_prediction_3h_ElasticNet',
+      model_version: '20261216_023500',
+    })
+    expect(enriched.pressure).toBe(1016.2)
+    expect(enriched.cloud_cover).toBe(35)
+    expect(enriched.predicted_temperature).toBe(22.1)
+    expect(enriched.predicted_rain).toBe(0.12)
+    expect(enriched.temp_lower).toBe(20.6)
+    expect(enriched.temp_upper).toBe(23.6)
+    expect(enriched.prediction_delta).toBe(0.7)
+    expect(enriched.prediction_horizon).toBe(3)
+    expect(enriched.prediction_stale).toBe(false)
+    expect(enriched.model_name).toBe('temp_prediction_3h_ElasticNet')
+    expect(enriched.model_version).toBe('20261216_023500')
+  })
 })
 
 describe('prediction intervals (Contract 2)', () => {
@@ -544,5 +592,71 @@ describe('registry diagnostics (Contract 3, WS-D1)', () => {
       brier: null,
     })
     expect(parsed.diagnostics.drift_psi).toEqual({ temperature: 0.12 })
+  })
+})
+
+describe('enriched ModelInfoSchema additive fields', () => {
+  it('parses model-card metadata when present and defaults to null on legacy rows', () => {
+    const legacy = ModelInfoSchema.parse({
+      name: 'temp_prediction_1h_ElasticNet',
+      version: '20261216_023500',
+      target: 'temperature',
+      horizon_hours: 1,
+    })
+    expect(legacy.model_type).toBeUndefined()
+    expect(legacy.artifact_format).toBeUndefined()
+    expect(legacy.feature_importance).toBeUndefined()
+    expect(legacy.params).toBeUndefined()
+    expect(legacy.data_snapshot).toBeUndefined()
+    expect(legacy.lineage).toBeUndefined()
+    expect(legacy.promotion).toBeUndefined()
+    expect(legacy.calibration).toBeUndefined()
+    expect(legacy.metrics.n_test).toBeUndefined()
+
+    const enriched = ModelInfoSchema.parse({
+      name: 'temp_prediction_1h_ElasticNet',
+      version: '20261216_023500',
+      target: 'temperature',
+      horizon_hours: 1,
+      model_type: 'ElasticNet',
+      artifact_format: 'joblib-v1',
+      metrics: { rmse: 0.94, n_test: 4820 },
+      feature_importance: { temperature_lag_1h: 0.62, pressure_msl: 0.14 },
+      params: { alpha: 0.1, l1_ratio: 0.2 },
+      data_snapshot: {
+        rows: 65800,
+        from_ts: '2026-06-15T00:00:00Z',
+        to_ts: '2026-12-15T00:00:00Z',
+        cities: ['Madrid', 'Bilbao'],
+        feature_count: 48,
+      },
+      lineage: {
+        git_sha: '86db426',
+        feature_schema_hash: 'f1a2b3c4',
+        artifact_sha256: 'deadbeef',
+        artifact_bytes: 245760,
+      },
+      promotion: {
+        promoted_at: '2026-12-16T03:00:00Z',
+        promoted_by: 'github-actions',
+        superseded_at: null,
+        superseded_via: null,
+      },
+      calibration: {
+        method: 'split-conformal',
+        level: 0.8,
+        coverage: 0.81,
+        avg_width: 2.4,
+      },
+    })
+    expect(enriched.model_type).toBe('ElasticNet')
+    expect(enriched.artifact_format).toBe('joblib-v1')
+    expect(enriched.metrics.n_test).toBe(4820)
+    expect(enriched.feature_importance).toEqual({ temperature_lag_1h: 0.62, pressure_msl: 0.14 })
+    expect(enriched.params).toEqual({ alpha: 0.1, l1_ratio: 0.2 })
+    expect(enriched.data_snapshot?.rows).toBe(65800)
+    expect(enriched.lineage?.artifact_sha256).toBe('deadbeef')
+    expect(enriched.promotion?.promoted_by).toBe('github-actions')
+    expect(enriched.calibration?.coverage).toBe(0.81)
   })
 })

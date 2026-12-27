@@ -5,6 +5,7 @@ import {
   filterRows,
   moveColumn,
   parseStoredColumns,
+  reorderColumn,
   serializeColumns,
   tableStorageKey,
   toggleColumn,
@@ -104,6 +105,30 @@ describe('column edits', () => {
       'temperature',
       'name',
     ])
+  })
+
+  it('reorders arbitrary columns before or after a target and preserves v1 persistence', () => {
+    const fourSpecs: readonly ColumnSpec<Row>[] = [
+      ...SPECS,
+      { id: 'wind', label: 'Viento', width: 90, value: () => '10' },
+      { id: 'age', label: 'Datos', width: 80, value: () => '1m' },
+    ]
+    const columns = defaultColumns(fourSpecs, true)
+
+    const movedLeft = reorderColumn(columns, 'age', 'temperature', 'before')
+    expect(movedLeft.map((column) => column.id)).toEqual(['name', 'age', 'temperature', 'wind'])
+
+    const movedRight = reorderColumn(columns, 'name', 'wind', 'after')
+    expect(movedRight.map((column) => column.id)).toEqual(['temperature', 'wind', 'name', 'age'])
+
+    /* No-op moves return the exact same reference so callers avoid spurious writes. */
+    expect(reorderColumn(columns, 'temperature', 'name', 'after')).toBe(columns)
+    expect(reorderColumn(columns, 'name', 'name', 'before')).toBe(columns)
+    expect(reorderColumn(columns, 'missing', 'name', 'before')).toBe(columns)
+
+    /* Serialized order round-trips cleanly through meteoml.table.<id>.v1 parser. */
+    const restored = parseStoredColumns(serializeColumns(movedLeft), fourSpecs, true)!
+    expect(restored.map((column) => column.id)).toEqual(['name', 'age', 'temperature', 'wind'])
   })
 })
 

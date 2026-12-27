@@ -7,17 +7,6 @@ import { PreferencesProvider, resolveMotion, usePreferences } from '@/app/prefer
 const LIGHT: Record<string, string> = { '--obs': '#0f141a' }
 const DARK: Record<string, string> = { '--obs': '#f1f3f6' }
 
-/** The chart palette reads tokens from `getComputedStyle`, so mirror the class. */
-function mockComputedStyle() {
-  vi.spyOn(window, 'getComputedStyle').mockImplementation(
-    () =>
-      ({
-        getPropertyValue: (name: string) =>
-          (document.documentElement.classList.contains('dark') ? DARK : LIGHT)[name] ?? '',
-      }) as unknown as CSSStyleDeclaration,
-  )
-}
-
 function Probe() {
   const { isDark, palette, setTheme } = usePreferences()
   return (
@@ -31,14 +20,22 @@ function Probe() {
 }
 
 describe('PreferencesProvider chart palette', () => {
+  let styleSpy: { mockRestore: () => void }
+
   beforeEach(() => {
-    mockComputedStyle()
+    styleSpy = vi.spyOn(window, 'getComputedStyle').mockImplementation(
+      () =>
+        ({
+          getPropertyValue: (name: string) =>
+            (document.documentElement.classList.contains('dark') ? DARK : LIGHT)[name] ?? '',
+        }) as unknown as CSSStyleDeclaration,
+    )
     document.documentElement.classList.remove('dark')
     localStorage.setItem('meteoml.theme', 'light')
   })
 
   afterEach(() => {
-    vi.restoreAllMocks()
+    styleSpy.mockRestore()
     document.documentElement.classList.remove('dark')
     localStorage.clear()
   })
@@ -58,6 +55,41 @@ describe('PreferencesProvider chart palette', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Tema claro' }))
     expect(document.documentElement).not.toHaveClass('dark')
     expect(screen.getByTestId('obs')).toHaveTextContent('#0f141a')
+  })
+
+  it('keeps palette reference stable when toggling density, navLayout, or motion', async () => {
+    const seen: unknown[] = []
+    function IdentityProbe() {
+      const { palette, setDensity, setNavLayout, setMotion, setAccent } = usePreferences()
+      seen.push(palette)
+      return (
+        <>
+          <button onClick={() => setDensity('compact')}>Compacta</button>
+          <button onClick={() => setNavLayout('topbar')}>Barra superior</button>
+          <button onClick={() => setMotion('subtle')}>Sutil</button>
+          <button onClick={() => setAccent('oceano')}>Océano</button>
+        </>
+      )
+    }
+
+    render(
+      <PreferencesProvider>
+        <IdentityProbe />
+      </PreferencesProvider>,
+    )
+    const initial = seen[seen.length - 1]
+
+    await userEvent.click(screen.getByRole('button', { name: 'Compacta' }))
+    expect(seen[seen.length - 1]).toBe(initial)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Barra superior' }))
+    expect(seen[seen.length - 1]).toBe(initial)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Sutil' }))
+    expect(seen[seen.length - 1]).toBe(initial)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Océano' }))
+    expect(seen[seen.length - 1]).not.toBe(initial)
   })
 })
 
@@ -79,28 +111,41 @@ describe('PreferencesProvider device preferences', () => {
     localStorage.clear()
     delete document.documentElement.dataset.accent
     delete document.documentElement.dataset.density
+    delete document.documentElement.dataset.navLayout
     delete document.documentElement.dataset.motion
   })
 
   function DeviceProbe() {
-    const { accent, setAccent, density, setDensity, motion, setMotion, effectiveMotion } =
-      usePreferences()
+    const {
+      accent,
+      setAccent,
+      density,
+      setDensity,
+      navLayout,
+      setNavLayout,
+      motion,
+      setMotion,
+      effectiveMotion,
+    } = usePreferences()
     return (
       <>
         <output data-testid="accent">{accent}</output>
         <output data-testid="density">{density}</output>
+        <output data-testid="nav-layout">{navLayout}</output>
         <output data-testid="motion">{motion}</output>
         <output data-testid="effective">{effectiveMotion}</output>
         <button onClick={() => setAccent('teja')}>Acento teja</button>
         <button onClick={() => setDensity('compact')}>Densidad compacta</button>
+        <button onClick={() => setNavLayout('compact')}>Barra compacta</button>
         <button onClick={() => setMotion('off')}>Sin movimiento</button>
       </>
     )
   }
 
-  it('restores and persists accent, density and motion under their exact keys', async () => {
+  it('restores and persists accent, density, navLayout and motion under their exact keys', async () => {
     localStorage.setItem('meteoml.accent', 'oceano')
     localStorage.setItem('meteoml.density', 'compact')
+    localStorage.setItem('meteoml.navLayout', 'topbar')
     localStorage.setItem('meteoml.motion', 'subtle')
 
     render(
@@ -111,18 +156,23 @@ describe('PreferencesProvider device preferences', () => {
 
     expect(screen.getByTestId('accent')).toHaveTextContent('oceano')
     expect(screen.getByTestId('density')).toHaveTextContent('compact')
+    expect(screen.getByTestId('nav-layout')).toHaveTextContent('topbar')
     expect(screen.getByTestId('motion')).toHaveTextContent('subtle')
     expect(screen.getByTestId('effective')).toHaveTextContent('subtle')
+    expect(document.documentElement.dataset.navLayout).toBe('topbar')
     expect(document.documentElement.dataset.motion).toBe('subtle')
 
     await userEvent.click(screen.getByRole('button', { name: 'Acento teja' }))
     await userEvent.click(screen.getByRole('button', { name: 'Densidad compacta' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Barra compacta' }))
     await userEvent.click(screen.getByRole('button', { name: 'Sin movimiento' }))
 
     expect(localStorage.getItem('meteoml.accent')).toBe('teja')
     expect(localStorage.getItem('meteoml.density')).toBe('compact')
+    expect(localStorage.getItem('meteoml.navLayout')).toBe('compact')
     expect(localStorage.getItem('meteoml.motion')).toBe('off')
     expect(document.documentElement.dataset.accent).toBe('teja')
+    expect(document.documentElement.dataset.navLayout).toBe('compact')
     expect(document.documentElement.dataset.motion).toBe('off')
   })
 
@@ -139,6 +189,7 @@ function BasemapProbe() {
   return (
     <>
       <span data-testid="basemap">{basemap}</span>
+      <button onClick={() => setBasemap('voyager')}>Voyager</button>
       <button onClick={() => setBasemap('topo')}>Relieve</button>
     </>
   )
@@ -181,6 +232,10 @@ describe('PreferencesProvider basemap', () => {
       </PreferencesProvider>,
     )
     expect(screen.getByTestId('basemap')).toHaveTextContent('dark')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Voyager' }))
+    expect(screen.getByTestId('basemap')).toHaveTextContent('voyager')
+    expect(localStorage.getItem('meteoml.basemap')).toBe('voyager')
 
     await userEvent.click(screen.getByRole('button', { name: 'Relieve' }))
     expect(screen.getByTestId('basemap')).toHaveTextContent('topo')

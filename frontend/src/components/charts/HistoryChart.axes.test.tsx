@@ -1,11 +1,12 @@
-import { render } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import type { ReactElement } from 'react'
 import { cloneElement } from 'react'
 import type * as RechartsModule from 'recharts'
 import { describe, expect, it, vi } from 'vitest'
 
-import type { WeatherPoint } from '@/api/schemas'
-import { currentWeatherSchema } from '@/api/schemas'
+import type { Prediction, WeatherPoint } from '@/api/schemas'
+import { currentWeatherSchema, predictionSchema } from '@/api/schemas'
 import { HistoryChart } from '@/components/charts/HistoryChart'
 import { readChartPalette } from '@/lib/chart-theme'
 
@@ -53,15 +54,49 @@ const POINTS = [
   point('2026-09-25T12:00:00Z', 23),
 ]
 
+const DRY_POINTS = [
+  point('2026-09-25T09:00:00Z', 20, 0),
+  point('2026-09-25T10:00:00Z', 21, 0),
+  point('2026-09-25T11:00:00Z', 22, 0),
+  point('2026-09-25T12:00:00Z', 23, 0),
+]
+
+const RAIN_PREDICTIONS: Prediction[] = [
+  predictionSchema.parse({
+    city: 'Madrid',
+    source_timestamp: '2026-09-25T12:00:00Z',
+    prediction_timestamp: '2026-09-25T12:05:00Z',
+    horizon_hours: 1,
+    predicted_temperature: 23.4,
+    predicted_rain: 0.72,
+    temp_lower: 22,
+    temp_upper: 24.8,
+    interval_level: 0.8,
+  }),
+  predictionSchema.parse({
+    city: 'Madrid',
+    source_timestamp: '2026-09-25T12:00:00Z',
+    prediction_timestamp: '2026-09-25T12:05:00Z',
+    horizon_hours: 3,
+    predicted_temperature: 24.1,
+    predicted_rain: 0.84,
+    temp_lower: 22.5,
+    temp_upper: 25.7,
+    interval_level: 0.8,
+  }),
+]
+
 const palette = readChartPalette(false)
 
-function renderChart(variable: 'temperature' | 'wind' | 'precipitation') {
-  return render(<HistoryChart points={POINTS} palette={palette} variable={variable} />)
+function renderChart(
+  props: Partial<Parameters<typeof HistoryChart>[0]> = {},
+) {
+  return render(<HistoryChart points={POINTS} palette={palette} {...props} />)
 }
 
 describe('HistoryChart axes', () => {
   it('draws a labelled temperature scale and the right-hand rain scale', () => {
-    const { container } = renderChart('temperature')
+    const { container } = renderChart({ variable: 'temperature' })
     expect(container.querySelectorAll('.recharts-yAxis')).toHaveLength(2)
     const texts = [...container.querySelectorAll('.recharts-yAxis text')].map(
       (node) => node.textContent ?? '',
@@ -71,8 +106,47 @@ describe('HistoryChart axes', () => {
     expect(texts).toContain('mm')
   })
 
+  it('draws the dedicated % scale for rain probability predictions alongside °C and mm', () => {
+    const { container } = renderChart({ predictions: RAIN_PREDICTIONS })
+    expect(container.querySelectorAll('.recharts-yAxis')).toHaveLength(3)
+    const texts = [...container.querySelectorAll('.recharts-yAxis text')].map(
+      (node) => node.textContent ?? '',
+    )
+    expect(texts).toContain('°C')
+    expect(texts).toContain('%')
+    expect(texts).toContain('mm')
+    expect(texts).toContain('100')
+  })
+
+  it('omits an empty mm axis gutter on dry windows while keeping the % rain forecast scale visible', () => {
+    const { container } = renderChart({ points: DRY_POINTS, predictions: RAIN_PREDICTIONS })
+    expect(container.querySelectorAll('.recharts-yAxis')).toHaveLength(2)
+    const texts = [...container.querySelectorAll('.recharts-yAxis text')].map(
+      (node) => node.textContent ?? '',
+    )
+    expect(texts).toContain('°C')
+    expect(texts).toContain('%')
+    expect(texts).not.toContain('mm')
+  })
+
+  it('dynamically mounts and unmounts the km/h scale when toggling Viento in the legend', async () => {
+    const { container } = renderChart({ points: DRY_POINTS })
+    const axisLabels = () =>
+      [...container.querySelectorAll('.recharts-yAxis text')].map(
+        (node) => node.textContent ?? '',
+      )
+    expect(axisLabels()).toContain('°C')
+    expect(axisLabels()).not.toContain('km/h')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Viento' }))
+    expect(axisLabels()).toContain('km/h')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Viento' }))
+    expect(axisLabels()).not.toContain('km/h')
+  })
+
   it('labels the temperature scale in whole five-degree steps', () => {
-    const { container } = renderChart('temperature')
+    const { container } = renderChart({ variable: 'temperature' })
     const ticks = [...container.querySelectorAll('.recharts-yAxis')][0]
       .querySelectorAll('text')
     const values = [...ticks]
@@ -86,7 +160,7 @@ describe('HistoryChart axes', () => {
   it('ticks every 10 °F on the imperial scale', () => {
     units = 'imperial'
     try {
-      const { container } = renderChart('temperature')
+      const { container } = renderChart({ variable: 'temperature' })
       const axisText = [...container.querySelectorAll('.recharts-yAxis text')].map(
         (node) => node.textContent ?? '',
       )
@@ -101,8 +175,8 @@ describe('HistoryChart axes', () => {
     }
   })
 
-  it('draws one scale for the single-series views', () => {
-    const { container } = renderChart('wind')
+  it('draws one scale for the single-series preset views', () => {
+    const { container } = renderChart({ variable: 'wind' })
     expect(container.querySelectorAll('.recharts-yAxis')).toHaveLength(1)
     const texts = [...container.querySelectorAll('.recharts-yAxis text')].map(
       (node) => node.textContent ?? '',

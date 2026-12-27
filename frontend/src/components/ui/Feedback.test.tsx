@@ -1,7 +1,8 @@
 import { act, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { LoadingBlock, Skeleton, SLOW_START_MS } from '@/components/ui/Feedback'
+import { LoadingBlock, Skeleton, SLOW_START_MS, Toast } from '@/components/ui/Feedback'
 
 function setReducedMotion(reduce: boolean) {
   vi.spyOn(window, 'matchMedia').mockImplementation(
@@ -50,5 +51,22 @@ describe('LoadingBlock cold-start hint', () => {
 
     act(() => vi.advanceTimersByTime(1))
     expect(screen.getByText(/primer arranque/)).toBeInTheDocument()
+  })
+})
+
+describe('Toast dismissal and reduced motion', () => {
+  afterEach(() => {
+    delete document.documentElement.dataset.motion
+    vi.useRealTimers()
+  })
+
+  it('provides an accessible dismiss button and respects data-motion=off', async () => {
+    document.documentElement.dataset.motion = 'off'
+    const onDismiss = vi.fn()
+    render(<Toast message="Preferencia guardada" onDismiss={onDismiss} />)
+
+    expect(screen.getByRole('status')).toHaveTextContent('Preferencia guardada')
+    await userEvent.click(screen.getByRole('button', { name: 'Cerrar aviso' }))
+    expect(onDismiss).toHaveBeenCalledTimes(1)
   })
 })

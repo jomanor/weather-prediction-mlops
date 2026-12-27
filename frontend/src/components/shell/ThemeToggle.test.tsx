@@ -28,4 +28,15 @@ describe('ThemeToggle', () => {
     expect(NAV_ITEMS.map((item) => item.label)).toContain('Sistema')
     expect(screen.queryByRole('radio', { name: 'Sistema' })).toBeNull()
   })
+
+  it('stacks vertically at lg when compact is set so it never overflows the 64 px compact rail', () => {
+    render(
+      <PreferencesProvider>
+        <ThemeToggle compact />
+      </PreferencesProvider>,
+    )
+
+    const group = screen.getByRole('radiogroup', { name: 'Tema' })
+    expect(group.className).toContain('lg:flex-col')
+  })
 })

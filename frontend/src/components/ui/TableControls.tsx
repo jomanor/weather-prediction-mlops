@@ -30,9 +30,12 @@ export function TableColumnsMenu<Row>({
   onReset,
 }: TableColumnsMenuProps<Row>) {
   const [open, setOpen] = useState(false)
-  const [position, setPosition] = useState<{ top: number; right: number; height: number } | null>(
-    null,
-  )
+  const [position, setPosition] = useState<{
+    top: number
+    right: number
+    height: number
+    flipped: boolean
+  } | null>(null)
   const panelId = useId()
   const trigger = useRef<HTMLButtonElement>(null)
 
@@ -44,8 +47,9 @@ export function TableColumnsMenu<Row>({
     if (!rect) return
     const height = Math.min(352, window.innerHeight - 24)
     const below = window.innerHeight - rect.bottom
-    const top = below >= height + 8 ? rect.bottom + 4 : Math.max(8, rect.top - height - 4)
-    setPosition({ top, right: Math.max(8, window.innerWidth - rect.right), height })
+    const flipped = below < height + 8
+    const top = !flipped ? rect.bottom + 4 : Math.max(8, rect.top - height - 4)
+    setPosition({ top, right: Math.max(8, window.innerWidth - rect.right), height, flipped })
     setOpen(true)
   }, [])
 
@@ -97,9 +101,12 @@ export function TableColumnsMenu<Row>({
                 ? { top: position.top, right: position.right, maxHeight: position.height }
                 : undefined
             }
-            className="fixed z-50 flex w-88 max-w-[calc(100vw-2rem)] flex-col rounded-panel border border-line bg-panel p-2 shadow-ui"
+            className={cn(
+              'popover-surface fixed z-50 flex w-88 max-w-[calc(100vw-2rem)] flex-col rounded-panel border border-line bg-panel p-2 shadow-ui',
+              position?.flipped ? 'origin-bottom-right' : 'origin-top-right',
+            )}
           >
-            <ul className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
+            <ul className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain">
               {columns.map((column, index) => (
                 <li key={column.id} className="flex items-center gap-1.5 rounded-control py-1 pl-1.5">
                   <input
@@ -142,7 +149,7 @@ export function TableColumnsMenu<Row>({
                     value={column.width}
                     aria-label={`Ancho de ${column.label} en píxeles`}
                     onChange={(event) => onResize(column.id, Number(event.target.value))}
-                    className="h-9 w-14 shrink-0 rounded-control border border-line bg-panel-2 px-1 text-right text-body text-fg focus:border-accent focus:outline-none md:h-7 pointer-coarse:h-11"
+                    className="nums h-11 w-16 shrink-0 rounded-control border border-line bg-panel-2 px-1.5 text-right text-body text-fg focus:border-accent focus:outline-none md:h-7 pointer-coarse:h-11"
                   />
                 </li>
               ))}
@@ -190,7 +197,10 @@ export function TableFilterRow<Row>({
         <th
           key={column.id}
           scope="col"
-          className={cn('px-2 py-1 font-normal', column.align === 'right' ? 'text-right' : 'text-left')}
+          className={cn(
+            'min-w-0 overflow-hidden px-2 py-1 font-normal',
+            column.align === 'right' ? 'text-right' : 'text-left',
+          )}
         >
           <input
             type="search"
@@ -198,7 +208,7 @@ export function TableFilterRow<Row>({
             onChange={(event) => onChange(column.id, event.target.value)}
             aria-label={`Filtrar por ${column.label}`}
             placeholder="Filtrar"
-            className="h-11 w-full min-w-0 rounded-control border border-line bg-panel-2 px-1.5 text-body text-fg placeholder:text-fg-3 focus:border-accent focus:outline-none md:h-7 pointer-coarse:h-11"
+            className="h-11 w-full min-w-0 max-w-full rounded-control border border-line bg-panel-2 px-1.5 text-body text-fg placeholder:text-fg-3 focus:border-accent focus:outline-none md:h-7 pointer-coarse:h-11"
           />
         </th>
       ))}

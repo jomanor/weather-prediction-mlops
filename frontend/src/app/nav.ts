@@ -1,4 +1,4 @@
-import type { LucideIcon } from 'lucide-react'
+import { LayoutDashboard, type LucideIcon } from 'lucide-react'
 import type { ComponentType, LazyExoticComponent } from 'react'
 
 /**
@@ -49,6 +49,29 @@ export interface FeatureManifest {
   redirects?: FeatureRedirect[]
 }
 
+/**
+ * First-class top-level navigation item for the user-composable `/panel`
+ * workbench, rendered directly in `AppShell` alongside the primary surfaces.
+ */
+export const PANEL_NAV_ITEM: NavItem = {
+  to: '/panel',
+  label: 'Mi panel',
+  icon: LayoutDashboard,
+  order: 35,
+  load: () =>
+    import('@/features/dashboard/DashboardPage').then((module) => ({
+      default: module.DashboardPage,
+    })),
+}
+
 export function orderNavItems(items: NavItem[]): NavItem[] {
   return [...items].sort((a, b) => (a.order ?? 100) - (b.order ?? 100) || a.to.localeCompare(b.to))
+}
+
+/** Returns the ordered shell navigation list with `Mi panel` promoted as a first-class item. */
+export function buildShellNavItems(items: readonly NavItem[]): NavItem[] {
+  if (items.some((item) => item.to === PANEL_NAV_ITEM.to)) {
+    return orderNavItems([...items])
+  }
+  return orderNavItems([...items, PANEL_NAV_ITEM])
 }

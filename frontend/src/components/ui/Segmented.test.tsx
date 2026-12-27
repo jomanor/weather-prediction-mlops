@@ -26,10 +26,15 @@ describe('Segmented', () => {
     expect(screen.getByRole('radio', { name: 'Tema oscuro' })).toBeInTheDocument()
   })
 
-  it('marks the active option as checked', () => {
+  it('marks the active option as checked with elevated hairline styling', () => {
     render(<Segmented value={24} onChange={() => {}} options={OPTIONS} label="Rango" />)
-    expect(screen.getByRole('radio', { name: '24 h' })).toHaveAttribute('aria-checked', 'true')
-    expect(screen.getByRole('radio', { name: '48 h' })).toHaveAttribute('aria-checked', 'false')
+    const active = screen.getByRole('radio', { name: '24 h' })
+    const inactive = screen.getByRole('radio', { name: '48 h' })
+    expect(active).toHaveAttribute('aria-checked', 'true')
+    expect(active.className).toContain('shadow-ui')
+    expect(active.className).toContain('border-line-strong')
+    expect(active.className).toContain('inline-flex')
+    expect(inactive).toHaveAttribute('aria-checked', 'false')
   })
 
   it('emits the selected value', async () => {

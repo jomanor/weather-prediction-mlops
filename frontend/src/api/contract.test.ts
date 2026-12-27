@@ -32,6 +32,12 @@ import {
 } from '@/api/schemas'
 
 import type { components } from '@/api/generated'
+import {
+  modelsDriftSchema,
+  modelsShadowSchema,
+  modelsVerificationSchema,
+  serviceMetricsSchema,
+} from '@/features/system/queries'
 
 /**
  * The frontend's zod schemas and the backend's OpenAPI document cannot drift
@@ -217,9 +223,13 @@ type AcceptsOptional<Api, Zod, Path extends string> =
 
 type AcceptsDefined<Api, Zod, Path extends string> =
   [StripNullish<Api>] extends [readonly unknown[]]
-    ? [StripNullish<Zod>] extends [readonly unknown[]]
-      ? Accepts<StripNullish<Api>[number], StripNullish<Zod>[number], Path>
-      : Path
+    ? [Extract<StripNullish<Zod>, readonly unknown[]>] extends [never]
+      ? Path
+      : Accepts<
+          StripNullish<Api>[number],
+          Extract<StripNullish<Zod>, readonly unknown[]>[number],
+          Path
+        >
     : [StripNullish<Api>] extends [object]
       ? [StripNullish<Zod>] extends [object]
         ? Collect<ObjectAccepts<StripNullish<Api>, StripNullish<Zod>, Path>>
@@ -304,6 +314,17 @@ export type StationPointTypes = Expect<
 >
 export type WindSectorTypes = Expect<Matches<G['WindSector'], typeof windRoseSectorSchema>>
 export type DiurnalCellTypes = Expect<Matches<G['DiurnalCell'], typeof diurnalCellSchema>>
+
+/* Wave 2 MLOps telemetry endpoints: prove every backend response shape is
+   accepted by the Sistema query schemas without compile-time or runtime drift. */
+export type ServiceMetricsTypes = Expect<
+  Matches<G['MetricsResponse'], typeof serviceMetricsSchema>
+>
+export type ModelsVerificationTypes = Expect<
+  Matches<G['VerificationResponse'], typeof modelsVerificationSchema>
+>
+export type ModelsShadowTypes = Expect<Matches<G['ShadowResponse'], typeof modelsShadowSchema>>
+export type ModelsDriftTypes = Expect<Matches<G['DriftResponse'], typeof modelsDriftSchema>>
 
 /* The free-form dicts cannot be compared field-by-field; pin the two
    directions the schema does model so a shape change is still caught. */

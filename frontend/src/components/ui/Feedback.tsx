@@ -1,4 +1,4 @@
-import { AlertTriangle, Inbox, Loader2, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, Inbox, Loader2, X, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion'
@@ -90,8 +90,7 @@ export function LoadingBlock({ label = 'Cargando…' }: { label?: string }) {
       </span>
       {slow ? (
         <span className="max-w-sm px-6 text-center text-label text-fg-3">
-          El servidor gratuito se suspende cuando nadie lo usa; el primer arranque puede tardar
-          hasta un minuto.
+          El servidor está arrancando; el primer arranque puede tardar hasta un minuto.
         </span>
       ) : null}
     </div>
@@ -146,24 +145,37 @@ interface ToastProps {
 export function Toast({ message, onDismiss, duration = 4000 }: ToastProps) {
   const ref = useRef<HTMLDivElement>(null)
   const [paused, setPaused] = useState(false)
+  const [hidden, setHidden] = useState(() =>
+    typeof document !== 'undefined' ? document.hidden : false,
+  )
 
   useEffect(() => {
-    if (paused) return
-    const timer = window.setTimeout(() => {
-      const node = ref.current
-      if (node && typeof node.animate === 'function') {
-        const exit = node.animate([{ opacity: 1 }, { opacity: 0 }], {
-          duration: 120,
-          easing: 'cubic-bezier(0.4, 0, 1, 1)',
-          fill: 'forwards',
-        })
-        exit.onfinish = onDismiss
-      } else {
-        onDismiss()
-      }
-    }, duration)
+    const onVisibility = () => setHidden(document.hidden)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => document.removeEventListener('visibilitychange', onVisibility)
+  }, [])
+
+  const dismissNow = () => {
+    const node = ref.current
+    const motionOff =
+      typeof document !== 'undefined' && document.documentElement.dataset.motion === 'off'
+    if (!motionOff && node && typeof node.animate === 'function') {
+      const exit = node.animate([{ opacity: 1 }, { opacity: 0 }], {
+        duration: 120,
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+        fill: 'forwards',
+      })
+      exit.onfinish = onDismiss
+    } else {
+      onDismiss()
+    }
+  }
+
+  useEffect(() => {
+    if (paused || hidden) return
+    const timer = window.setTimeout(dismissNow, duration)
     return () => window.clearTimeout(timer)
-  }, [duration, onDismiss, paused])
+  }, [duration, hidden, onDismiss, paused])
 
   return (
     <div
@@ -175,9 +187,17 @@ export function Toast({ message, onDismiss, duration = 4000 }: ToastProps) {
       onMouseLeave={() => setPaused(false)}
       onFocus={() => setPaused(true)}
       onBlur={() => setPaused(false)}
-      className="toast-surface pointer-events-auto flex items-center gap-2 rounded-panel border border-line bg-panel px-4 py-3 text-body text-fg shadow-ui"
+      className="toast-surface pointer-events-auto flex items-center gap-2 rounded-panel border border-line bg-panel py-2.5 pl-4 pr-2 text-body text-fg shadow-ui"
     >
-      {message}
+      <span>{message}</span>
+      <button
+        type="button"
+        aria-label="Cerrar aviso"
+        onClick={dismissNow}
+        className="motion-ui press-tactile inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-control text-fg-3 hover:bg-panel-2 hover:text-fg active:scale-[0.97] motion-reduce:active:scale-100 pointer-coarse:h-11 pointer-coarse:w-11"
+      >
+        <X aria-hidden="true" className="h-3.5 w-3.5" />
+      </button>
     </div>
   )
 }

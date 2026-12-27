@@ -16,6 +16,7 @@ export const twMerge = extendTailwindMerge({
       'font-size': [
         { text: ['display', 'h1', 'h2', 'body', 'label', 'numeric', 'caption', 'title'] },
       ],
+      shadow: [{ shadow: ['ui', 'sheet', 'window'] }],
     },
   },
 })

@@ -22,6 +22,7 @@ import { useChartZoom } from '@/components/charts/useChartZoom'
 import { Button } from '@/components/ui/Button'
 import { useCoarsePointer } from '@/hooks/useCoarsePointer'
 import { useChartSync, type TimeDomain } from '@/hooks/useChartSync'
+import { cn } from '@/lib/cn'
 import {
   CHART_MARGIN,
   SERIES_WIDTH,
@@ -42,14 +43,25 @@ export type TimeSeriesCurve = 'monotone' | 'linear'
 
 export interface TimeSeriesAxis {
   id: string
-  /** Right-hand axes are usually a second metric (rain on the temperature view). */
+  /** Right-hand axes are usually secondary metrics (rain mm / rain probability %). */
   orientation?: 'left' | 'right'
   width: number
   domain: [number, number]
   tickFormatter: (value: number) => string
-  /** Unit shown as the rotated axis title. */
+  /** Unit shown as the horizontal caption at the top of the axis. */
   label: string
   tickCount?: number
+  /** Explicit tick stops (e.g. `[0, 25, 50, 75, 100]` for a probability axis). */
+  ticks?: number[]
+  /** Keep scale active for plotted series while hiding empty axis ticks/gutter. */
+  hide?: boolean
+}
+
+export interface SeriesDotConfig {
+  r: number
+  strokeWidth?: number
+  fill?: string
+  stroke?: string
 }
 
 /**
@@ -71,6 +83,10 @@ export interface TimeSeriesSeries {
   strokeWidth?: number
   stackId?: string
   fillOpacity?: number
+  /** Explicit point markers (used for discrete forecast horizons). */
+  dot?: boolean | SeriesDotConfig
+  /** Per-series override for bridging null buckets (e.g. multi-horizon forecasts). */
+  connectNulls?: boolean
   /** Support entries (a band base, a hidden reference) stay out of the legend. */
   legend?: false
   /** Support entries stay out of the tooltip too. */
@@ -92,8 +108,14 @@ interface TimeSeriesChartProps {
   /** Plot height: a pixel number, or a CSS length such as `clamp(240px, 38vh, 440px)`
    * so a tall viewport is not left with dead space below the card. */
   height?: number | string
-  /** Visibility resets when this changes (e.g. the selected station variable). */
+  /** Visibility and zoom reset when this changes (e.g. a different chart preset). */
   seriesKey?: string
+  /** Optional controlled hidden legend group ids; omit for internal toggle state. */
+  hidden?: readonly string[]
+  /** Paired with `hidden` to customize series visibility externally (e.g. persisted). */
+  onToggleSeries?: (id: string) => void
+  /** Places interactive legend chips in the top header bar (`top`) or footer (`bottom`). */
+  legendPosition?: 'top' | 'bottom'
   tooltip: TimeSeriesTooltip
   xTickFormatter: (value: number) => string
   /** Rendered instead of the plot when there is nothing to draw. */
@@ -118,9 +140,9 @@ const AXIS_LEFT = 46
 const KIND_ORDER: Record<TimeSeriesSeries['kind'], number> = { area: 0, bar: 1, line: 2 }
 
 /**
- * The one time-series plot in the app. Station's observed/model history and the
- * benchmark comparison both render through it, so zoom, range selection,
- * tooltip, series toggles and chart chrome cannot drift apart.
+ * The one time-series plot in the app. Station's unified observed/forecast
+ * history and the benchmark comparison both render through it, so zoom, range
+ * selection, tooltip, series toggles and chart chrome cannot drift apart.
  *
  * The chart owns its view: `bounds` is the widest reachable window (the page
  * window unioned with the data extent) and the local `view` is what the user
@@ -134,6 +156,9 @@ export function TimeSeriesChart({
   series,
   height = 280,
   seriesKey = '',
+  hidden: controlledHidden,
+  onToggleSeries,
+  legendPosition = 'bottom',
   tooltip,
   xTickFormatter,
   empty,
@@ -145,22 +170,22 @@ export function TimeSeriesChart({
   const coarse = useCoarsePointer()
   const { domain, resetToken, setDomain } = useChartSync()
 
-  /* Visibility is keyed by the series set: a different variable has different
-     series, so stale hidden ids must not carry over (and no effect is needed to
-     clear them between renders). */
+  /* Uncontrolled visibility is keyed by the series set so switching presets
+     drops stale hidden ids cleanly. Controlled callers own their own state. */
   const [visibility, setVisibility] = useState<{ key: string; hidden: string[] }>({
     key: seriesKey,
     hidden: [],
   })
-  const hidden = visibility.key === seriesKey ? visibility.hidden : []
-  /* A different series set is a different view: dropping the stored selection
-     also stops a stale hidden group from reapplying when the user switches
-     back to a variable they had toggled before. */
+  const internalHidden = visibility.key === seriesKey ? visibility.hidden : []
+  const hidden = controlledHidden ?? internalHidden
+
   useEffect(() => {
+    if (controlledHidden !== undefined) return
     setVisibility((current) =>
       current.key === seriesKey ? current : { key: seriesKey, hidden: [] },
     )
-  }, [seriesKey])
+  }, [seriesKey, controlledHidden])
+
   const dataBounds = useMemo<TimeDomain | null>(
     () => (rows.length > 0 ? [rows[0].ts, rows[rows.length - 1].ts] : null),
     [rows],
@@ -182,8 +207,7 @@ export function TimeSeriesChart({
   const bounds = base ?? unionDomain(domain, dataBounds)
   const current = view ?? bounds
 
-  /* Switching the station variable changes the series set, so the window the
-     old series was zoomed to no longer applies. */
+  /* Switching the preset key changes the active view, so drop stale zoom. */
   const previousSeriesKey = useRef(seriesKey)
   useEffect(() => {
     if (previousSeriesKey.current === seriesKey) return
@@ -203,11 +227,17 @@ export function TimeSeriesChart({
     else setDomain(null)
   }
 
-  /* Plot gutters feed the pointer→time mapping, so a wheel notch zooms around
-     the cursor rather than around the chart edge. Derived from the axes rather
-     than duplicated by every caller, so the two can never disagree. */
-  const insetLeft = (axes.find((axis) => axis.orientation !== 'right')?.width ?? AXIS_LEFT) + CHART_MARGIN.left
-  const insetRight = (axes.find((axis) => axis.orientation === 'right')?.width ?? 0) + CHART_MARGIN.right
+  /* Plot gutters feed the pointer->time mapping, so a wheel notch zooms around
+     the cursor rather than around the chart edge. Sum every visible axis per
+     side so dual-axis and multi-axis views stay pixel-exact. */
+  const leftAxisWidth = axes
+    .filter((axis) => !axis.hide && axis.orientation !== 'right')
+    .reduce((sum, axis) => sum + axis.width, 0)
+  const rightAxisWidth = axes
+    .filter((axis) => !axis.hide && axis.orientation === 'right')
+    .reduce((sum, axis) => sum + axis.width, 0)
+  const insetLeft = (leftAxisWidth || AXIS_LEFT) + CHART_MARGIN.left
+  const insetRight = rightAxisWidth + CHART_MARGIN.right
   const insets = { left: insetLeft, right: insetRight }
   const zoom = useChartZoom({ view: current, bounds, onChange: publish, insets })
 
@@ -220,9 +250,12 @@ export function TimeSeriesChart({
       id: entry.toggle,
       label: entry.name,
       color: entry.color,
+      kind: entry.kind,
       dash: entry.dash,
+      dot: Boolean(entry.dot),
       active: !hidden.includes(entry.toggle),
     }))
+
   const toggle = (id: string) => {
     const groups = [
       ...new Set(series.filter((entry) => entry.legend !== false).map((entry) => entry.toggle)),
@@ -230,6 +263,10 @@ export function TimeSeriesChart({
     const visibleGroups = groups.filter((group) => !hidden.includes(group))
     /* Never hide the last visible series: an all-hidden plot is a dead end. */
     if (!hidden.includes(id) && visibleGroups.length <= 1) return
+    if (onToggleSeries) {
+      onToggleSeries(id)
+      return
+    }
     setVisibility({
       key: seriesKey,
       hidden: hidden.includes(id) ? hidden.filter((group) => group !== id) : [...hidden, id],
@@ -266,7 +303,7 @@ export function TimeSeriesChart({
       <div style={{ minHeight: height }} className="flex items-center justify-center px-6">
         <p className="max-w-xs text-center text-label text-fg-3">
           {rows.length === 1
-            ? 'Con una sola observación todavía no hay tendencia. Vuelve cuando la ingesta haya acumulado más muestras.'
+            ? 'Hace falta más de una observación para trazar la serie.'
             : 'Sin observaciones en esta ventana.'}
         </p>
       </div>
@@ -276,48 +313,65 @@ export function TimeSeriesChart({
   const axisProps = chartAxisProps(palette)
   const brush = brushIndexes(rows, current)
 
+  const zoomControls = (
+    <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Zoom del gráfico">
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label="Alejar"
+        onClick={zoom.zoomOut}
+        disabled={!zoom.zoomed}
+      >
+        <Minus className="h-3.5 w-3.5" aria-hidden />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label="Acercar"
+        onClick={zoom.zoomIn}
+        disabled={!zoom.canZoomIn}
+      >
+        <Plus className="h-3.5 w-3.5" aria-hidden />
+      </Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={zoom.reset}
+        disabled={!zoom.zoomed}
+      >
+        Restablecer
+      </Button>
+    </div>
+  )
+
+  /* Wheel and double-click do not exist on touch: show the touch hint on
+     coarse pointers and keep the desktop hint to fine hover devices. */
+  const interactionHint = (
+    <p
+      className={cn(
+        'text-caption text-fg-3',
+        !coarse && 'hidden [@media(hover:hover)]:block',
+      )}
+    >
+      {coarse
+        ? 'Arrastra para mover, usa +/− para zoom'
+        : 'Rueda para zoom · arrastra para mover · doble clic para restablecer'}
+    </p>
+  )
+
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1">
-        <div className="flex items-center gap-1" role="group" aria-label="Zoom del gráfico">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-11 w-11"
-            aria-label="Alejar"
-            onClick={zoom.zoomOut}
-            disabled={!zoom.zoomed}
-          >
-            <Minus className="h-4 w-4" aria-hidden />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-11 w-11"
-            aria-label="Acercar"
-            onClick={zoom.zoomIn}
-            disabled={!zoom.canZoomIn}
-          >
-            <Plus className="h-4 w-4" aria-hidden />
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-11 px-3"
-            onClick={zoom.reset}
-            disabled={!zoom.zoomed}
-          >
-            Restablecer
-          </Button>
+    <div className="min-w-0 space-y-2">
+      {legendPosition === 'top' ? (
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-1">
+          <SeriesLegend items={legend} onToggle={toggle} label={legendLabel} />
+          {zoomControls}
         </div>
-        {/* Wheel and double-click do not exist on touch: keep those hints to
-            devices that can actually perform them. */}
-        <p className="hidden text-label text-fg-3 [@media(hover:hover)]:block">
-          {coarse
-            ? 'Arrastra para mover · usa +/− para zoom · tiradores: rango'
-            : 'Rueda para zoom · arrastra para mover · doble clic para restablecer'}
-        </p>
-      </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1">
+          {zoomControls}
+          {interactionHint}
+        </div>
+      )}
 
       {/* Pointer surface: touch-action pan-y keeps the page scrolling
           vertically on touch; horizontal drags pan the plot. */}
@@ -364,14 +418,20 @@ export function TimeSeriesChart({
                     yAxisId={axis.id}
                     orientation={axis.orientation ?? 'left'}
                     domain={axis.domain}
-                    width={axis.width}
+                    width={axis.hide ? 0 : axis.width}
+                    hide={axis.hide}
                     tickCount={axis.tickCount}
+                    ticks={axis.ticks}
                     tickFormatter={axis.tickFormatter}
-                    label={chartAxisLabel(
-                      palette,
-                      axis.label,
-                      axis.orientation === 'right' ? 'insideTopRight' : 'insideTopLeft',
-                    )}
+                    label={
+                      axis.hide
+                        ? undefined
+                        : chartAxisLabel(
+                            palette,
+                            axis.label,
+                            axis.orientation === 'right' ? 'insideTopRight' : 'insideTopLeft',
+                          )
+                    }
                     {...axisProps}
                   />
                 ))}
@@ -389,6 +449,7 @@ export function TimeSeriesChart({
                 {ordered.map((entry) => {
                   const tooltipType = entry.tooltip === false ? ('none' as const) : undefined
                   const axis = entry.axis ?? axes[0]?.id
+                  const seriesConnectNulls = entry.connectNulls ?? connectNulls
 
                   if (entry.kind === 'area') {
                     return (
@@ -402,7 +463,7 @@ export function TimeSeriesChart({
                         stroke="none"
                         fill={entry.color}
                         fillOpacity={entry.fillOpacity ?? 0.16}
-                        connectNulls={connectNulls}
+                        connectNulls={seriesConnectNulls}
                         isAnimationActive={false}
                         tooltipType={tooltipType}
                       />
@@ -419,6 +480,7 @@ export function TimeSeriesChart({
                         fill={entry.color}
                         fillOpacity={entry.fillOpacity ?? 0.6}
                         maxBarSize={14}
+                        radius={[2, 2, 0, 0]}
                         isAnimationActive={false}
                         tooltipType={tooltipType}
                       />
@@ -437,9 +499,9 @@ export function TimeSeriesChart({
                       strokeDasharray={entry.dash}
                       strokeLinecap="round"
                       strokeLinejoin="round"
-                      dot={false}
-                      activeDot={{ r: 3, strokeWidth: 0, fill: entry.color }}
-                      connectNulls={connectNulls}
+                      dot={entry.dot ?? false}
+                      activeDot={{ r: 3.5, strokeWidth: 0, fill: entry.color }}
+                      connectNulls={seriesConnectNulls}
                       isAnimationActive={false}
                       tooltipType={tooltipType}
                     />
@@ -461,7 +523,11 @@ export function TimeSeriesChart({
         </div>
       </div>
 
-      <SeriesLegend items={legend} onToggle={toggle} label={legendLabel} className="px-1" />
+      {legendPosition === 'top' ? (
+        <div className="flex items-center justify-end px-1">{interactionHint}</div>
+      ) : (
+        <SeriesLegend items={legend} onToggle={toggle} label={legendLabel} className="px-1" />
+      )}
     </div>
   )
 }

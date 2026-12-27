@@ -7,28 +7,62 @@
  */
 
 /** Every tile type the panel can hold. `widgets.tsx` maps each one to a body. */
-export const WIDGET_TYPES = ['diurnal', 'wind-rose', 'series'] as const
+export const WIDGET_TYPES = [
+  'meteogram',
+  'range-bars',
+  'diurnal',
+  'wind-rose',
+  'comfort',
+  'barometer',
+  'solar',
+  'ml-accuracy',
+  'series',
+] as const
 export type WidgetType = (typeof WIDGET_TYPES)[number]
 
-/** Climatology windows — the same three `ClimateViewsDialog` offers. */
-export const DAY_OPTIONS = [30, 90, 180] as const
+/** Canonical Spanish titles for every widget type (shared with Ajustes). */
+export const WIDGET_LABELS: Record<WidgetType, string> = {
+  meteogram: 'Meteograma',
+  'range-bars': 'Rangos comparativos',
+  diurnal: 'Ciclo diurno',
+  'wind-rose': 'Rosa de los vientos',
+  comfort: 'Confort térmico',
+  barometer: 'Barómetro y tendencia',
+  solar: 'Reloj solar',
+  'ml-accuracy': 'Acierto de modelos ML',
+  series: 'Serie de la estación',
+}
+
+/** All accepted day windows: short time-lapse (1, 3, 7, 14, 30) + legacy (90, 180). */
+export const DAY_OPTIONS = [1, 3, 7, 14, 30, 90, 180] as const
 export type WidgetDays = (typeof DAY_OPTIONS)[number]
+
+export const DIURNAL_DAY_OPTIONS = [1, 3, 7, 14, 30] as const
+export const WIND_DAY_OPTIONS = [1, 3, 7, 30] as const
+export const VERIFICATION_DAY_OPTIONS = [7, 30] as const
 
 /** Observation windows — the four the station page offers. */
 export const HOUR_OPTIONS = [24, 48, 72, 168] as const
 export type WidgetHours = (typeof HOUR_OPTIONS)[number]
+
+/** Desktop grid column span: 1 = half width, 2 = full width (`lg:col-span-2`). */
+export type WidgetSpan = 1 | 2
 
 /**
  * Twelve cards is a dashboard; more is a scrolling list. The cap is enforced on
  * read (`storage.ts`) *and* on add (the page), so neither side can grow it.
  */
 export const MAX_WIDGETS = 12
+export const MAX_WIDGET_CITIES = 15
 
 /** Per-widget settings. Absent means "use the widget's `defaultConfig`". */
 export interface WidgetConfig {
   city?: string
+  /** Multi-city selection for `diurnal` and `range-bars` (max 15 unique names). */
+  cities?: string[]
   days?: WidgetDays
   hours?: WidgetHours
+  span?: WidgetSpan
 }
 
 /** One card of the layout, exactly as persisted. */
@@ -38,7 +72,7 @@ export interface DashboardWidget extends WidgetConfig {
 }
 
 /** The controls a card renders, in the order it renders them. */
-export type WidgetControl = 'city' | 'days' | 'hours'
+export type WidgetControl = 'city' | 'days' | 'wind-days' | 'ml-days' | 'hours'
 
 /**
  * The dashboard layout lives in the browser and nowhere else: one versioned
@@ -47,7 +81,7 @@ export type WidgetControl = 'city' | 'days' | 'hours'
  *
  * Format (`meteoml.dashboard.v1`):
  *
- *   { "version": 1, "widgets": [{ "id", "type", "city"?, "days"?, "hours"? }] }
+ *   { "version": 1, "widgets": [{ "id", "type", "city"?, "cities"?, "days"?, "hours"?, "span"? }] }
  *
  * `id` is persisted so React keys (and the up/down buttons' focus) survive a
  * reload; it is generated only when the blob has no usable one.
@@ -89,14 +123,38 @@ function readCity(value: unknown): string | undefined {
   return trimmed === '' ? undefined : trimmed
 }
 
+/** Multi-city array: trimmed, deduplicated, capped at MAX_WIDGET_CITIES. */
+function readCities(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (out.length >= MAX_WIDGET_CITIES) break
+    const city = readCity(item)
+    if (city && !seen.has(city)) {
+      seen.add(city)
+      out.push(city)
+    }
+  }
+  return out.length > 0 ? out : undefined
+}
+
+function readSpan(value: unknown): WidgetSpan | undefined {
+  return value === 1 || value === 2 ? value : undefined
+}
+
 /** Only the keys this format knows are copied; no unknown key survives the next write. */
 function withConfig(target: DashboardWidget, source: WidgetConfig): DashboardWidget {
   const city = readCity(source.city)
+  const cities = readCities(source.cities)
   const days = oneOf(DAY_OPTIONS, source.days)
   const hours = oneOf(HOUR_OPTIONS, source.hours)
+  const span = readSpan(source.span)
   if (city !== undefined) target.city = city
+  if (cities !== undefined) target.cities = cities
   if (days !== undefined) target.days = days
   if (hours !== undefined) target.hours = hours
+  if (span !== undefined) target.span = span
   return target
 }
 
@@ -149,8 +207,10 @@ export function parseDashboard(
         { id, type: record.type },
         {
           city: readCity(record.city),
+          cities: readCities(record.cities),
           days: oneOf(DAY_OPTIONS, record.days),
           hours: oneOf(HOUR_OPTIONS, record.hours),
+          span: readSpan(record.span),
         },
       ),
     )
@@ -181,4 +241,20 @@ export function writeDashboard(widgets: readonly DashboardWidget[]): void {
   } catch {
     /* storage unavailable or full */
   }
+}
+
+/** Append one widget to the browser's persisted panel (used by Station modal hub). */
+export function appendWidgetToDashboard(
+  widget: Omit<DashboardWidget, 'id'>,
+): { added: boolean; count: number } {
+  const current = readDashboard()
+  if (current.length >= MAX_WIDGETS) {
+    return { added: false, count: current.length }
+  }
+  const next: DashboardWidget[] = [
+    ...current,
+    withConfig({ id: createWidgetId(), type: widget.type }, widget),
+  ]
+  writeDashboard(next)
+  return { added: true, count: next.length }
 }

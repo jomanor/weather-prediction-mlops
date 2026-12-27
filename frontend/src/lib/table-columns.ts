@@ -160,6 +160,30 @@ export function moveColumn<Row>(
   return next
 }
 
+/**
+ * Move `sourceId` directly before or after `targetId`, preserving the existing
+ * `meteoml.table.<id>.v1` serialized order format. Returns the original array
+ * reference when the order would not change.
+ */
+export function reorderColumn<Row>(
+  columns: TableColumn<Row>[],
+  sourceId: string,
+  targetId: string,
+  place: 'before' | 'after' = 'before',
+): TableColumn<Row>[] {
+  if (sourceId === targetId) return columns
+  const from = columns.findIndex((column) => column.id === sourceId)
+  const target = columns.findIndex((column) => column.id === targetId)
+  if (from < 0 || target < 0) return columns
+  const next = [...columns]
+  const [moved] = next.splice(from, 1)
+  const adjustedTarget = next.findIndex((column) => column.id === targetId)
+  const insertAt = place === 'after' ? adjustedTarget + 1 : adjustedTarget
+  next.splice(insertAt, 0, moved)
+  if (next.every((column, index) => column.id === columns[index].id)) return columns
+  return next
+}
+
 export function resizeColumn<Row>(
   columns: TableColumn<Row>[],
   id: string,

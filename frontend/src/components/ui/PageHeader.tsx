@@ -7,6 +7,8 @@ interface PageHeaderProps {
   /** Muted one-liner shown under the title; keep it to a single sentence. */
   description?: ReactNode
   actions?: ReactNode
+  /** Tighter vertical chrome for dense operational workbenches. */
+  compact?: boolean
   className?: string
 }
 
@@ -14,11 +16,18 @@ interface PageHeaderProps {
  * Route heading: the one `h1` of a route. It is programmatically focusable so
  * navigation can move focus here (`AppShell`), without a visible change.
  */
-export function PageHeader({ title, description, actions, className }: PageHeaderProps) {
+export function PageHeader({
+  title,
+  description,
+  actions,
+  compact = false,
+  className,
+}: PageHeaderProps) {
   return (
     <header
       className={cn(
-        'flex flex-wrap items-end justify-between gap-x-6 gap-y-3 px-4 py-5 sm:px-6',
+        'flex flex-wrap items-end justify-between gap-x-6 gap-y-2.5 px-4 sm:px-6',
+        compact ? 'py-2.5' : 'py-3.5',
         className,
       )}
     >
@@ -29,9 +38,15 @@ export function PageHeader({ title, description, actions, className }: PageHeade
         >
           {title}
         </h1>
-        {description ? <p className="mt-1 max-w-[70ch] text-body text-fg-2">{description}</p> : null}
+        {description ? (
+          <p className="mt-0.5 max-w-[70ch] text-label text-fg-2">{description}</p>
+        ) : null}
       </div>
-      {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
+      {actions ? (
+        <div className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-2 sm:w-auto">
+          {actions}
+        </div>
+      ) : null}
     </header>
   )
 }

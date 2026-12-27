@@ -1,5 +1,5 @@
 import type { ChartPalette } from '@/lib/chart-theme'
-import { CHART_FONT, CHART_TICK_SIZE } from '@/lib/chart-theme'
+import { CHART_FONT, CHART_TABULAR_STYLE, CHART_TICK_SIZE } from '@/lib/chart-theme'
 import { formatTickDateTimeMs } from '@/lib/format'
 
 export interface EdgeAwareTickProps {
@@ -27,11 +27,13 @@ export function EdgeAwareTick({ x, y, payload, index, visibleTicksCount, palette
     <text
       x={x}
       y={y}
-      dy={10}
+      dy={12}
       textAnchor={last ? 'end' : first ? 'start' : 'middle'}
       fill={palette.textMuted}
       fontSize={CHART_TICK_SIZE}
       fontFamily={CHART_FONT}
+      className="nums"
+      style={CHART_TABULAR_STYLE}
     >
       {formatTickDateTimeMs(payload.value)}
     </text>

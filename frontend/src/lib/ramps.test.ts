@@ -1,14 +1,29 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  BAROMETRIC_DOMAIN,
+  HUMIDITY_DOMAIN,
+  ML_DELTA_DOMAIN,
+  ML_RAIN_DOMAIN,
+  ML_SKILL_DOMAIN,
   RAMP_DOMAINS,
   RAMP_STEPS,
+  barometricHexStops,
+  hexStopsToRgb,
+  humidityHexStops,
+  mlDeltaHexStops,
+  mlRainHexStops,
+  mlSkillHexStops,
+  parseHexRgb,
   rampBreaks,
   rampColor,
   rampColorHex,
+  rampCssGradient,
   rampHex,
+  rampRgbStops,
   rampStep,
   rampToken,
+  sampleRgbStops,
 } from '@/lib/ramps'
 
 describe('rampStep', () => {
@@ -78,5 +93,54 @@ describe('ramp token/hex resolution', () => {
   it('maps value + domain to a token and a hex', () => {
     expect(rampColor('rain', 10, [0, 10])).toBe('var(--rain-5)')
     expect(rampColorHex('wind', 0)).toBe('#aeb8c8')
+  })
+})
+
+describe('WebGL RGB ramp helpers and diverging ML ramps', () => {
+  it('parses 6-digit, 3-digit and invalid hex strings safely', () => {
+    expect(parseHexRgb('#ff0080')[0]).toBeCloseTo(1, 5)
+    expect(parseHexRgb('#ff0080')[1]).toBeCloseTo(0, 5)
+    expect(parseHexRgb('#ff0080')[2]).toBeCloseTo(128 / 255, 5)
+    expect(parseHexRgb('#0f0')).toEqual([0, 1, 0])
+    expect(parseHexRgb('not-a-color')).toEqual([0.45, 0.5, 0.58])
+  })
+
+  it('exposes symmetric diverging domains and 7-stop light/dark palettes', () => {
+    expect(ML_DELTA_DOMAIN).toEqual([-3, 3])
+    expect(ML_SKILL_DOMAIN).toEqual([-1.5, 1.5])
+    expect(HUMIDITY_DOMAIN).toEqual([0, 100])
+    expect(BAROMETRIC_DOMAIN).toEqual([-4, 4])
+    expect(ML_RAIN_DOMAIN).toEqual([0, 100])
+    expect(mlDeltaHexStops(false)).toHaveLength(7)
+    expect(mlDeltaHexStops(true)).toHaveLength(7)
+    expect(mlSkillHexStops(false)).toHaveLength(7)
+    expect(mlSkillHexStops(true)).toHaveLength(7)
+    expect(humidityHexStops(false)).toHaveLength(7)
+    expect(humidityHexStops(true)).toHaveLength(7)
+    expect(barometricHexStops(false)).toHaveLength(7)
+    expect(barometricHexStops(true)).toHaveLength(7)
+    expect(mlRainHexStops(false)).toHaveLength(7)
+    expect(mlRainHexStops(true)).toHaveLength(7)
+    expect(hexStopsToRgb(mlDeltaHexStops(false))).toHaveLength(7)
+    expect(rampRgbStops('temp')).toHaveLength(7)
+    expect(rampRgbStops('wind')).toHaveLength(4)
+  })
+
+  it('builds a clean horizontal CSS linear-gradient string for scale bars', () => {
+    expect(rampCssGradient([])).toBe('transparent')
+    expect(rampCssGradient(['#112233'])).toBe('#112233')
+    expect(rampCssGradient(['#000', '#fff'])).toBe('linear-gradient(90deg, #000, #fff)')
+  })
+
+  it('interpolates continuously across RGB stops and clamps out-of-range t', () => {
+    const stops = [
+      [0, 0, 1] as const,
+      [1, 0, 0] as const,
+    ]
+    expect(sampleRgbStops(stops, 0)).toEqual([0, 0, 1])
+    expect(sampleRgbStops(stops, 1)).toEqual([1, 0, 0])
+    expect(sampleRgbStops(stops, 0.5)).toEqual([0.5, 0, 0.5])
+    expect(sampleRgbStops(stops, -2)).toEqual([0, 0, 1])
+    expect(sampleRgbStops(stops, 9)).toEqual([1, 0, 0])
   })
 })
